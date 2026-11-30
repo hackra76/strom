@@ -26,6 +26,7 @@ import { DataManager } from '../data.js';
 import { LiveWaiting } from '../research-link.js';
 import { personWaiting } from '../research-waiting.js';
 import { storyWaitingTarget, storyWithDraft } from './story-compare-ui.js';
+import { CARD_SIGNAL_ACTION, satMainForward, type CardSignalKind } from '../windows/window-sat-research.js';
 
 /** A swipe down this far closes the stack's bottom sheet (as the person sheet). */
 const STACK_SHEET_SWIPE_PX = 80;
@@ -102,6 +103,8 @@ export const cardSignalsUiMethods = uiModule({
     /** A click on a card's badge (desktop): open what it signals. */
     openCardSignal(personId: PersonId, signal: string): void {
         this.hideContextMenu();
+        // A window of its own (no bridge here): the main window opens it for the person and comes forward.
+        if ((signal === 'waiting' || signal === 'conflict' || signal === 'question') && this.cardSignalInMain(personId, signal)) return;
         if (signal === 'waiting') this.answerPersonWaiting(personId);
         else if (signal === 'conflict') {
             // At the first open conflict's card.
@@ -111,6 +114,17 @@ export const cardSignalsUiMethods = uiModule({
         else if (signal === 'agent') this.showLiveResearchNow();
         // The question: what the research knows, at the question.
         else this.showPersonResearchDialog(personId, { questions: true });
+    },
+
+    /**
+     * In a satellite whose main window answers (it holds the bridge, this window does not): the card's signal
+     * opened there for the person (`card-signal`), the main window forward. False: this window opens it.
+     */
+    cardSignalInMain(personId: PersonId, signal: CardSignalKind): boolean {
+        const main = satMainForward();
+        if (!main) return false;
+        main.run(CARD_SIGNAL_ACTION, { personId, signal }, true);
+        return true;
     },
 
     /**
@@ -147,6 +161,7 @@ export const cardSignalsUiMethods = uiModule({
      */
     answerPersonWaiting(personId: PersonId): void {
         this.hideContextMenu();
+        if (this.cardSignalInMain(personId, 'waiting')) return;
         if (this.openWaitingStoryCompare(personId)) return;
         const items = this.personWaitingItems(personId);
         const runs = items.map(w => this.waitingAnswerAction(w));
@@ -167,7 +182,6 @@ export const cardSignalsUiMethods = uiModule({
      */
     personSignalsMenuHtml(personId: PersonId, touch: boolean, itemClass: 'context-menu-item' | 'bottom-sheet-item'): string {
         const s = TreeRenderer.cardSignalsFor(personId);
-        if (!s) return '';
         const c = strings.card;
         const esc = (t: string): string => this.escapeHtml(t);
         const item = (action: string, kind: string, glyph: string, text: string, textHtml?: string): string => {
@@ -177,6 +191,13 @@ export const cardSignalsUiMethods = uiModule({
                 ? `<button type="button" class="${cls}" role="menuitem" data-action="${action}">${body}</button>`
                 : `<div class="${cls}" role="menuitem" tabindex="-1" data-action="${action}">${body}</div>`;
         };
+        // The tree check of one person (spec 091 §1): a tree with a research only, no mark (the choice opens first).
+        // Not for a ghost of a view link: its own block stays on top of its menu (its page still has "Person check ›").
+        const treeId = TreeManager.getActiveTreeId();
+        const health = treeId && TreeManager.getTreeMetadata(treeId)?.research && !DataManager.isViewMode()
+            && !DataManager.getData().persons[personId]?.isPlaceholder && !this.viewLinkGhostOf(personId)
+            ? item('health-person', 'health', '<span class="menu-act-glyph" aria-hidden="true">✓</span>', strings.health.menuPerson) : '';
+        if (!s) return health;
         const glyph = (a: ActionSignal): string => `<span class="menu-signal-glyph signal-${a}" aria-hidden="true">${ACTION_GLYPH[a]}</span>`;
         const items: string[] = [];
         if (s.waiting) {
@@ -206,6 +227,7 @@ export const cardSignalsUiMethods = uiModule({
                 items.push(item('signal-verify-first', 'verify-first', verifyGlyph, '', researchBridgeActionLabel(strings.verify.prioritize, 'verify')));
             }
         }
+        if (health) items.push(health);
         if (s.showAgent) items.push(item('signal-agent', 'agent', '<span class="agent-mark" aria-hidden="true"></span>', c.menuAgent));
         const trees = groupCrossTreeMatches(TreeRenderer.crossTreeMatchesFor(personId));
         if (trees.length > 0) {

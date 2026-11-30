@@ -43,6 +43,13 @@ export const MATERIAL_SORT_RUN_FEATURE = 'material.sortRun';
 export const MATERIAL_LEFT_FEATURE = 'material.left';
 /** `sameAs: "I…"` on a file of `/material`: an older file of the material has the same content (spec 102 K1.13). */
 export const MATERIAL_SAME_AS_FEATURE = 'material.sameAs';
+/**
+ * `POST /material/sort/<id>/decided {ids, how: accepted|refused|open}`: a row of a finished sorting decided for good,
+ * on every device (spec 147 K2); GET /material then says it as `left.why` accepted / refused.
+ */
+export const MATERIAL_DECIDED_FEATURE = 'material.decided';
+/** `houses: [{id?, key}]` on a file of `/material` that is material of houses (research 1.38, 1128): the rows of `GET /houses`. */
+export const MATERIAL_HOUSES_FEATURE = 'material.houses';
 /** `POST /material/delete` with `dryRun` and the bridge's `confirm`: a file deleted for good (spec 102 K1.17). */
 export const MATERIAL_DELETE_FEATURE = 'material.delete';
 /**
@@ -113,8 +120,16 @@ export interface MaterialFile {
     left?: MaterialLeft;
     /** The oldest other file of the material with the same content (`material.sameAs`, spec 102 K1.13). */
     sameAs?: string;
+    /** The houses it is material of (`material.houses`): `key` and `id` of their rows in `GET /houses`; absent: none. */
+    houses?: MaterialHouse[];
     /** A family tree file (`kind: "tree"`, only with `?trees=1` and `material.trees`, spec 117 §5): never sorted nor edited. */
     tree?: boolean;
+}
+
+/** A house a file is material of (`houses` of `/material`): its row's key ("belokamen|16") and record (A…). */
+export interface MaterialHouse {
+    key: string;
+    id?: string;
 }
 
 /** A file the agent left unassigned, as the research says it (`left`). */
@@ -122,7 +137,11 @@ export interface MaterialLeft {
     at: string;
     /** The sorting that left it (sort-…). */
     sort?: string;
-    why: 'nothing-said' | 'nothing-new' | 'dropped';
+    /**
+     * Why: the agent said nothing usable (nothing-said, nothing-new, dropped), or a person decided its
+     * proposal (spec 147 K1, K2: accepted — the file has what was proposed —, refused — rejected).
+     */
+    why: 'nothing-said' | 'nothing-new' | 'dropped' | 'accepted' | 'refused';
     /** What its reader wrote of it. */
     said?: string;
 }
@@ -207,6 +226,11 @@ export interface MaterialItem {
     persons: string[];
     /** People only through the batch the file came in. */
     viaBatch: string[];
+    /**
+     * People only at the tree's file of it, not the research's yet (spec 147 K3; in `persons` too):
+     * the list shows them, the research's assign still adds them.
+     */
+    treePersons?: string[];
     /** The sender's note (notes by "user"), else the attachment's note. */
     noteUser?: string;
     hidden?: { reason?: HiddenReason };
@@ -221,6 +245,8 @@ export interface MaterialItem {
     removedId?: string;
     /** The agent left it unassigned and it still lacks a title or a person (spec 102 §4.4; set by the Materials window). */
     agentLeft?: { why?: string; said?: string };
+    /** A person decided its proposal and it still lacks a title or a person (spec 147 K1, K2; set by the Materials window): not sent again. */
+    sortDecided?: 'accepted' | 'refused';
     /** It has the same content as an older file (its I…) and is not sent to the agent (spec 102 §4.2; set by the Materials window). */
     copyOf?: string;
     /** The sources whose file it is (`material.sourceOf`, spec 102 §7; set by the overview with the gate): it counts as assigned. */
@@ -345,10 +371,29 @@ export function parseMaterialFile(raw: unknown): MaterialFile | null {
     const left = leftOf(r.left);
     if (left) file.left = left;
     if (typeof r.sameAs === 'string' && FILE_ID.test(r.sameAs) && r.sameAs !== id) file.sameAs = r.sameAs;
+    const houses = materialHousesOf(r.houses);
+    if (houses) file.houses = houses;
     return file;
 }
 
-const LEFT_WHYS: readonly MaterialLeft['why'][] = ['nothing-said', 'nothing-new', 'dropped'];
+/** `houses` of a file: each house once by its key ("<town>|<house>"), its A… when valid; none: undefined. */
+export function materialHousesOf(v: unknown): MaterialHouse[] | undefined {
+    if (!Array.isArray(v)) return undefined;
+    const out: MaterialHouse[] = [];
+    const seen = new Set<string>();
+    for (const x of v.slice(0, 200)) {
+        if (!x || typeof x !== 'object') continue;
+        const o = x as Record<string, unknown>;
+        const key = typeof o.key === 'string' && o.key.length <= 200 && /^[^|\s][^|]*\|[^|]+$/.test(o.key) ? o.key : '';
+        if (!key || seen.has(key)) continue;
+        seen.add(key);
+        out.push({ key, ...(typeof o.id === 'string' && /^A\d{1,9}$/.test(o.id) ? { id: o.id } : {}) });
+        if (out.length >= 50) break;
+    }
+    return out.length ? out : undefined;
+}
+
+const LEFT_WHYS: readonly MaterialLeft['why'][] = ['nothing-said', 'nothing-new', 'dropped', 'accepted', 'refused'];
 
 function leftOf(v: unknown): MaterialLeft | undefined {
     if (!v || typeof v !== 'object') return undefined;
@@ -645,6 +690,12 @@ export function attachmentItem(att: Attachment, persons: string | null | readonl
     return item;
 }
 
+/** The item's people as the research has them: without those only at the tree's file (`treePersons`). */
+export function researchPersonsOf(item: Pick<MaterialItem, 'persons' | 'treePersons'>): string[] {
+    const tree = item.treePersons;
+    return tree?.length ? item.persons.filter(p => !tree.includes(p)) : item.persons;
+}
+
 /** Does the file concern the person (directly, from sorting, or through its batch)? */
 export function fileConcerns(file: MaterialFile, refn: string, batches: Map<string, MaterialBatch>): boolean {
     if (file.persons.includes(refn) || file.sorted?.persons?.includes(refn)) return true;
@@ -771,6 +822,16 @@ export function matLeft(env: MaterialEnv): boolean {
     return matList(env) && has(env, MATERIAL_LEFT_FEATURE);
 }
 
+/** The research keeps a person's decision of a sorting's row for good (`material.decided`, spec 147 K2). */
+export function matDecided(env: MaterialEnv): boolean {
+    return matSort(env) && has(env, MATERIAL_DECIDED_FEATURE);
+}
+
+/** The research says which houses a file is material of (`material.houses`, 1128). */
+export function matHouses(env: MaterialEnv): boolean {
+    return matList(env) && has(env, MATERIAL_HOUSES_FEATURE);
+}
+
 /** The research says which files have the same content as an older one (`material.sameAs`). */
 export function matSameAs(env: MaterialEnv): boolean {
     return matList(env) && has(env, MATERIAL_SAME_AS_FEATURE);
@@ -807,6 +868,10 @@ export interface MaterialCaps {
     left: boolean;
     /** The research says which files have the same content as an older one (`material.sameAs`). */
     sameAs: boolean;
+    /** The research says which houses a file is material of (`material.houses`); absent: an older research. */
+    houses?: boolean;
+    /** The research keeps a sorting's rows decided for good (`material.decided`, spec 147 K2); absent: an older research. */
+    decided?: boolean;
     /** The research deletes a file for good (`material.delete`). */
     delete: boolean;
     /** The research lists its family tree files and deletes them with their source (`material.trees`, spec 117 §5). */
@@ -825,6 +890,8 @@ export function materialCaps(env: MaterialEnv & { openLinks?: boolean }): Materi
         sortRun: matSortRun(env), sourceOf: matSourceOf(env), left: matLeft(env), sameAs: matSameAs(env), delete: matDelete(env), trees: matTrees(env),
         mediaApp: env.linked && has(env, MEDIA_APP_FEATURE),
     };
+    if (matDecided(env)) caps.decided = true;
+    if (matHouses(env)) caps.houses = true;
     if (env.openLinks !== undefined) caps.openLinks = env.openLinks;
     return caps;
 }
@@ -1217,6 +1284,22 @@ export function materialUrl(base: string, q: MaterialQuery = {}): string | null 
     if (q.files0) params.push('files=0');
     if (q.trees) params.push('trees=1');
     return withAppVersion(`${base}/material${params.length ? `?${params.join('&')}` : ''}`);
+}
+
+/**
+ * The fewest `GET /material` asks that list these research files as the
+ * research has them now (1128): one per batch, else per person, the whole
+ * list for a file of neither or when more than `most` asks would go.
+ */
+export function materialFilesQueries(files: readonly Pick<MaterialFile, 'batch' | 'persons'>[], most = 3): MaterialQuery[] {
+    const out = new Map<string, MaterialQuery>();
+    for (const f of files) {
+        const person = f.persons.map(p => researchPersonRef(p)).find((p): p is string => !!p);
+        const q: MaterialQuery | null = f.batch && materialUrl('', { batch: f.batch }) ? { batch: f.batch } : person ? { person } : null;
+        if (!q) return [{}];
+        out.set(q.batch !== undefined ? `b:${q.batch}` : `p:${q.person}`, q);
+    }
+    return out.size > most ? [{}] : [...out.values()];
 }
 
 /** The research's materials (`GET /material`). */
@@ -1779,6 +1862,21 @@ export async function fetchMaterialSort(base: string, id: string, opts: BridgeOp
 export async function cancelMaterialSort(base: string, id: string, opts: BridgeOptions = {}): Promise<MaterialResult<true>> {
     if (!isSortId(id)) return bodyError();
     const answer = await request(withAppVersion(`${base}/material/sort/${encodeURIComponent(id)}/cancel`), postInit({}), opts);
+    if ('kind' in answer) return { ok: false, error: answer };
+    if (answer.status >= 200 && answer.status < 300) return { ok: true, value: true };
+    return { ok: false, error: materialErrorOf(answer.status, answer.body, answer.retryAfter) };
+}
+
+/** How a person decided a sorting's row (spec 147 K2); `open`: the decision taken back. */
+export type SortDecision = 'accepted' | 'refused' | 'open';
+
+/**
+ * A sorting's rows decided for good (`POST /material/sort/<sort-…|run-…>/decided`, behind material.decided):
+ * kept beside the research, so the next sorting does not offer them again on any device.
+ */
+export async function decideMaterialSort(base: string, id: string, ids: readonly string[], how: SortDecision, opts: BridgeOptions = {}): Promise<MaterialResult<true>> {
+    if (!(isSortId(id) || isRunId(id)) || !ids.length || ids.some(x => !FILE_ID.test(x))) return bodyError();
+    const answer = await request(withAppVersion(`${base}/material/sort/${encodeURIComponent(id)}/decided`), postInit({ ids: [...ids], how }), opts);
     if ('kind' in answer) return { ok: false, error: answer };
     if (answer.status >= 200 && answer.status < 300) return { ok: true, value: true };
     return { ok: false, error: materialErrorOf(answer.status, answer.body, answer.retryAfter) };

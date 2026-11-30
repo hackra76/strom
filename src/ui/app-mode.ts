@@ -49,6 +49,7 @@ function formatDateTime(iso: string): string {
 }
 import { AppExporter } from '../export.js';
 import { SettingsManager } from '../settings.js';
+import { PRIVACY_ORDER, type PrivacyMode } from '../privacy.js';
 import { ThemeMode, LanguageSetting, AppMode, AuditLog, SurnameDisplay } from '../types.js';
 import { APP_VERSION } from '../version.js';
 import { importFromFileUrl } from '../pwa.js';
@@ -260,7 +261,7 @@ export const appModeMethods = uiModule({
      * Import embedded trees to storage (handles both single and multiple trees)
      * Always creates new trees, adds date suffix if name already exists
      */
-    async importAsNew(): Promise<void> {
+    async importAsNew(opts: { keepBrowse?: boolean } = {}): Promise<void> {
         this.closeImportViewModeDialog();
         this.closeExistingExportDialog();
         // New trees are written encrypted when local encryption is on — the
@@ -268,7 +269,7 @@ export const appModeMethods = uiModule({
         if (!await this.ensureLocalUnlocked()) return;
 
         // Import all embedded trees (works for single tree too); the dialog is gone: a progress toast past 120 ms (§1).
-        const result = await busyToast(strings.busy.importing, () => DataManager.importAllEmbeddedTrees());
+        const result = await busyToast(strings.busy.importing, () => DataManager.importAllEmbeddedTrees(opts));
         this.hideViewModeBanner();
 
         if (result.imported > 1) {
@@ -315,7 +316,13 @@ export const appModeMethods = uiModule({
             if (DataManager.isImportBlocked()) {
                 this.showViewModeBannerNoImport();
             } else {
-                this.showViewModeBanner();
+                // A gift's app or an export with the switch (spec 153 §7):
+                // view mode instead of the file's read-only bar.
+                if (DataManager.isBrowseFromFile()) {
+                    this.syncBrowseState();
+                    // The state bubble's "Go to stromapp.info" carries the tree's name.
+                    this.updateViewModeGoOnlineLink();
+                } else this.showViewModeBanner();
                 // Update tree switcher to show embedded trees
                 this.updateTreeSwitcher();
                 // Reopening a file already saved locally offers that tree
@@ -734,6 +741,21 @@ export const appModeMethods = uiModule({
 
     toggleImportImages(enabled: boolean): void {
         SettingsManager.setImportImages(enabled);
+    },
+
+    /** Settings → Data → Web photos in outputs (spec 145 T8, 1129): 'embed' in the file (default), 'load' from the web or 'link' only. */
+    setOutputWebPhotos(value: string): void {
+        SettingsManager.setOutputWebPhotosMode(value === 'link' ? 'link' : value === 'load' ? 'load' : 'embed');
+    },
+
+    /** Settings → Data → House location in outputs (spec 145 T10): 'show' (default) or 'hide'. */
+    setOutputHouseLocation(value: string): void {
+        SettingsManager.setOutputHouseLocation(value !== 'hide');
+    },
+
+    /** Settings → Data → Protecting living people in outputs (spec 151 §10): the mode the outputs start with. */
+    setOutputPrivacy(value: string): void {
+        if ((PRIVACY_ORDER as readonly string[]).includes(value)) SettingsManager.setOutputPrivacy(value as PrivacyMode);
     },
 
     toggleFamilyButton(enabled: boolean): void {

@@ -224,12 +224,12 @@ async function overlapping(page: Page, sel: string): Promise<string[]> {
 
 const L = {
     en: {
-        actions: (n: string) => `Line actions · ${n}`, up: 'Move up', down: 'Move down', top: 'Move to the top', pause: 'Pause', end: 'End…',
-        show: 'Show in tree', workHere: '“Work on this line” (agent) is on Pracovna.', only: 'Only on the computer with the research.',
+        actions: (n: string) => `Direction actions · ${n}`, up: 'Move up', down: 'Move down', top: 'Move to the top', pause: 'Pause', end: 'End…',
+        show: 'Show in tree', check: 'Check the direction…', workHere: '“Work on this direction” (agent) is on Pracovna.', only: 'Only on the computer with the research.',
     },
     de: {
-        actions: (n: string) => `Aktionen der Linie · ${n}`, up: 'Nach oben', down: 'Nach unten', top: 'An den Anfang', pause: 'Pausieren', end: 'Beenden…',
-        show: 'Im Stammbaum zeigen', workHere: '„An dieser Linie arbeiten“ (Agent) ist auf Pracovna.', only: 'Nur auf dem Computer mit der Forschung.',
+        actions: (n: string) => `Aktionen der Richtung · ${n}`, up: 'Nach oben', down: 'Nach unten', top: 'An den Anfang', pause: 'Pausieren', end: 'Beenden…',
+        show: 'Im Stammbaum zeigen', check: 'Richtung prüfen…', workHere: '„An dieser Richtung arbeiten“ (Agent) ist auf Pracovna.', only: 'Nur auf dem Computer mit der Forschung.',
     },
 } as const;
 
@@ -250,9 +250,16 @@ test.describe('a line\'s actions on a phone of the home network', () => {
                 // A new line is the computer's.
                 await expect(ov.locator('.research-directions__new')).toHaveCount(0);
                 const more = rows.nth(2).locator('.research-direction__more');
-                const box = await more.boundingBox();
-                expect(box!.width).toBeGreaterThanOrEqual(44);
-                expect(box!.height).toBeGreaterThanOrEqual(44);
+                // Found and measured in one synchronous step from the document: the overview redraws itself from
+                // timers after a poll, and a node a locator resolved a round trip earlier can be detached by then
+                // (a null box, CI 3.33.0-beta.4 and beta.9 shard 1). A moment without the third row drawn is asked again.
+                await expect.poll(() => page.evaluate(() => {
+                    const row = document.querySelectorAll<HTMLElement>('#research-overview .research-direction--managed')[2];
+                    const b = row?.querySelector<HTMLElement>('.research-direction__more');
+                    if (!b || b.getClientRects().length === 0) return 'not drawn';
+                    const r = b.getBoundingClientRect();
+                    return r.width >= 44 && r.height >= 44 ? '44 px' : `${r.width} × ${r.height}`;
+                })).toBe('44 px');
                 expect(await overflowing(page, '#research-overview')).toEqual([]);
                 expect(await overlapping(page, '#research-overview .research-direction--managed')).toEqual([]);
                 await noSideways(page);
@@ -265,7 +272,7 @@ test.describe('a line\'s actions on a phone of the home network', () => {
                 await expect(sheet).toBeVisible();
                 await expect(sheet.locator('.bottom-sheet-menu-title')).toHaveText(L[lang].actions('Hřibík a jeho sourozenci'));
                 const items = sheet.locator('.bottom-sheet-item .bottom-sheet-label');
-                await expect(items).toHaveText([L[lang].up, L[lang].top, L[lang].pause, L[lang].end, L[lang].show].map(t => new RegExp(`^${t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`)));
+                await expect(items).toHaveText([L[lang].up, L[lang].top, L[lang].pause, L[lang].end, L[lang].show, L[lang].check].map(t => new RegExp(`^${t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`)));
                 await expect(sheet.locator('.bottom-sheet-quiet')).toHaveText(L[lang].workHere);
                 // Through the bridge: no mark of the terminal or the agent.
                 await expect(sheet.locator('.research-open-mark, .research-ai-badge')).toHaveCount(0);

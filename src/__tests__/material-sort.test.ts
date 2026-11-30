@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
-import { parseSortJob, parseMaterialFile, startMaterialSort, parseSortRun, fileWithoutPerson, type MaterialItem, type SortLink, type SortJob } from '../materials.js';
+import { parseSortJob, parseMaterialFile, startMaterialSort, decideMaterialSort, parseSortRun, fileWithoutPerson, type MaterialItem, type SortLink, type SortJob } from '../materials.js';
 import { sortRememberedFrom, type ResearchSortRemembered } from '../research-device.js';
-import { sortNeeds, sortNeedy, sortNext, sortLeftMap, sortCopyOf, sortIsText, SORT_MAX_BATCHES, sortStripState, sortProposalCounts, sortLeftIds, sortRows, sortRowProposes, sortWrite, sortChip, sortBackRow, parseSortRevert, sortUnrelatedHideable, sortRunBatches, sortJobsMerged, sortRunView, sortRunAdvance, sortRunEnded, sortRunCancelled, sortRunRest, sortRunContinued, sortFinishedSorts, sortRunErrorCode, type SortChip, type SortRow, type SortTreeIndex } from '../material-sort.js';
+import { sortNeeds, sortNeedy, sortNext, sortLeftMap, sortCopyOf, sortIsText, SORT_MAX_BATCHES, sortStripState, sortProposalCounts, sortLeftIds, sortRows, sortRowProposes, sortWrite, sortChip, sortBackRow, parseSortRevert, sortUnrelatedHideable, sortRunBatches, sortJobsMerged, sortRunView, sortRunAdvance, sortRunEnded, sortRunCancelled, sortRunRest, sortRunContinued, sortFinishedSorts, sortRunErrorCode, sortLeftDecided, type SortChip, type SortRow, type SortTreeIndex } from '../material-sort.js';
 import type { PartnershipId } from '../types.js';
 import type { Attachment, PersonId } from '../types.js';
 
@@ -94,6 +94,26 @@ describe('reading a sorting', () => {
         expect(calls).toHaveLength(1);
         expect(calls[0].url).toContain('/material/sort');
         expect((calls[0].body as { text: string }).text).toHaveLength(2000);
+    });
+});
+
+describe('a decision kept by the research (spec 147 K2, material.decided)', () => {
+    it('POSTs the rows and how they were decided to the sorting\'s or run\'s decided; nothing off is sent', async () => {
+        const calls: { url: string; body: unknown }[] = [];
+        const fetchImpl = async (url: string, init?: RequestInit) => {
+            calls.push({ url, body: JSON.parse(String(init?.body)) });
+            return new Response(JSON.stringify({ id: 'sort-20261127100000-ab12', decided: [] }), { status: 200 });
+        };
+        const res = await decideMaterialSort('http://b/x', 'sort-20261127100000-ab12', ['I0001', 'I0002'], 'refused', { fetchImpl });
+        expect(res.ok).toBe(true);
+        expect(calls[0].url).toContain('/material/sort/sort-20261127100000-ab12/decided');
+        expect(calls[0].body).toEqual({ ids: ['I0001', 'I0002'], how: 'refused' });
+        expect((await decideMaterialSort('http://b/x', 'run-20261127100000-ab12', ['I0003'], 'open', { fetchImpl })).ok).toBe(true);
+        expect(calls[1].url).toContain('/material/sort/run-20261127100000-ab12/decided');
+        expect((await decideMaterialSort('http://b/x', '../x', ['I0001'], 'accepted', { fetchImpl })).ok).toBe(false);
+        expect((await decideMaterialSort('http://b/x', 'sort-20261127100000-ab12', ['nope'], 'accepted', { fetchImpl })).ok).toBe(false);
+        expect((await decideMaterialSort('http://b/x', 'sort-20261127100000-ab12', [], 'accepted', { fetchImpl })).ok).toBe(false);
+        expect(calls).toHaveLength(2);
     });
 });
 
@@ -198,19 +218,19 @@ describe('what the next sorting sends and in which order (spec 102 §4, K1.13)',
         const files = [
             f('I0001', 'a1.jpg', { batch: 'b1', path: 'Talvany/a1.jpg' }),
             f('I0002', 'c1.jpg', { batch: 'b2', path: 'Ostrovid/c1.jpg' }),
-            f('I0003', 'b1.jpg', { batch: 'b1', path: 'Quellmayer/b1.jpg' }),
+            f('I0003', 'b1.jpg', { batch: 'b1', path: 'Quellmoser/b1.jpg' }),
             f('I0004', 'a2.jpg', { batch: 'b1', path: 'Talvany/a2.jpg' }),
-            f('I0005', 'b2.jpg', { batch: 'b1', path: 'Quellmayer/b2.jpg' }),
+            f('I0005', 'b2.jpg', { batch: 'b1', path: 'Quellmoser/b2.jpg' }),
         ];
         expect(ids(sortNext(files, { scope: 'all', left: none }).send)).toEqual(['I0001', 'I0004', 'I0003', 'I0005', 'I0002']);
         // 30 files of one folder, then 30 of another: the second starts a batch of its own rather than split at 50.
         const big = [
             ...Array.from({ length: 30 }, (_, i) => f(`I${1000 + i}`, `a${i}.jpg`, { batch: 'b1', path: `Talvany/a${i}.jpg` })),
-            ...Array.from({ length: 30 }, (_, i) => f(`I${2000 + i}`, `b${i}.jpg`, { batch: 'b1', path: `Quellmayer/b${i}.jpg` })),
+            ...Array.from({ length: 30 }, (_, i) => f(`I${2000 + i}`, `b${i}.jpg`, { batch: 'b1', path: `Quellmoser/b${i}.jpg` })),
         ];
         const run = sortNext(big, { scope: 'all', left: none });
         expect(run.batches.map(b => b.length)).toEqual([30, 30]);
-        expect(run.batches[1].every(i => i.path!.startsWith('Quellmayer/'))).toBe(true);
+        expect(run.batches[1].every(i => i.path!.startsWith('Quellmoser/'))).toBe(true);
         // A folder bigger than a batch is split.
         const huge = Array.from({ length: 70 }, (_, i) => f(`I${3000 + i}`, `h${i}.jpg`, { batch: 'b1', path: `Ostrovid/h${i}.jpg` }));
         expect(sortNext(huge, { scope: 'all', left: none }).batches.map(b => b.length)).toEqual([50, 20]);
@@ -318,7 +338,7 @@ describe('what "Sort the next" takes and what a closed proposal leaves (spec 102
     const job = {
         files: ['I0001', 'I0002', 'I0005', 'I0006', 'I0007', 'I0008'],
         proposals: [
-            { id: 'I0001', title: 'Quellmayer wedding', links: [], why: '', sure: 'high' as const },
+            { id: 'I0001', title: 'Quellmoser wedding', links: [], why: '', sure: 'high' as const },
             { id: 'I0002', title: 'Talvanen farm', links: [], why: '', sure: 'high' as const },
             { id: 'I0005', title: 'Ostrovid letter', links: [], why: '', sure: 'medium' as const },
             { id: 'I0006', links: [], why: 'A receipt', sure: 'low' as const, unrelated: true as const },
@@ -337,13 +357,40 @@ describe('what "Sort the next" takes and what a closed proposal leaves (spec 102
     it('a row accepted counts as accepted, never as unassigned, though the file has what was proposed now', () => {
         // After the acceptance the file has the title: its row, made anew, proposes nothing.
         const titled = (id: string) => {
-            const i = item(id, { titled: true, title: 'Quellmayer wedding' });
-            return { ...i, file: { ...i.file!, title: 'Quellmayer wedding' } } as MaterialItem;
+            const i = item(id, { titled: true, title: 'Quellmoser wedding' });
+            return { ...i, file: { ...i.file!, title: 'Quellmoser wedding' } } as MaterialItem;
         };
         const after = sortRows(job, id => id === 'I0001' ? titled(id) : item(id), chip);
         expect(sortRowProposes(after[0])).toBe(false);
         expect(sortProposalCounts(after, { I0001: 'accepted' })).toMatchObject({ accepted: 1, unassigned: 3, open: 2 });
-        expect(sortLeftIds(after, job.unproposed, { I0001: 'accepted' }).map(x => x.id)).toEqual(['I0006', 'I0007']);
+        // Accepted, it is remembered as handled (spec 147 K1): "Sort N" never counts it again.
+        expect(sortLeftIds(after, job.unproposed, { I0001: 'accepted' })).toEqual([
+            { id: 'I0001', why: 'accepted' }, { id: 'I0006', why: 'unrelated' }, { id: 'I0007', why: 'nothing-said' },
+        ]);
+    });
+    it('a row rejected is remembered as refused, an open one is not; "Sort the next" leaves both decided files out (spec 147 K1, K2)', () => {
+        const left = sortLeftIds(rows, job.unproposed, { I0001: 'accepted', I0002: 'rejected' });
+        expect(left).toEqual([
+            { id: 'I0001', why: 'accepted' }, { id: 'I0002', why: 'refused' }, { id: 'I0006', why: 'unrelated' }, { id: 'I0007', why: 'nothing-said' },
+        ]);
+        // I0005 stays open: offered again.
+        expect(left.map(x => x.id)).not.toContain('I0005');
+        const all = ['I0001', 'I0002', 'I0005'].map(id => item(id));
+        const map = Object.fromEntries(left.map(x => [x.id, { why: x.why }]));
+        expect(sortNext(all, { scope: 'all', left: sortLeftMap(all, { research: false, app: map }) }).send.map(i => i.file!.id)).toEqual(['I0005']);
+    });
+    it('the research\'s accepted and refused are a person\'s decisions, never the agent\'s silence (spec 147 K6)', () => {
+        expect(sortLeftDecided('accepted')).toBe('accepted');
+        expect(sortLeftDecided('refused')).toBe('refused');
+        for (const w of ['nothing-said', 'unrelated', 'left-out', 'dropped', undefined]) expect(sortLeftDecided(w)).toBeNull();
+    });
+    it('a file the research says was accepted or refused is not counted for sorting (spec 147 K1)', () => {
+        const at = '2026-11-27T10:00:00Z';
+        const parsed = ['accepted', 'refused'].map((why, i) => parseMaterialFile({ id: `I000${i + 1}`, name: 'a.jpg', sha: String(i).repeat(64), persons: [], left: { at, why } })!);
+        expect(parsed.map(f => f.left?.why)).toEqual(['accepted', 'refused']);
+        const items = [...parsed.map(f => item(f.id, { file: f })), item('I0009')];
+        const left = sortLeftMap(items, { research: true });
+        expect(sortNext(items, { scope: 'all', left }).send.map(i => i.file!.id)).toEqual(['I0009']);
     });
 });
 
@@ -492,6 +539,20 @@ describe('what accepting writes beyond people (spec 102 §13)', () => {
         expect(w.places.map(p => Object.keys(p)[0])).toEqual(['personId', 'personId', 'partnershipId', 'sourceId']);
         expect(w.places.every(p => p.by === 'user')).toBe(true);
         expect(w.newSources).toEqual([{ ref: 'S0009', title: 'The wedding' }]);
+    });
+
+    it('a file of the tree the research keeps too: its people go to the research as well (spec 147 K3)', () => {
+        const [row] = sortRows(job, () => treeItem('I0001', {}), chipOf);
+        const w = sortWrite(row)!;
+        expect(w.mediaId).toBe('att-I0001');
+        expect(w.researchId).toBe('I0001');
+        // Before the fix: nothing went to the research, its list said "Without a person".
+        expect(w.persons).toEqual(['P0001', 'P0404']);
+        // The tree's own file (only in the tree) has no research's record to write.
+        const only = { ...treeItem('I0001', {}), origin: 'tree' as const, file: undefined };
+        const w2 = sortWrite(sortRows(job, () => only, chipOf)[0])!;
+        expect(w2.researchId).toBeNull();
+        expect(w2.persons).toEqual([]);
     });
 
     it('a person added by hand without the research\'s REFN goes to the tree for material outside it', () => {

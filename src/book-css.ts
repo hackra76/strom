@@ -182,6 +182,57 @@ ${PERSON_PAGE_CHART_CSS}
 .book-index-see { font-style: italic; color: #4a4438; }
 .book-sources-page { page: sources; }
 .book-index-page { page: index; }
+/* The index of houses (spec 030 §8): by town, a house's numbers and name after the farm, its people */
+.book-house-index-note { font-size: 10pt; color: #5c5546; margin: 0 0 10px; }
+.book-house { break-inside: avoid; margin: 0 0 8px; }
+.book-house-head { margin: 4px 0 1px; }
+.book-house-head strong { font-weight: 600; }
+.book-house-numbers { display: block; color: #5c5546; font-size: 9.5pt; }
+.book-house-person { padding-left: 10px; }
+.book-house-history { margin: 2px 0 0 10px; color: #4a4438; font-size: 9.5pt; }
+/* The Houses chapter (spec 030 §8, K7.3): a house's heading, its name after the farm, rows of years, tables, notes */
+.book-houses-h { font-size: 22.5pt; margin-bottom: 8px; }
+.book-houses-intro { color: #4a4438; }
+.book-house-ch { margin-top: 18px; border-top: 1px solid #e3dccd; padding-top: 10px; }
+.book-house-ch h3 { font-size: 15pt; break-after: avoid; overflow-wrap: anywhere; }
+.book-house-alias { color: #4a4438; margin: 1px 0 6px; }
+.book-house-text { text-align: justify; hyphens: auto; }
+/* A house's location (spec 145 T3): the cut of today's map, never split across pages, its coordinates and the attribution */
+.book-house-map { margin: 6px 0 10px; break-inside: avoid; page-break-inside: avoid; max-width: 100%; }
+.book-house-map-img { display: block; width: 100%; max-width: 100%; height: auto; border: 1px solid #e3dccd; }
+.book-house-map figcaption { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 1px 12px; margin-top: 3px; font: 9pt ${SANS}; color: #5c5546; }
+.book-house-map--words figcaption { margin-top: 0; }
+.book-house-map-pos, .book-house-map-attr { overflow-wrap: anywhere; min-width: 0; }
+.book-house-map-else { margin: -4px 0 10px; font: 9pt ${SANS}; color: #5c5546; }
+.book-house-map-else .hmap-else { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; }
+.book-house-map-else a { color: inherit; text-decoration: underline; text-underline-offset: 2px; overflow-wrap: anywhere; }
+.book-house-map-else .hmap-else-sep { color: #a39a86; }
+.book-house-map-else .hmap-else-note { font-style: italic; }
+.book-house-story { margin: 4px 0 10px; }
+.book-house-story h4.book-house-story-title { font-style: italic; font-weight: 400; color: #4a4438; }
+.book-house-story-src { margin: 2px 0 0; text-align: left; }
+/* A draft story (spec 145 T8): a small tag above it */
+/* The pictures of a house and its town (spec 145 T8): from the web without a fixed size (one that cannot load takes no
+   room, its caption with the link stays), never split across pages */
+.book-house-figs { display: flex; flex-wrap: wrap; gap: 8px 14px; margin: 6px 0 10px; }
+.book-house-fig { margin: 0; flex: 1 1 200px; min-width: 0; max-width: 100%; break-inside: avoid; page-break-inside: avoid; }
+.book-house-fig--link { flex-basis: 100%; }
+.book-house-img { display: block; max-width: 100%; max-height: 220px; width: auto; height: auto; }
+.book-house-fig figcaption { margin-top: 3px; font: 9pt ${SANS}; color: #5c5546; overflow-wrap: anywhere; }
+.book-house-fig-what { display: block; color: #4a4438; }
+.book-house-fig a { color: #8a5a2b; }
+.book-story-houses { font: 12px ${SANS}; margin: 4px 0 0; text-align: left; }
+.book-story-houses a { color: #8a5a2b; margin-right: 10px; }
+.book-house-rows { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 1px 12px; font-size: 10.5pt; }
+.book-house-rows b { font-weight: 600; color: #8a5528; font-variant-numeric: tabular-nums; }
+.book-house-table { width: 100%; border-collapse: collapse; font-size: 10.5pt; break-inside: avoid; }
+.book-house-table th { text-align: left; font-weight: 600; color: #5c5546; border-bottom: 1px solid #e3dccd; padding: 2px 8px 2px 0; }
+.book-house-table td { padding: 2px 8px 2px 0; vertical-align: top; overflow-wrap: anywhere; }
+.book-house-fn-mark { color: #8a5528; font: 600 7.5pt ${SANS}; margin-left: 1px; }
+.book-house-note { margin-top: 6px; font-size: 10.5pt; }
+.book-house-fns { margin-top: 18px; border-top: 1px solid #e3dccd; padding-top: 6px; font-size: 9.5pt; color: #4a4438; }
+.book-house-fns p { margin: 0 0 2px; }
+.book-house-fns .book-pn { color: #8a5528; font-weight: 600; font-family: ${SANS}; font-size: 9pt; margin-right: 6px; }
 
 /* The window's own controls (the toolbar, the side contents: src/book-window.ts): on screen only */
 .book-nv { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; margin: 0 0 12px; padding: 10px 14px; border-radius: 8px; background: #f6ecd3; color: #7f5500; font: 13px/1.45 ${SANS}; text-align: left; }
@@ -221,6 +272,8 @@ ${STORY_COMPARE_CSS}
     .book-pair { grid-template-columns: minmax(0, 1fr); }
     .book-clips { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .book-index, .book-sources.is-long { column-count: 1; }
+    .book-house-person, .book-house-history { padding-left: 6px; margin-left: 0; }
+    .book-house-rows { grid-template-columns: 64px minmax(0, 1fr); gap: 1px 8px; }
     .pp-row { grid-template-columns: 52px 18px minmax(0, 1fr); }
 }
 @media (max-width: 1024px) and (max-height: 500px) and (orientation: landscape) { .book-title-page { min-height: auto; padding: 24px 0; } }
@@ -232,7 +285,7 @@ ${STORY_COMPARE_CSS}
     .book { max-width: none; }
     .book-sheet { padding: 0; margin: 0; box-shadow: none; background: #fff; }
     .book-sheet + .book-sheet { break-before: page; }
-    .book-toolbar, .book-nv, .book-compare, .book-story-approve, .book-research-controls { display: none !important; }
+    .book-toolbar, .book-nv, .book-compare, .book-story-approve, .book-research-controls, .book-house-map-else { display: none !important; }
     .book-title-page { min-height: 240mm; }
     a { text-decoration: none; }
     .book-source-scan a[data-print]::after { content: attr(data-print); }

@@ -11,11 +11,12 @@ import { generateExportId } from './ids.js';
 import { APP_VERSION } from './version.js';
 import { encrypt, EncryptedData } from './crypto.js';
 import { AuditLogManager } from './audit-log.js';
-import { applyLivingPrivacy, applyContentOptions, ContentOptions, PrivacyMode } from './privacy.js';
+import { applyOutputPrivacy, applyContentOptions, ContentOptions, PrivacyMode } from './privacy.js';
 import { safeFileName } from './filenames.js';
 import { storedTreeWithRefs } from './data.js';
 import { expandedData, poolRefSnapshot } from './image-expand.js';
 import { scriptSafeJson, htmlFileWithImages, jsonFileWithImages, countPoolRefs } from './image-stream.js';
+import type { Spool } from './spool.js';
 
 /**
  * Clean dynamic UI state from HTML before export: drop 'active' from specific
@@ -163,15 +164,21 @@ export function jsonForScript(value: unknown): string {
  * taken now and saved when the returned function is called — once the file
  * is written, so the two never hold the images at once (spec 135 D10c: the
  * export does not expand the tree; the baseline keeps its images whole, as
- * before, its JSON read from the pool a few images at a time).
+ * before, its JSON read from the pool a few images at a time). `spool`:
+ * that JSON written to its file (a large tree, spool.ts), let go of once saved.
  */
-function exportBaseline(treeId: TreeId, exportId: string, data: StromData): () => void {
+function exportBaseline(treeId: TreeId, exportId: string, data: StromData, spool?: Spool | null, privacy?: PrivacyMode): () => void {
     const kept: StromData | string = countPoolRefs(data) > 0 ? poolRefSnapshot(data) : JSON.stringify(data);
     return () => {
         void (async () => {
             const { saveBaselineJson } = await import('./share-baselines.js');
-            const json = typeof kept === 'string' ? kept : await (await jsonFileWithImages(kept)).blob.text();
-            await saveBaselineJson(treeId, exportId, json, Date.now());
+            // With its images read from the pool as a Blob: a tree whose images weigh gigabytes is never one text (1127).
+            const json = typeof kept === 'string' ? kept : (await jsonFileWithImages(kept, { spool })).blob;
+            try {
+                await saveBaselineJson(treeId, exportId, json, Date.now(), privacy);
+            } finally {
+                if (typeof json !== 'string') await spool?.drop(json);
+            }
         })().catch(() => {});
     };
 }
@@ -189,6 +196,8 @@ export interface ShareOptions {
     senderMessage?: string;
     senderName?: string;
     replyToExportId?: string;
+    /** The file opens in View mode (spec 153 §7): Export → HTML's switch. */
+    viewMode?: boolean;
 }
 
 class AppExporterClass {
@@ -251,7 +260,7 @@ class AppExporterClass {
                 getUI().showAlert(strings.export.failed, 'error');
                 return;
             }
-            let data = applyLivingPrivacy(rawData, privacyMode);
+            let data = applyOutputPrivacy(rawData, privacyMode);
             data = applyContentOptions(data, content);
 
             // Get tree metadata
@@ -276,13 +285,16 @@ class AppExporterClass {
                 data: embedDataContent,
                 ...(share?.senderMessage ? { senderMessage: share.senderMessage } : {}),
                 ...(share?.senderName ? { senderName: share.senderName } : {}),
-                ...(share?.replyToExportId ? { replyToExportId: share.replyToExportId } : {})
+                ...(share?.replyToExportId ? { replyToExportId: share.replyToExportId } : {}),
+                ...(share?.viewMode ? { viewMode: true as const } : {}),
+                // The protection it was written with: a reply of changes keeps it (spec 151 §3).
+                privacy: privacyMode,
             };
 
             // Track last export ID in the source tree, and keep a local baseline
             // of exactly what was shared so a change packet can be reconstructed.
             TreeManager.setLastExportId(targetTreeId, exportId);
-            const baseline = exportBaseline(targetTreeId, exportId, data);
+            const baseline = exportBaseline(targetTreeId, exportId, data, null, privacyMode);
 
             // The embedded data script inserted before </head>, its images read as the file is written.
             const file = await htmlFileWithImages(html, envelope, (e) => `<script>window.STROM_EMBEDDED_DATA = ${jsonForScript(e)};<\/script>`);
@@ -305,7 +317,7 @@ class AppExporterClass {
      * @param password Optional password to encrypt the exported data
      * @param includeAuditLog Whether to include audit logs for all trees
      */
-    async exportAllAsApp(password?: string | null, includeAuditLog = false, privacyMode: PrivacyMode = 'full', content: boolean | ContentOptions = false): Promise<void> {
+    async exportAllAsApp(password?: string | null, includeAuditLog = false, privacyMode: PrivacyMode = 'full', content: boolean | ContentOptions = false, viewMode = false): Promise<void> {
         // Export only works from built version (strom.html)
         if (!this.isBuiltVersion()) {
             getUI().showAlert(strings.export.devModeNotSupported, 'warning');
@@ -323,7 +335,7 @@ class AppExporterClass {
             for (const tree of trees) {
                 const data = await storedTreeWithRefs(tree.id);
                 if (data) {
-                    let treeExport = applyLivingPrivacy(data, privacyMode);
+                    let treeExport = applyOutputPrivacy(data, privacyMode);
                     treeExport = applyContentOptions(treeExport, content);
                     allTreesData[tree.id] = {
                         name: tree.name,
@@ -337,7 +349,7 @@ class AppExporterClass {
             // Use active tree as the primary embedded data
             const activeTreeId = TreeManager.getActiveTreeId();
             const rawActiveData = activeTreeId ? await storedTreeWithRefs(activeTreeId) : null;
-            let activeData = rawActiveData ? applyLivingPrivacy(rawActiveData, privacyMode) : null;
+            let activeData = rawActiveData ? applyOutputPrivacy(rawActiveData, privacyMode) : null;
             if (activeData) activeData = applyContentOptions(activeData, content);
             const activeTreeMeta = activeTreeId ? TreeManager.getTreeMetadata(activeTreeId) : null;
 
@@ -363,6 +375,7 @@ class AppExporterClass {
                 appVersion: APP_VERSION,
                 treeName: activeTreeMeta?.name || 'All Trees',
                 data: embedActiveDataContent!,
+                ...(viewMode ? { viewMode: true as const } : {}),
                 ...(includeAuditLog && activeTreeId ? await (async () => {
                     const log = await AuditLogManager.exportForTree(activeTreeId);
                     return log ? { auditLog: log } : {};
@@ -411,7 +424,7 @@ class AppExporterClass {
 
             // Prepare data for embedding (privacy filter, then optional encryption: sealed whole);
             // the pooled images stay references until the file is written.
-            let filteredData = applyLivingPrivacy(focusedData, privacyMode);
+            let filteredData = applyOutputPrivacy(focusedData, privacyMode);
             filteredData = applyContentOptions(filteredData, content);
             let embedDataContent: StromData | EncryptedData = filteredData;
             if (password) {
@@ -427,7 +440,10 @@ class AppExporterClass {
                 data: embedDataContent,
                 ...(share?.senderMessage ? { senderMessage: share.senderMessage } : {}),
                 ...(share?.senderName ? { senderName: share.senderName } : {}),
-                ...(share?.replyToExportId ? { replyToExportId: share.replyToExportId } : {})
+                ...(share?.replyToExportId ? { replyToExportId: share.replyToExportId } : {}),
+                ...(share?.viewMode ? { viewMode: true as const } : {}),
+                // The protection it was written with: a reply of changes keeps it (spec 151 §3).
+                privacy: privacyMode,
             };
 
             // A shared branch must be traceable for the reply flow — track the
@@ -437,7 +453,7 @@ class AppExporterClass {
             let baseline: (() => void) | null = null;
             if (share?.trackTreeId) {
                 TreeManager.setLastExportId(share.trackTreeId, exportId);
-                baseline = exportBaseline(share.trackTreeId, exportId, filteredData);
+                baseline = exportBaseline(share.trackTreeId, exportId, filteredData, null, privacyMode);
             }
 
             // Embedded data script with focused data inserted before </head>, the images read as the file is written.
@@ -450,6 +466,42 @@ class AppExporterClass {
             console.error('Export focus as app failed:', error);
             getUI().showAlert(strings.export.failed, 'error');
         }
+    }
+
+    /**
+     * The app with `data` embedded as a Blob, not downloaded (spec 093 §5, the
+     * gift package): as exportFocusAsApp with a sender and a message (the
+     * welcome on opening), but `data` is taken as it is — the package has
+     * protected it already (D4), so no privacy mode or content choice runs
+     * here. Opens on `data.defaultPersonId`. `trackTreeId` keeps the export id
+     * and the baseline on the source tree (a reply can be read back). Throws
+     * outside the built app (the dev server has no inlined bundle).
+     * `spool`: the file written there (a large tree's, spool.ts).
+     */
+    async buildFocusAppBlob(data: StromData, opts: { treeName: string; senderName?: string; senderMessage?: string; trackTreeId?: TreeId; view?: EmbeddedDataEnvelope['view']; spool?: Spool | null }): Promise<Blob> {
+        if (!this.isBuiltVersion()) throw new Error(strings.export.devModeNotSupported);
+        const html = this.getExportHtml();
+        const exportId = generateExportId();
+        const envelope: EmbeddedDataEnvelope = {
+            exportId,
+            exportedAt: new Date().toISOString(),
+            appVersion: APP_VERSION,
+            treeName: opts.treeName || 'Family Tree',
+            data,
+            ...(opts.senderMessage ? { senderMessage: opts.senderMessage } : {}),
+            ...(opts.senderName ? { senderName: opts.senderName } : {}),
+            ...(opts.view ? { view: opts.view } : {}),
+            // A gift's app always opens in View mode (spec 153 §7, K2.1).
+            viewMode: true,
+        };
+        let baseline: (() => void) | null = null;
+        if (opts.trackTreeId) {
+            TreeManager.setLastExportId(opts.trackTreeId, exportId);
+            baseline = exportBaseline(opts.trackTreeId, exportId, data, opts.spool);
+        }
+        const file = await htmlFileWithImages(html, envelope, (e) => `<script>window.STROM_EMBEDDED_DATA = ${jsonForScript(e)};<\/script>`, opts.spool);
+        baseline?.();
+        return file.blob;
     }
 
     /**

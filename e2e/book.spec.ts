@@ -1,6 +1,6 @@
 /**
  * The family book (package 1031 §4, §6): the options dialog (presets, the
- * four kinds of selection and the House card for later, the parts with the
+ * five kinds of selection (House only with a numbered house), the parts with the
  * reasons they are unavailable, the estimate, the memory per tree and the
  * entries from the overview, the person card and a person), the book window
  * (toolbar, side contents, anchors, Save as HTML, Change options, Close) and
@@ -53,7 +53,7 @@ async function openBook(page: Page, context: BrowserContext): Promise<Page> {
 test.describe('family book: the options dialog', () => {
     test.use({ viewport: { width: 1440, height: 900 } });
 
-    test('structure: presets, four kinds and House later, the parts with their reasons; a change makes the preset Custom @smoke', async ({ page }) => {
+    test('structure: presets, five kinds, the parts with their reasons; a change makes the preset Custom @smoke', async ({ page }) => {
         await setup(page);
         const dialog = await openDialog(page);
         await expect(dialog.locator('#book-dlg-title')).toHaveText('Book and pages');
@@ -61,20 +61,18 @@ test.describe('family book: the options dialog', () => {
         await expect(presets).toHaveText(['For the family', 'For researchers', 'Custom']);
         await expect(dialog.locator('[data-preset="family"]')).toHaveAttribute('aria-checked', 'true');
 
-        // What goes in the book: four kinds, the whole tree chosen; the House card is there, disabled.
+        // What goes in the book: five kinds (Person's family tree, spec 093), the whole tree chosen; no House without a numbered house (spec 030 §8).
         await expect(dialog.locator('.book-kind[data-kind] .book-kind-t')).toHaveText([
-            'Whole tree', 'Family lines', 'Ancestors of a person', 'Descendants of a person',
+            'Whole tree', 'Family lines', 'Ancestors of a person', 'Descendants of a person', 'Person’s family tree',
         ]);
         await expect(kind(dialog, 'tree')).toBeChecked();
-        const house = dialog.locator('.book-kind--house');
-        await expect(house).toHaveAttribute('aria-disabled', 'true');
-        await expect(house).toHaveText('House · later');
-        await expect(house.locator('input')).toBeDisabled();
+        await expect(dialog.locator('.book-kind[data-kind="house"]')).toHaveCount(0);
+        await expect(dialog.locator('.book-sel-house')).toHaveCount(0);
         // The tree's counts as the tree overview says them: 3 lines and 2 other families.
         await expect(dialog.locator('.book-kind[data-kind="tree"] .book-kind-h')).toHaveText('41 people · 3 family lines and 2 other families');
 
         // The parts: Families always in; what the tree lacks greyed with its reason.
-        await expect(dialog.locator('.book-part')).toHaveCount(10);
+        await expect(dialog.locator('.book-part')).toHaveCount(12);
         await expect(part(dialog, 'families').locator('input')).toBeChecked();
         await expect(part(dialog, 'families').locator('input')).toBeDisabled();
         await expect(part(dialog, 'history')).toHaveClass(/is-off/);
@@ -85,6 +83,12 @@ test.describe('family book: the options dialog', () => {
         await expect(part(dialog, 'story').locator('input')).not.toBeChecked();
         await expect(part(dialog, 'smallRods').locator('input')).toBeChecked();
         await expect(part(dialog, 'chart').locator('.book-part-r')).toHaveText('');
+        // The index of houses (spec 030 §8): a tree without house numbers has none.
+        await expect(part(dialog, 'houseIndex')).toHaveClass(/is-off/);
+        await expect(part(dialog, 'houseIndex').locator('.book-part-r')).toHaveText('No house with a number among the book’s people.');
+        // …nor a Houses chapter (K7.3).
+        await expect(part(dialog, 'houses')).toHaveClass(/is-off/);
+        await expect(part(dialog, 'houses').locator('.book-part-r')).toHaveText('The tree has no house with history or above the threshold.');
 
         // Brief: no chart (with its reason) and the preset is Custom.
         await dialog.locator('[data-detail="brief"]').click();
@@ -113,6 +117,49 @@ test.describe('family book: the options dialog', () => {
         await expect(dialog.locator('.book-estimate')).toHaveText(/^about \d+ pages · \d+ people · \d+ chapters$/);
         await expect(dialog.locator('#book-open')).toBeEnabled();
         await expect(dialog.locator('.book-open-hint')).toHaveText('The book opens in a new window. From there it can be printed or saved.');
+    });
+
+    test('the book\'s language under Privacy across the column: all four languages whole in their segment, at 1440 and 1024', async ({ page }) => {
+        await setup(page);
+        const dialog = await openDialog(page);
+        const seg = dialog.locator('.book-sec[data-sec="lang"] .book-seg');
+        // Its own row under Privacy, as wide as Privacy's (question 20), the buttons' padding unchanged.
+        const privacy = (await dialog.locator('.book-sec[data-sec="privacy"]').boundingBox())!;
+        const lang = (await dialog.locator('.book-sec[data-sec="lang"]').boundingBox())!;
+        expect(lang.y).toBeGreaterThanOrEqual(privacy.y + privacy.height - 1);
+        expect(Math.abs(lang.width - privacy.width)).toBeLessThanOrEqual(1);
+        expect(await seg.locator('button').first().evaluate(el => getComputedStyle(el).paddingLeft)).toBe('12px');
+        await expect(seg.locator('button')).toHaveText(['Čeština', 'English', 'Deutsch', 'Polski']);
+        for (const width of [1440, 1024]) {
+            await page.setViewportSize({ width, height: 900 });
+            await seg.scrollIntoViewIfNeeded();
+            const fit = await seg.evaluate(el => {
+                const box = el.getBoundingClientRect();
+                const last = el.lastElementChild!.getBoundingClientRect();
+                return { over: el.scrollWidth - el.clientWidth, lastOut: last.right - box.right };
+            });
+            expect(fit.over, `${width}`).toBeLessThanOrEqual(0);
+            expect(fit.lastOut, `${width}`).toBeLessThanOrEqual(0.5);
+        }
+    });
+
+    test('protecting the living (spec 151 §5): the one block with the book\'s hint, the Settings\' default until a choice', async ({ page }) => {
+        await setup(page);
+        const dialog = await openDialog(page);
+        const block = dialog.locator('.book-sec[data-sec="privacy"] .pv');
+        await expect(block.locator('.pv-h')).toContainText('Protecting living people');
+        await expect(block.locator('input[name="book-privacy"]')).toHaveCount(4);
+        await expect(block.locator('input[name="book-privacy"]:checked')).toHaveValue('initials');
+        await expect(block.locator('.pv-origin')).toContainText('default from');
+        await expect(block.locator('.pv-desc')).toContainText('The deceased stay complete');
+        await expect(block.locator('.book-hint')).toBeVisible();
+        await block.locator('input[name="book-privacy"][value="anonymous"]').check();
+        await expect(block.locator('.pv-desc')).toContainText('without a name');
+        await expect(block.locator('.pv-origin')).toHaveCount(0);
+        for (const width of [1440, 1024]) {
+            await page.setViewportSize({ width, height: 900 });
+            expect(await block.evaluate(el => el.scrollWidth - el.clientWidth), `${width}`).toBeLessThanOrEqual(0);
+        }
     });
 
     test('family lines: none chosen → Open book disabled with the message; the estimate follows the choice; Other families only for the whole tree', async ({ page }) => {
@@ -147,7 +194,8 @@ test.describe('family book: the options dialog', () => {
         await dialog.locator('[data-gen="1"]').click();
         await expect(dialog.locator('.book-gens-n')).toHaveText('5');
         await expect(dialog.locator('.book-estimate')).not.toHaveText(before!);
-        await expect(dialog.locator('#book-title-input')).toHaveValue('Ancestors of Mikael Brandvold');
+        // The title as the book's title page has it: the living Mikael by the default privacy (initials).
+        await expect(dialog.locator('#book-title-input')).toHaveValue('Ancestors of M. B.');
         // Back to lineages: the choice made before is kept.
         await kind(dialog, 'rods').check();
         await expect(dialog.locator('.book-rod-row input:checked')).toHaveCount(2);
@@ -484,9 +532,23 @@ test.describe('family book: phone', () => {
         expect(over).toBeLessThanOrEqual(0);
         // The rows with their summaries.
         await expect(dialog.locator('.book-sum-row .book-sum-l')).toHaveText([
-            'Parts of the book', 'Detail per person', 'Notes and researcher data', 'Privacy of living people', 'Book language', 'Title',
+            'Parts of the book', 'Detail per person', 'Notes and researcher data', 'Protecting living people', 'Book language', 'Title',
         ]);
         await expect(dialog.locator('[data-sum="detail"]')).toHaveText('Normal');
+        await expect(dialog.locator('[data-sum="privacy"]')).toHaveText('Initials');
+        // Protecting the living (spec 151 §5): the row opens a sub-sheet with the block, rows for a finger.
+        await dialog.locator('[data-sub-open="privacy"]').click();
+        await expect(dialog.locator('.book-sub-title')).toHaveText('Protecting living people');
+        const pv = dialog.locator('.book-sec[data-sec="privacy"] .pv');
+        await expect(pv).toBeVisible();
+        const rowH = await pv.locator('label.pv-radio').first().evaluate(el => el.getBoundingClientRect().height);
+        expect(rowH).toBeGreaterThanOrEqual(44);
+        await pv.locator('label.pv-radio', { has: page.locator('input[value="minimal"]') }).click();
+        await page.keyboard.press('Escape');
+        await expect(dialog.locator('[data-sum="privacy"]')).toHaveText('Surname');
+        await dialog.locator('[data-sub-open="privacy"]').click();
+        await pv.locator('label.pv-radio', { has: page.locator('input[value="initials"]') }).click();
+        await page.keyboard.press('Escape');
         await expect(dialog.locator('[data-sum="privacy"]')).toHaveText('Initials');
         // A sub-sheet: its title and Back; Escape steps back, not out.
         await dialog.locator('[data-sub-open="parts"]').click();
@@ -577,7 +639,7 @@ test.describe('family book: phone, German', () => {
 test.describe('family book: the content', () => {
     test('the sample tree: the book in a new window with its structure', async ({ page, context }) => {
         await openApp(page);
-        await page.getByRole('button', { name: 'Try a sample tree' }).click();
+        await page.getByRole('button', { name: 'Try the small sample' }).click();
         await expect(page.locator('#empty-state')).toBeHidden();
         // From the export menu.
         await page.evaluate(() => window.Strom.UI.showExportDialog());
@@ -628,7 +690,7 @@ test.describe('family book: the content', () => {
 
     test('a childless couple\'s story is a subchapter after the main-line partner\'s chapter (spec 027, 1031)', async ({ page, context }) => {
         await openApp(page);
-        await page.getByRole('button', { name: 'Try a sample tree' }).click();
+        await page.getByRole('button', { name: 'Try the small sample' }).click();
         await expect(page.locator('#empty-state')).toBeHidden();
         // A second, childless marriage of a parent from the first chapter, with a story of its own.
         await page.evaluate(() => {

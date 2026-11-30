@@ -5,9 +5,19 @@
  */
 import { strings } from './strings.js';
 import type { StromData, TreeMetadata } from './types.js';
+import { fileImports } from './import-origin.js';
 
 /** What a tree is, for its row's third line (in this order of precedence). */
-export type TreeOriginKind = 'research' | 'copy' | 'fromTree' | 'import' | 'none';
+export type TreeOriginKind = 'sample' | 'research' | 'copy' | 'fromTree' | 'import' | 'none';
+
+/** Which sample a tree is (its "Sample" tag): the showcase (spec 143), the bundled Berg family, or none. */
+export type TreeSampleKind = 'showcase' | 'demo';
+
+/** The tree's sample kind by its marks (TreeMetadata.sample, TreeMetadata.demo), never by its name. */
+export function treeSampleKind(tree: Pick<TreeMetadata, 'sample' | 'demo'>): TreeSampleKind | null {
+    if (tree.sample) return 'showcase';
+    return tree.demo ? 'demo' : null;
+}
 
 export interface TreeOriginLine {
     kind: TreeOriginKind;
@@ -32,10 +42,11 @@ export function researchShortId(id: string): string {
 
 /**
  * The file a tree's data was last loaded from (its last StromData.imports
- * record with a file name; every record is a GEDCOM load), or undefined.
+ * record with a file name, a merged tree's record aside), or undefined.
  */
 export function importOriginOf(data: Pick<StromData, 'imports'>): TreeMetadata['importedFrom'] | undefined {
-    const records = data.imports ?? [];
+    // A merged tree's record (1127) names no file the tree was loaded from.
+    const records = fileImports(data.imports);
     for (let i = records.length - 1; i >= 0; i--) {
         const file = records[i]?.file?.trim();
         if (file) return { file, kind: /\.json$/i.test(file) ? 'json' : 'gedcom' };
@@ -47,6 +58,8 @@ export function importOriginOf(data: Pick<StromData, 'imports'>): TreeMetadata['
 export function treeOriginLine(tree: TreeMetadata, ctx: TreeOriginContext): TreeOriginLine {
     const s = strings.structure;
     const none = strings.treeActions.researchNone;
+    // The showcase's research is for viewing only (spec 143 §1); the Berg sample stays "no research".
+    if (tree.sample) return { kind: 'sample', text: strings.sample.originLine };
     if (ctx.owner && tree.research?.id) {
         return { kind: 'research', text: s.research(researchShortId(tree.research.id)), researchId: tree.research.id };
     }

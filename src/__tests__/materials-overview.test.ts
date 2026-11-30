@@ -8,7 +8,7 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import { strings, setLanguage } from '../strings.js';
 import { Attachment } from '../types.js';
-import { MaterialFile, MaterialList, MaterialResult, ThumbSize, researchMakesThumb } from '../materials.js';
+import { MaterialFile, MaterialList, MaterialResult, ThumbSize, researchMakesThumb, researchPersonsOf } from '../materials.js';
 import {
     overviewItems, overviewGroups, overviewRows, overviewSummary, emptyFilters, passesFilters, activeFilterCount,
     rowsInView, stickyGroupAt, gridColumns, rangeKeys, nameWithoutYears, personsShort, parseViewPrefs, localDay,
@@ -91,6 +91,20 @@ describe('overview items', () => {
         expect(items[0].at).toBe('2026-11-02T10:00:00.000Z');
     });
 
+    it('a research\'s file linked to a person in the tree only has that person, never "Without a person" (spec 147 K3)', () => {
+        const original = { sha256: sha(1), name: 'a.jpg', mimeType: 'image/jpeg', bytes: 1 };
+        const items = overviewItems(list([file(1, { persons: ['P0001'] }), file(2)]), [rec(att('a1', { original }), ['P0001', 'P0003'])]);
+        const joined = items.find(i => i.key === 'm:I0001')!;
+        expect(joined.persons).toEqual(['P0001', 'P0003']);
+        expect(joined.treePersons).toEqual(['P0003']);
+        // What the research itself has: the person in the tree only is still to be written there.
+        expect(researchPersonsOf(joined)).toEqual(['P0001']);
+        expect(itemWithoutPerson(joined)).toBe(false);
+        const plain = items.find(i => i.key === 'm:I0002')!;
+        expect(plain.treePersons).toBeUndefined();
+        expect(researchPersonsOf(plain)).toEqual([]);
+    });
+
     it('works without a remembered list (only the tree)', () => {
         const items = overviewItems(null, [rec(att('a1'), ['P0001'])]);
         expect(items.map(i => i.origin)).toEqual(['tree']);
@@ -114,6 +128,12 @@ describe('filters', () => {
     it('by kind, with "no kind"', () => {
         expect(keys({ kinds: ['photo', 'document'] })).toEqual(['m:I0001', 'm:I0003']);
         expect(keys({ kinds: ['none'] })).toEqual(['m:I0002', 'm:I0005', 'm:I0006', 'm:I0007', 'm:I0008']);
+    });
+
+    it('only the files of a batch with nothing new (1128): one filter, not remembered', () => {
+        expect(keys({ files: ['I0003', 'I0005', 'I9999'] })).toEqual(['m:I0003', 'm:I0005']);
+        expect(activeFilterCount(filters({ files: ['I0003'] }))).toBe(1);
+        expect(storedFilters(filters({ files: ['I0003'] }))).toEqual({});
     });
 
     it('without a person: nobody directly nor through the batch', () => {
@@ -279,7 +299,7 @@ describe('groups of a tree without an archive (spec 102 §1)', () => {
         rec(att('a4'), []),
         rec(att('a5'), ['p_oskar']),
     ]);
-    const names: Record<string, string> = { p_ilsa: 'Ilsa Talvanen', p_oskar: 'Oskar Quellmayer', p_anton: 'Anton Ostrovid' };
+    const names: Record<string, string> = { p_ilsa: 'Ilsa Talvanen', p_oskar: 'Oskar Quellmoser', p_anton: 'Anton Ostrovid' };
 
     it('by the day added, newest first, with the day’s people; files without a time under Earlier', () => {
         const g = overviewGroups({ items, list: null, filters: filters(), mode: 'added', batchLoaded: () => true, now });

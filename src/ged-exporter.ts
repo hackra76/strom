@@ -40,7 +40,8 @@ import { GedcomNameParts, noName, PRIMARY_NAME_TAG, readGedcomName } from './ged
 import { gedcomAge } from './recorded-age.js';
 import { isGedcomDateFormOf } from './gedcom-date-form.js';
 import { canonicalDate } from './dates.js';
-import { applyContentOptions, ContentOptions } from './privacy.js';
+import { applyContentOptions, ContentOptions, privacyFileMode, type PrivacyMark } from './privacy.js';
+import { gedcomHouseRecords, gedcomHouseSpan } from './ged-houses.js';
 import { lineageOverridesOf } from './lineage.js';
 import { citeLines, ExtraHolder, FactHolder, factImportTags, gedcomHtmlText, importedValueOf, IMPORT_TAG, joinedEventKey, joinedNoteBack, type JoinedRecord, joinedRecords, mediaDateValue, notedBack, NotedStructure, notedStructures, withoutCiteLines, withoutJoinedNotes, withoutNotedLines, XID_TAG } from './import-origin.js';
 import { CONFIRMED_TAG, EID_TAG, factResearchEid, factVerifyInfo } from './verify.js';
@@ -52,6 +53,7 @@ import { cleanEmails, emailOfLine } from './person-contact.js';
 import { isPoolRef, poolIdOf } from './image-ref.js';
 import { imageMetaOf } from './image-meta.js';
 import { sameImageSync } from './image-equal.js';
+import { marriageOrder } from './marriage-order.js';
 
 /** What to leave out of a GEDCOM export (the export dialog's Content section). */
 export interface GedcomExportOptions {
@@ -63,6 +65,13 @@ export interface GedcomExportOptions {
      * can tell which of its versions the edits start from.
      */
     research?: ResearchHeaderInfo;
+    /**
+     * A protected file (spec 151 §13, B6): the data already shortened by this
+     * mode, `living` people protected. Written as `1 _STROM_PRIVACY <mode>` +
+     * `2 _LIVING <n>` in HEAD, and never with the research's tie
+     * (`_STROM_TREE`, `_STROM_HEAD`, `_STROM_LINKS`, `_STROM_ASOF`).
+     */
+    privacy?: PrivacyMark;
     /**
      * How the titles (Person.titleBefore / titleAfter) are written:
      * - 'line' (default): in the NAME line and as NPFX / NSFX below it;
@@ -335,6 +344,13 @@ export const SURNAME_GROUPS_MARKER = 'Strom surname-variant groups';
 export const STROM_LINE_TAG = '_STROM_LINE';
 /** In the header: the file says which lineage corrections there are (any person without the tag has none). */
 export const STROM_LINES_TAG = '_STROM_LINES';
+/**
+ * Under INDI: the order of the person's FAMS lines is the order of the
+ * marriages set by hand (`1 _STROM_FAMS_ORDER MANUAL`, spec 152); read back
+ * from Strom's own files only. Without it the FAMS lines are in the order by
+ * dates and the person is ordered by dates.
+ */
+export const STROM_FAMS_ORDER_TAG = '_STROM_FAMS_ORDER';
 /** Separates spellings within one group inside the header NOTE. */
 export const SURNAME_GROUP_SEP = ' | ';
 /**
@@ -962,6 +978,15 @@ export function countFamilies(data: StromData): number {
  */
 export const STROM_SEX_U_LINE = '1 _STROM_SEX_U Y';
 
+/** The header tag of a protected file (spec 151 §13), its count under it. */
+export const STROM_PRIVACY_TAG = '_STROM_PRIVACY';
+export const STROM_LIVING_TAG = '_LIVING';
+
+/** The header lines of a protected file: its mode as the research names it and the living it protects. */
+export function privacyHeaderLines(mark: PrivacyMark): string[] {
+    return [`1 ${STROM_PRIVACY_TAG} ${privacyFileMode(mark.mode)}`, `2 ${STROM_LIVING_TAG} ${Math.max(0, Math.floor(mark.living))}`];
+}
+
 /** Another record of a couple "Back to {prog}" writes beside the couple's own (JOINED_TAG), with what the couple has of it. */
 interface JoinedBack {
     xref: string;
@@ -1167,9 +1192,9 @@ export function exportToGedcom(data: StromData, treeName?: string, options: Gedc
         (!!holder.importId && back.imports.has(holder.importId)) || (holder.originalIds ?? []).some(e => back.imports.has(e.from));
     /** Xrefs in use, without the @ signs (people, families, sources, repositories and the submitter share them). */
     const taken = new Set<string>(['SUBM1', ...back.reserved]);
-    const counters: Record<string, number> = { I: 1, F: 1, S: 1, R: 1, M: 1 };
+    const counters: Record<string, number> = { I: 1, F: 1, S: 1, R: 1, M: 1, H: 1 };
     /** The next free `@{prefix}n@`. */
-    const freshXref = (prefix: 'I' | 'F' | 'S' | 'R' | 'M'): string => {
+    const freshXref = (prefix: 'I' | 'F' | 'S' | 'R' | 'M' | 'H'): string => {
         let n = counters[prefix];
         while (taken.has(`${prefix}${n}`)) n++;
         counters[prefix] = n + 1;
@@ -1453,7 +1478,8 @@ export function exportToGedcom(data: StromData, treeName?: string, options: Gedc
     lines.push('2 VERS 5.5.1');
     lines.push('2 FORM LINEAGE-LINKED');
     lines.push('1 CHAR UTF-8');
-    lines.push(...researchHeaderLines(withDeletedSourcesMissing(options.research, data)));
+    if (options.privacy) lines.push(...privacyHeaderLines(options.privacy));
+    else lines.push(...researchHeaderLines(withDeletedSourcesMissing(options.research, data)));
     lines.push(STROM_SEX_U_LINE);
 
     // The files the tree's facts came from (spec 066): one record per loaded
@@ -1580,8 +1606,13 @@ export function exportToGedcom(data: StromData, treeName?: string, options: Gedc
         if (lines.slice(at + 1).some(l => /^2 (DATE|PLAC)\b/.test(l))) return;
         lines[at] += ' Y';
     };
-    /** The `2 _STROM_IMPORT` lines of a fact: only for parts whose value is still the file's. */
+    /**
+     * The `2 _STROM_IMPORT` lines of a fact: only for parts whose value is
+     * still the file's. A fact a person confirmed (spec 065, here or in the
+     * research) is that person's: none (spec 066, 1127).
+     */
     const pushFactImport = (holder: FactHolder, fact: string): void => {
+        if (factVerifyInfo(holder, fact).confirmed) return;
         for (const tag of factImportTags(holder, fact)) {
             if (knownImports.has(tag.split(' ')[0])) lines.push(`2 ${IMPORT_TAG} ${tag}`);
         }
@@ -1820,6 +1851,13 @@ export function exportToGedcom(data: StromData, treeName?: string, options: Gedc
         if (sexOrigin?.kind) lines.push(`1 _STROM_SEX_ORIGIN ${researchOriginValue(sexOrigin)}`);
         const lineTag = lineTagOf(personId);
         if (lineTag) lines.push(`1 ${STROM_LINE_TAG} ${lineTag}`);
+        // The FAMS lines below in the order of the marriages (spec 152): set
+        // by hand, said so when two or more of the person's families are in the file.
+        const famsOrder = marriageOrder(data, personId, { standIns: 'last' });
+        if (person.marriageOrderManual === true
+            && marriageOrder(data, personId).filter(id => partnershipIdMap.has(id)).length >= 2) {
+            lines.push(`1 ${STROM_FAMS_ORDER_TAG} MANUAL`);
+        }
 
         // Birth (with the citations of the birth entry: 2 SOUR)
         const birthNoted = notedDate(notedBirth, person, 'birthDate', person.birthDate);
@@ -2034,8 +2072,10 @@ export function exportToGedcom(data: StromData, treeName?: string, options: Gedc
             if (att.places.some(p => atOwner(p, q => 'personId' in q && q.personId === personId))) pushMediaSlot(att, 1, 'person');
         }
 
-        // Family as spouse (FAMS) - partnerships where this person is a partner
-        for (const partnershipId of person.partnerships) {
+        // Family as spouse (FAMS) - partnerships where this person is a partner,
+        // in the valid order of the marriages (marriageOrder, spec 152), the
+        // "?" stand-in families after them.
+        for (const partnershipId of famsOrder) {
             const famId = partnershipIdMap.get(partnershipId);
             if (famId) {
                 lines.push(`1 FAMS ${famId}`);
@@ -2613,6 +2653,27 @@ export function exportToGedcom(data: StromData, treeName?: string, options: Gedc
         }
         lines.length = 0;
         for (const l of written) lines.push(l);
+    }
+
+    // ==================== HOUSES ====================
+    // What a person said about houses (spec 030 U4b, src/ged-houses.ts): the
+    // app's own file and the research's. "Back to {prog}" leaves it out (the
+    // other program does not read it).
+    if (!options.backTo) {
+        const records = gedcomHouseRecords(data);
+        const xrefOf = new Map(records.map(r => [r.key, freshXref('H')]));
+        for (const r of records) {
+            lines.push(`0 ${xrefOf.get(r.key)} _HOUSE`);
+            if (r.town) pushWrapped(lines, 1, 'PLAC', r.town);
+            for (const n of r.numbers) {
+                pushWrapped(lines, 1, '_NUM', n.house);
+                const span = gedcomHouseSpan(n);
+                if (span) lines.push(`2 DATE ${span}`);
+            }
+            if (r.name) pushWrapped(lines, 1, 'NAME', r.name);
+            for (const s of r.same) lines.push(`1 _SAME ${xrefOf.get(s)}`);
+            pushWrapped(lines, 1, '_STROM_KEY', r.key);
+        }
     }
 
     // ==================== TRAILER ====================

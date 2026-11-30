@@ -41,7 +41,8 @@ export function waitingTodoCount(items: readonly LiveWaiting[]): number {
 /** The item's chip: as the research says, else by its kind (a story or an archive's question is a decision). */
 export function waitingSection(w: LiveWaiting): WaitingSection {
     if (w.section) return w.section;
-    return w.kind === 'story' || w.kind === 'permission' || w.kind === 'place' || w.kind === 'takeover' || w.kind === 'check' || w.kind === 'hypothesis' ? 'decide' : 'other';
+    return w.kind === 'story' || w.kind === 'houseStory' || w.kind === 'permission' || w.kind === 'place' || w.kind === 'takeover' || w.kind === 'check' || w.kind === 'hypothesis'
+        || w.kind === 'import' ? 'decide' : 'other';
 }
 
 /** The research's order; `order` only settles what a filter left (the list comes sorted). */
@@ -386,7 +387,43 @@ export function panelWaitingGroups<T extends LiveWaiting>(items: readonly T[], o
  */
 export function personWaiting<T extends LiveWaiting>(items: readonly T[], refn: string | undefined): T[] {
     if (!refn) return [];
-    return orderWaiting(todoWaiting(items)).filter(w => w.person === refn || (w.kind === 'story' && w.partner === refn));
+    return orderWaiting(todoWaiting(items)).filter(w => waitingNames(w, refn) || (w.kind === 'story' && w.partner === refn));
+}
+
+/**
+ * The item names the person (their REFN): as its `person`, or among everyone the task is about
+ * (`personIds`, spec 150 K2.2; an older research says only `person`). One item counts once.
+ */
+export function waitingNames(w: Pick<LiveWaiting, 'person' | 'personIds'>, refn: string | undefined): boolean {
+    return !!refn && (w.person === refn || !!w.personIds?.includes(refn));
+}
+
+/**
+ * "Awaiting action" narrowed to a direction or a person (spec 150 K1.2, K2.3): the chip "Direction: … ✕" /
+ * "Person: … ✕" over the list, applied before the grouping; it lasts until ✕ or the overview closes.
+ */
+export type WaitingScope =
+    | { kind: 'line'; id: string; name: string }
+    | { kind: 'person'; ref: string; name: string };
+
+/**
+ * An item within the scope: a direction's by its `research` (an item without it, of an older research, never);
+ * a person's when it names them (`person`, `personIds`) or a story's new version of their couple.
+ */
+export function waitingInScope(w: LiveWaiting, scope: WaitingScope): boolean {
+    if (scope.kind === 'line') return !!w.research && w.research === scope.id;
+    return waitingNames(w, scope.ref) || (w.kind === 'story' && w.partner === scope.ref);
+}
+
+/** The items of the scope (all of them without one). */
+export function scopedWaiting<T extends LiveWaiting>(items: readonly T[], scope: WaitingScope | null | undefined): readonly T[] {
+    return scope ? items.filter(w => waitingInScope(w, scope)) : items;
+}
+
+/** The same scope (a direction's id, a person's REFN), whatever its name. */
+export function sameWaitingScope(a: WaitingScope | null | undefined, b: WaitingScope | null | undefined): boolean {
+    if (!a || !b) return !a && !b;
+    return a.kind === b.kind && (a.kind === 'line' ? a.id === (b as typeof a).id : a.ref === (b as Extract<WaitingScope, { kind: 'person' }>).ref);
 }
 
 /** The order the actions stand in: Chat right next to Answer, never tucked away. */
@@ -401,7 +438,8 @@ const IMAGES_LINK_ORDER: readonly WaitingLinkAction[] = ['chat', 'answer', 'fold
  * never goes by the task link. What was sent is not marked sent again.
  */
 export function waitingTaskActions(w: LiveWaiting): WaitingLinkAction[] | null {
-    if (!w.actions || w.kind === 'story' || w.kind === 'permission' || w.kind === 'takeover' || w.kind === 'hypothesis') return null;
+    if (!w.actions || w.kind === 'story' || w.kind === 'houseStory' || w.kind === 'permission' || w.kind === 'takeover' || w.kind === 'hypothesis'
+        || w.kind === 'import') return null;
     return (w.kind === 'images' ? IMAGES_LINK_ORDER : ACTION_ORDER).filter(a => w.actions!.includes(a) && !(a === 'sent' && waitingPhase(w) === 'sent'));
 }
 
@@ -666,6 +704,15 @@ export function imagesState(w: LiveWaiting): ImagesState | null {
         detail,
         ...(nums ? { wanted: nums.wanted, saved: nums.saved } : {}),
     };
+}
+
+/**
+ * "All images added" (K044): an item waiting for images whose count it does
+ * not know, its answer taken through the bridge — said as a fixed answer, the
+ * task goes back to the queue (a known count comes back by itself).
+ */
+export function waitingAllImagesOffered(w: LiveWaiting, views: readonly WaitActionView[]): boolean {
+    return imagesState(w)?.detail === 'unknown' && views.some(v => v.key === 'answer' && v.via === 'bridge');
 }
 
 // ==================== DELIVERING IMAGES (spec 105 U4 §5) ====================
@@ -1086,7 +1133,7 @@ function nearDay(offset: -1 | 1, lang: Language): string {
 /**
  * When an item went back last or can go back again (spec 089 §6): "18:40"
  * today, "yesterday 18:40", "tomorrow 9:12", any other day with its day and
- * month ("22. 11. 18:40", as waitingSentDay). '' for a time not given.
+ * month ("22. 11. 18:40", as waitingDayShort). '' for a time not given.
  */
 export function retryWhenText(iso: string | undefined, now: number, lang: Language): string {
     const ts = iso ? Date.parse(iso) : NaN;

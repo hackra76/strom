@@ -4,6 +4,7 @@
  */
 
 import { personMediaCount } from './media.js';
+import type { PrivacyMode } from './privacy.js';
 import { AppSettings, BranchMarker, ThemeMode, SurnameDisplay, LanguageSetting, CardDensity, TreeSpacing, StromData, CardPhotoSize, CardPhotoShape, SavedMergeRule, ListTemplate } from './types.js';
 import { sanitizeCustomRule } from './person-lists-data.js';
 import { CARD_SIZE, NORMAL_PHOTO_BOX } from './layout-config.js';
@@ -91,6 +92,9 @@ export interface StoredSelection {
 /** The map's scope remembered per tree (spec 098 §3, §7). */
 export type StoredMapScope = ViewScope;
 
+/** "Web photos in outputs" (spec 145 T8, 1129): put into the saved file, from the web when it is opened, or only linked. */
+export type OutputWebPhotos = 'embed' | 'load' | 'link';
+
 /**
  * The map's scope remembered per tree before spec 098 §11 (`mapScopeByTree`)
  * becomes the map's part of the scopes per tree and view (`scopeByTree`),
@@ -164,6 +168,8 @@ export const CARD_SIGNALS_KEY = 'strom-card-signals';
 
 /** The kinds of places the map shows (spec 031 §1), per device, apart from the other settings. */
 export const MAP_KINDS_KEY = 'strom.map.kinds';
+/** The Map tab's Family houses layer switched on or off on this device (spec 030 §9); absent: on. */
+export const MAP_HOUSES_KEY = 'strom.map.houses';
 
 /** Fallback sender names that older builds stored as if typed (cs/en/de). */
 const FORMER_SENDER_PLACEHOLDERS = new Set(['Příbuzný', 'A relative', 'Ein Verwandter', 'Ein Familienmitglied']);
@@ -191,6 +197,9 @@ class SettingsManagerClass {
     /** The map's kinds changed in a read-only window: kept here, never stored. */
     private localMapKinds: MapKind[] | null = null;
 
+    /** The Family houses layer switched in a read-only window: kept here, never stored. */
+    private localMapHouses: boolean | null = null;
+
     /** The grouping of "What the research knows" chosen in a read-only window, per tree: kept here, never stored. */
     private localKnowsGroups: Map<string, KnowsGroup> | null = null;
 
@@ -206,7 +215,7 @@ class SettingsManagerClass {
     /** Settings only read in this window (spec 079 §0); set before init. */
     setReadOnly(on: boolean): void {
         this.readOnly = on;
-        if (!on) { this.localCardSignals = null; this.localMapKinds = null; this.localKnowsGroups = null; }
+        if (!on) { this.localCardSignals = null; this.localMapKinds = null; this.localMapHouses = null; this.localKnowsGroups = null; }
     }
 
     isReadOnly(): boolean {
@@ -220,12 +229,13 @@ class SettingsManagerClass {
      */
     watchOtherWindows(onChange: (change: SettingsChange) => void): () => void {
         const handler = (e: StorageEvent): void => {
-            if (e.key !== null && e.key !== SETTINGS_KEY && e.key !== CARD_SIGNALS_KEY && e.key !== MAP_KINDS_KEY) return;
+            if (e.key !== null && e.key !== SETTINGS_KEY && e.key !== CARD_SIGNALS_KEY && e.key !== MAP_KINDS_KEY && e.key !== MAP_HOUSES_KEY) return;
             const languageBefore = this.settings.language;
             this.settings = { ...DEFAULT_SETTINGS };
             // What the main window stores wins over a change made here, as for the other settings.
             this.localCardSignals = null;
             this.localMapKinds = null;
+            this.localMapHouses = null;
             this.localKnowsGroups = null;
             this.load();
             this.applyTheme();
@@ -657,6 +667,75 @@ class SettingsManagerClass {
         this.save();
     }
 
+    /**
+     * "Web photos in outputs" (spec 145 T8, 1129): the saved house page, the
+     * book and the family pages show the pictures of houses and towns — put
+     * into the file when it is saved ('embed', the default), from the web when
+     * it is opened ('load': a stored `true`, the choice made before 'embed'
+     * came, stays that), or only their captions with the links ('link').
+     */
+    getOutputWebPhotos(): OutputWebPhotos {
+        const v = this.settings.outputWebPhotos;
+        return v === false ? 'link' : v === true ? 'load' : 'embed';
+    }
+
+    setOutputWebPhotosMode(mode: OutputWebPhotos): void {
+        this.settings.outputWebPhotos = mode === 'link' ? false : mode === 'load' ? true : 'embed';
+        this.save();
+    }
+
+    /** The outputs show the pictures (put in or from the web), not only their links. */
+    isOutputWebPhotos(): boolean {
+        return this.getOutputWebPhotos() !== 'link';
+    }
+
+    /**
+     * An output's switch "Photos of houses from the web" (the book's, which is this setting, spec 145 T8): off =
+     * Link only; on = Embed in file, unless Settings say Load from web.
+     */
+    setOutputWebPhotos(on: boolean): void {
+        this.setOutputWebPhotosMode(!on ? 'link' : this.getOutputWebPhotos() === 'load' ? 'load' : 'embed');
+    }
+
+    /**
+     * The pictures of a saved file go into it (1129): an output's switch on (`on`, default this setting) and the
+     * setting not Load from web.
+     */
+    isOutputWebPhotosEmbed(on: boolean = this.isOutputWebPhotos()): boolean {
+        return on && this.getOutputWebPhotos() !== 'load';
+    }
+
+    /**
+     * "House location in outputs" (spec 145 T10): the saved house page, the
+     * book, the family pages, the gift and the HTML export start with the
+     * houses' locations and maps shown (default) or left out; each output's
+     * switch "House location and map" starts from it. A house hidden by hand
+     * stays out either way.
+     */
+    isOutputHouseLocation(): boolean {
+        return this.settings.outputHouseLocation !== false;
+    }
+
+    setOutputHouseLocation(show: boolean): void {
+        this.settings.outputHouseLocation = show;
+        this.save();
+    }
+
+    /**
+     * "Protecting living people in outputs" (spec 151 K1.3): the mode the
+     * outputs leaving the tree start with (export, sharing, the poster, the
+     * table, the house page); default Initials + birth year.
+     */
+    getOutputPrivacy(): PrivacyMode {
+        const m = this.settings.outputPrivacy;
+        return m === 'full' || m === 'initials' || m === 'minimal' || m === 'anonymous' ? m : 'initials';
+    }
+
+    setOutputPrivacy(mode: PrivacyMode): void {
+        this.settings.outputPrivacy = mode;
+        this.save();
+    }
+
     /** The import guide's rule saved for files of `program` (spec 134 K10.4), or null. */
     getMergeRule(program: string): SavedMergeRule | null {
         const key = mergeRuleKey(program);
@@ -905,13 +984,13 @@ class SettingsManagerClass {
         this.save();
     }
 
-    /** The export dialog's scope: the whole tree, only the current view or a list of people (spec 084 §12). */
-    getExportScope(): 'tree' | 'view' | 'list' {
+    /** The export dialog's scope: the whole tree, only the current view, a list of people (spec 084 §12) or a person's family tree (spec 093 §10). */
+    getExportScope(): 'tree' | 'view' | 'list' | 'person' {
         const s = this.settings.exportScope;
-        return s === 'view' || s === 'list' ? s : 'tree';
+        return s === 'view' || s === 'list' || s === 'person' ? s : 'tree';
     }
 
-    setExportScope(scope: 'tree' | 'view' | 'list'): void {
+    setExportScope(scope: 'tree' | 'view' | 'list' | 'person'): void {
         this.settings.exportScope = scope;
         this.save();
     }
@@ -1045,6 +1124,21 @@ class SettingsManagerClass {
         const on = MAP_KINDS.filter(k => kinds.includes(k));
         if (this.readOnly) { this.localMapKinds = on.length ? on : [...MAP_KINDS]; return; }
         try { localStorage.setItem(MAP_KINDS_KEY, JSON.stringify(on.length ? on : [...MAP_KINDS])); } catch { /* not kept */ }
+    }
+
+    /** The Family houses layer as last switched on this device; null: never switched (on). */
+    getMapHouses(): boolean | null {
+        if (this.localMapHouses !== null) return this.localMapHouses;
+        try {
+            const v = localStorage.getItem(MAP_HOUSES_KEY);
+            return v === '1' ? true : v === '0' ? false : null;
+        } catch { return null; }
+    }
+
+    /** Remember the Family houses layer on or off for this device. */
+    setMapHouses(on: boolean): void {
+        if (this.readOnly) { this.localMapHouses = on; return; }
+        try { localStorage.setItem(MAP_HOUSES_KEY, on ? '1' : '0'); } catch { /* not kept */ }
     }
 
     /** Toolbar "Add family" button default OFF (opt-in). */

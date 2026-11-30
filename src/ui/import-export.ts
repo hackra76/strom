@@ -11,11 +11,13 @@ import { holdLeave } from './busy-leave.js';
 import { openFilePicker, takePickOrigin, readPickedFile, FileUnreadableError, looksLikeGedcom, paintBeforeParse, fileReadStep } from './file-pick.js';
 import type { FollowSwitchFrom } from './research-follow-ui.js';
 import { allMedia } from '../media.js';
-import type { PrivacyMode, ContentOptions } from '../privacy.js';
+import { readPrivacyMark, type PrivacyMark, type PrivacyMode, type ContentOptions } from '../privacy.js';
 import { noteExportAll } from '../research-device.js';
 import { DataManager, auditPersonName, storedTreeForExport, storedTreeWithRefs } from '../data.js';
 import { confirmMemoryForImport } from './memory-limit-ui.js';
 import { jsonDropKind } from '../drop-route.js';
+import { isShowcaseFile } from '../showcase-format.js';
+import { fileLooksLikeShowcase } from '../showcase-download.js';
 import type { DropInto } from '../tree-drop.js';
 import { TreeManager } from '../tree-manager.js';
 import { sanitizeResearchField } from '../research-link.js';
@@ -37,7 +39,12 @@ import {
 } from '../types.js';
 import { LAST_FOCUSED } from '../model-values.js';
 import { strings } from '../strings.js';
-import { extractSubtree } from '../subtree.js';
+import { extractSubtree, scopedExportData } from '../subtree.js';
+import { GIFT_DEFAULT_DEPTH, GIFT_DEPTHS, giftCutIds, type GiftDepth } from '../gift-tree.js';
+import { giftPersonKey, loadGiftMemory } from '../gift-memory.js';
+import { openPersonPopover } from './person-popover.js';
+import { readRecent } from './tree-overview.js';
+import { shownName } from '../person-name.js';
 import { findComponents } from '../components.js';
 import { compressPhoto, dataUrlByteSize } from '../photo.js';
 import { compressImageAttachment, readFileAsDataUrl, countImages, stripMedia } from '../attachments.js';
@@ -87,13 +94,14 @@ import * as CrossTree from '../cross-tree.js';
 import { AuditLogManager } from '../audit-log.js';
 import { uiModule } from './module.js';
 import { safeFileName } from '../filenames.js';
-import { isMultiTreeBackup, readEmbeddedHtml, readWindowAssignment, BackupTrees, BackupTreeEntry } from '../backup-formats.js';
+import { isMultiTreeBackup, readEmbeddedHtml, BackupTrees, BackupTreeEntry } from '../backup-formats.js';
 import { viewLinksPayload } from '../view-links.js';
 import type { PersonList } from '../types.js';
 import { listDisplayName, listKind } from '../person-lists.js';
 import { listKindIcon } from './list-kind-icon.js';
 import { expandedData } from '../image-expand.js';
 import { jsonFileWithImages } from '../image-stream.js';
+import { protectedImportLineHtml } from './privacy-block.js';
 
 /** A list the export dialog's list scope offers (spec 084 §12): one with people. */
 /** A Strom file to add to the open tree through the merge guide (spec 139 §6.2): the tree and the file's name. */
@@ -122,10 +130,22 @@ async function readGedcomInParts(text: string, importOrigin: GedcomImportOrigin,
 }
 
 export const importExportMethods = uiModule({
+    /** The person of the export dialog's person scope (spec 093 §10): the one in focus at each opening. */
+    exportPersonId: null as PersonId | null,
+    /** The depth of the ancestors' families of the person scope: the person's gift memory, else the default. */
+    exportPersonDepth: GIFT_DEFAULT_DEPTH as GiftDepth,
+    exportPersonPickerClose: null as (() => void) | null,
+
     // ---- EXPORT/IMPORT DIALOGS ----
     showExportDialog(treeId?: TreeId, parentDialogId?: string): void {
         this.exportTargetTreeId = treeId || TreeManager.getActiveTreeId();
         const isActiveTree = this.exportTargetTreeId === TreeManager.getActiveTreeId();
+        if (isActiveTree) {
+            const data = DataManager.getData();
+            const real = (id: PersonId | null | undefined): PersonId | null => (id && data.persons[id] && !data.persons[id].isPlaceholder ? id : null);
+            this.setExportPerson(real(TreeRenderer.getFocusPersonId())
+                ?? (Object.values(data.persons).find(p => !p.isPlaceholder)?.id ?? null));
+        }
 
         // The dialog opened for the ACTIVE tree may offer both view-scoped and
         // whole-tree actions; opened for a NON-ACTIVE tree it must offer ONLY
@@ -188,8 +208,11 @@ export const importExportMethods = uiModule({
         const list = lists.find(l => l.list.id === listId) ?? null;
         // A remembered list that is gone (another tree, deleted, empty): the whole tree.
         if (scope === 'list' && !list) scope = 'tree';
+        // A person's family tree needs a person (the active tree only).
+        if (scope === 'person' && (!isActive || !this.exportPersonId)) scope = 'tree';
         modal.classList.toggle('scope-view', scope === 'view');
         modal.classList.toggle('scope-list', scope === 'list');
+        modal.classList.toggle('scope-person', scope === 'person');
         const viewBtn = document.getElementById('export-scope-view') as HTMLButtonElement | null;
         if (viewBtn) {
             viewBtn.textContent = strings.exportMenu.scopeView(count);
@@ -197,16 +220,25 @@ export const importExportMethods = uiModule({
         }
         const listBtn = document.getElementById('export-scope-list') as HTMLButtonElement | null;
         if (listBtn) listBtn.hidden = lists.length === 0;
-        modal.querySelectorAll<HTMLButtonElement>('.export-scope .segment-btn').forEach(btn => {
+        const personBtn = document.getElementById('export-scope-person') as HTMLButtonElement | null;
+        if (personBtn) personBtn.disabled = !this.exportPersonId;
+        // Two rows of two (spec 093 §10 [67]): the edges by place among the visible ones, an odd last one wide.
+        const shown = [...modal.querySelectorAll<HTMLButtonElement>('.export-scope .segment-btn')].filter(b => !b.hidden);
+        shown.forEach((btn, i) => {
             const on = btn.dataset.scope === scope;
             btn.classList.toggle('active', on);
             btn.setAttribute('aria-checked', String(on));
+            btn.classList.toggle('is-right', i % 2 === 1);
+            btn.classList.toggle('is-row2', i >= 2);
+            btn.classList.toggle('is-wide', i === shown.length - 1 && i % 2 === 0);
         });
         this.renderExportListPick(scope === 'list' ? lists : [], list?.list.id ?? null);
+        this.renderExportPersonPick(scope === 'person');
+        const okAttr = { view: 'data-view-ok', list: 'data-list-ok', person: 'data-person-ok' } as const;
         modal.querySelectorAll<HTMLButtonElement>('.menu-options .menu-option').forEach(option => {
-            const viewOk = option.hasAttribute('data-view-ok');
-            const listOk = option.hasAttribute('data-list-ok');
-            if (viewOk && listOk) return;
+            const allOk = Object.values(okAttr).every(a => option.hasAttribute(a));
+            option.disabled = scope !== 'tree' && !option.hasAttribute(okAttr[scope]);
+            if (allOk) return;
             const text = option.querySelector('.option-text');
             let note = text?.querySelector('.option-scope-note');
             if (text && !note) {
@@ -215,10 +247,152 @@ export const importExportMethods = uiModule({
                 text.appendChild(note);
             }
             if (note) note.textContent = strings.exportMenu.scopeWholeOnly;
-            option.disabled = (scope === 'view' && !viewOk) || (scope === 'list' && !listOk);
         });
         // The view's people without anyone seen only through a link shown in the view.
         this.renderViewLinksNote(document.getElementById('export-scope'), isActive && scope === 'view');
+    },
+
+    /** The person of the person scope and its depth (the person's own from the gift memory, else the default). */
+    setExportPerson(id: PersonId | null): void {
+        this.exportPersonId = id;
+        const memory = id ? loadGiftMemory(TreeManager.getActiveTreeId(), giftPersonKey([id])) : null;
+        this.exportPersonDepth = memory?.settings.cut.depth ?? GIFT_DEFAULT_DEPTH;
+    },
+
+    /** The people of the person scope: the gift's cut of one person (spec 093 §10). */
+    exportPersonCutIds(): Set<PersonId> {
+        const id = this.exportPersonId;
+        if (!id) return new Set();
+        return giftCutIds(DataManager.getData(), { recipients: [id], depth: this.exportPersonDepth, branches: {} });
+    },
+
+    /** The person scope's block (spec 093 §10): "Person's family tree [name ▾] · N people", the depth, the line and the link. */
+    renderExportPersonPick(on: boolean): void {
+        const box = document.getElementById('export-person-pick');
+        if (!box) return;
+        box.hidden = !on;
+        if (!on) return;
+        const data = DataManager.getData();
+        const p = this.exportPersonId ? data.persons[this.exportPersonId] : undefined;
+        const name = p ? shownName(p) : '';
+        const nameEl = box.querySelector('.export-person-name');
+        if (nameEl) nameEl.textContent = name;
+        const count = document.getElementById('export-person-count');
+        if (count) count.textContent = strings.giftTree.cut.count(this.exportPersonCutIds().size);
+        const select = document.getElementById('export-person-depth') as HTMLSelectElement | null;
+        if (select) {
+            if (select.options.length !== GIFT_DEPTHS.length) {
+                select.replaceChildren(...GIFT_DEPTHS.map((d, i) => {
+                    const o = document.createElement('option');
+                    o.value = String(d);
+                    o.textContent = strings.giftTree.cut.depth[i];
+                    return o;
+                }));
+            } else {
+                GIFT_DEPTHS.forEach((_d, i) => { select.options[i].textContent = strings.giftTree.cut.depth[i]; });
+            }
+            select.value = String(this.exportPersonDepth);
+        }
+        const from = document.getElementById('export-person-from');
+        if (from) from.textContent = strings.exportMenu.personFrom(name);
+    },
+
+    /** The person scope's person: the person picker under the button (the person in focus and the recent offered). */
+    pickExportPerson(): void {
+        const overlay = document.getElementById('export-modal');
+        const button = document.getElementById('export-person-btn');
+        if (!overlay || !button) return;
+        if (this.exportPersonPickerClose) { this.exportPersonPickerClose(); return; }
+        const t = strings.treeOverview;
+        const data = DataManager.getData();
+        const suggested: Array<{ id: PersonId; meta: string }> = [];
+        const focus = TreeRenderer.getFocusPersonId();
+        if (focus && data.persons[focus]) suggested.push({ id: focus, meta: t.inFocus });
+        const treeId = TreeManager.getActiveTreeId();
+        if (treeId) for (const id of readRecent(treeId)) if (data.persons[id]) suggested.push({ id, meta: t.recent });
+        this.exportPersonPickerClose = openPersonPopover({
+            host: overlay, anchor: button, data, selectedId: this.exportPersonId, suggested,
+            labels: { search: t.searchPerson, list: strings.book.dlg.choosePerson, noMatch: t.noMatch },
+            onClose: () => { this.exportPersonPickerClose = null; },
+            onPick: (id) => {
+                this.setExportPerson(id);
+                this.renderExportScope();
+                button.focus();
+            },
+        });
+    },
+
+    setExportPersonDepth(value: string): void {
+        const depth = GIFT_DEPTHS.find(d => String(d) === value);
+        if (depth === undefined) return;
+        this.exportPersonDepth = depth;
+        this.renderExportScope();
+    },
+
+    /** "Whole gift package…": the export dialog closed, the guide opened with the person and the depth. */
+    openGiftFromExport(): void {
+        const personId = this.exportPersonId;
+        const depth = this.exportPersonDepth;
+        if (!personId) return;
+        this.exportPersonPickerClose?.();
+        this.closeExportDialog();
+        this.showGiftTree({ personId, depth });
+    },
+
+    /**
+     * The people the export dialog narrows to now (the view, a list, a
+     * person's family tree), with the person the output opens on; null: the
+     * whole tree.
+     */
+    exportScoped(): { kind: 'view' | 'list' | 'person'; ids: Set<PersonId>; defaultPersonId?: PersonId; name: string } | null {
+        const modal = document.getElementById('export-modal');
+        if (!modal?.classList.contains('active')) return null;
+        if (modal.classList.contains('scope-person') && this.exportPersonId) {
+            const ids = this.exportPersonCutIds();
+            const p = DataManager.getData().persons[this.exportPersonId];
+            return ids.size ? { kind: 'person', ids, defaultPersonId: this.exportPersonId, name: p ? shownName(p) : '' } : null;
+        }
+        const list = this.exportScopeList();
+        if (list) return { kind: 'list', ids: new Set(list.ids), name: listDisplayName(list.list) };
+        if (modal.classList.contains('scope-view')) {
+            const ids = TreeRenderer.getVisiblePersonIds();
+            const focus = TreeRenderer.getFocusPersonId();
+            return ids.size ? { kind: 'view', ids: new Set(ids), ...(focus && ids.has(focus) ? { defaultPersonId: focus } : {}), name: '' } : null;
+        }
+        return null;
+    },
+
+    /** Send to a relative from the export dialog: the view as the view's branch, a person's family tree as its own scope. */
+    shareFromExportDialog(): void {
+        const scoped = this.exportScoped();
+        this.closeExportDialog();
+        this.showShareDialog(undefined, scoped && scoped.kind !== 'list' ? scoped : undefined);
+    },
+
+    /** The poster from the export dialog: for a person's family tree the view goes to the person first (an ancestor fan, or their tree). */
+    posterFromExportDialog(): void {
+        const scoped = this.exportScoped();
+        if (scoped?.kind === 'person' && scoped.defaultPersonId && TreeRenderer.getFocusPersonId() !== scoped.defaultPersonId) {
+            const id = scoped.defaultPersonId;
+            this.closeExportDialog();
+            void Promise.resolve(TreeRenderer.setFocus(id)).then(() => this.showPosterDialog());
+            return;
+        }
+        this.showPosterDialog();
+    },
+
+    /** The book or the pages from the export dialog: a person's family tree as its choice, the view's people as chosen people. */
+    bookFromExportDialog(output: 'book' | 'pages'): void {
+        const scoped = this.exportScoped();
+        if (scoped?.kind === 'person' && scoped.defaultPersonId) {
+            this.openBookDialog({ kind: 'menu' }, undefined, { output, selection: { kind: 'gift', personId: scoped.defaultPersonId, depth: this.exportPersonDepth } });
+        } else if (scoped?.kind === 'view') {
+            this.openBookDialog({ kind: 'menu' }, undefined, { output, selection: { kind: 'persons', ids: [...scoped.ids] }, personsBook: true });
+        } else if (output === 'pages') {
+            this.showFamilyPagesDialog();
+        } else {
+            this.showBookDialog('book');
+        }
     },
 
     /** The list choice under the switch (spec 084 §12): the kind's icon, "name · N people"; hidden outside the list scope. */
@@ -240,7 +414,7 @@ export const importExportMethods = uiModule({
         if (icon) icon.innerHTML = listKindIcon(listKind(on.list), 16);
     },
 
-    setExportScope(scope: 'tree' | 'view' | 'list'): void {
+    setExportScope(scope: 'tree' | 'view' | 'list' | 'person'): void {
         // The list scope starts on the remembered list, else the first one.
         if (scope === 'list') {
             const lists = exportableLists();
@@ -287,14 +461,28 @@ export const importExportMethods = uiModule({
 
     /** The export dialog's JSON backup: the whole tree, only the people the view shows, or the list's (spec 084 §12). */
     exportBackupFromDialog(): void {
+        const person = this.exportScoped();
         const scoped = this.exportScopeList();
-        if (scoped) {
+        if (person?.kind === 'person') {
+            void this.exportPersonTreeJSON(person.ids, person.defaultPersonId, person.name);
+        } else if (scoped) {
             void this.exportPersonListJSON(scoped.list, scoped.ids);
         } else if (document.getElementById('export-modal')?.classList.contains('scope-view')) {
             void this.exportFocusedJSON();
         } else {
             void this.exportTargetTreeJSON();
         }
+    },
+
+    /** The JSON backup of a person's family tree (spec 093 §10): the cut, opening on the person. */
+    async exportPersonTreeJSON(ids: Set<PersonId>, personId: PersonId | undefined, name: string): Promise<void> {
+        this.closeExportDialog();
+        const treeName = TreeManager.getTreeMetadata(TreeManager.getActiveTreeId() as TreeId)?.name;
+        const file = `${safeFileName(treeName, 'family-tree')}-${safeFileName(name, 'person')}.json`;
+        this.showExportPasswordDialog(async (password: string | null) => {
+            await DataManager.exportFocusedJSON(ids, password, this.readExportPrivacyMode(), this.readExportContentOptions(), file, personId);
+            return file;
+        }, false, { format: 'json', scopeIds: ids });
     },
 
     /** The JSON backup of a list's people (the tree's data narrowed to them, spec 084 §12). */
@@ -305,7 +493,7 @@ export const importExportMethods = uiModule({
         this.showExportPasswordDialog(async (password: string | null) => {
             await DataManager.exportFocusedJSON(new Set(ids), password, this.readExportPrivacyMode(), this.readExportContentOptions(), file);
             return file;
-        }, false, { format: 'json' });
+        }, false, { format: 'json', scopeIds: ids });
     },
 
     /**
@@ -358,13 +546,22 @@ export const importExportMethods = uiModule({
             return;
         }
 
+        // The view or a person's family tree (spec 093 §10): the app of those people, opening on the person.
+        const scoped = this.exportScoped();
         this.closeExportDialog();
 
         // Show export password dialog
         this.showExportPasswordDialog(async (password: string | null) => {
             const { AppExporter } = await import('../export.js');
-            await AppExporter.exportApp(treeId, password, this.readExportPrivacyMode(), this.readExportContentOptions());
-        }, false, { defaultPrivacy: 'initials', format: 'html', treeId });
+            if (scoped && scoped.kind !== 'list') {
+                const treeName = TreeManager.getTreeMetadata(treeId)?.name || 'Family Tree';
+                const data = scopedExportData(DataManager.getData(), scoped);
+                const stem = scoped.kind === 'person' ? `${safeFileName(treeName, 'family-tree')}-${safeFileName(scoped.name, 'person')}` : safeFileName(treeName, 'family-tree');
+                await AppExporter.exportFocusAsApp(data, `strom-${stem}.html`, password, this.readExportPrivacyMode(), this.readExportContentOptions(), { treeName, trackTreeId: treeId, viewMode: this.readExportViewMode() });
+                return;
+            }
+            await AppExporter.exportApp(treeId, password, this.readExportPrivacyMode(), this.readExportContentOptions(), { viewMode: this.readExportViewMode() });
+        }, false, { format: 'html', treeId, ...(scoped && scoped.kind !== 'list' ? { scopeIds: scoped.ids } : {}) });
     },
 
     /**
@@ -378,8 +575,10 @@ export const importExportMethods = uiModule({
             this.closeExportDialog();
             return;
         }
-        // The dialog's list scope (spec 084 §12): the list's people and the families between them.
-        const scoped = this.exportScopeList();
+        // The dialog's list scope (spec 084 §12): the list's people and the families between them;
+        // the view and a person's family tree (spec 093 §10) the same way.
+        const scope = this.exportScoped();
+        const scoped = scope ? { ids: [...scope.ids], defaultPersonId: scope.defaultPersonId, stem: scope.kind === 'list' ? safeFileName(scope.name, 'list') : scope.kind === 'person' ? safeFileName(scope.name, 'person') : 'view' } : null;
         this.closeExportDialog();
 
         // GEDCOM cannot be encrypted, so show the export dialog in passwordless
@@ -387,12 +586,12 @@ export const importExportMethods = uiModule({
         // attachments — embedded as base64) goes into the file.
         this.showExportPasswordDialog(async () => {
             const { exportGedcomWithImages } = await import('../ged-export-images.js');
-            const { applyLivingPrivacy } = await import('../privacy.js');
+            const { applyLivingPrivacy, privacyMarkFor } = await import('../privacy.js');
             // The images stay in the pool: each is read as the file is written (no expanded copy of the tree).
             const stored = await storedTreeWithRefs(treeId);
             const metadata = TreeManager.getTreeMetadata(treeId);
             if (!stored) return;
-            const data: StromData = scoped ? { version: stored.version, ...extractSubtree(stored, new Set(scoped.ids)) } : stored;
+            const data: StromData = scoped ? { version: stored.version, ...extractSubtree(stored, new Set(scoped.ids)), ...(scoped.defaultPersonId ? { defaultPersonId: scoped.defaultPersonId } : {}) } : stored;
 
             const { isFaithfulExport } = await import('../research-link.js');
             const { resolveContentOptions } = await import('../privacy.js');
@@ -402,14 +601,17 @@ export const importExportMethods = uiModule({
             const researchNote = this.exportGedcomResearchNote();
             // Every privacy choice keeps the deceased's sources and citations (spec 066 §4).
             const filtered = applyLivingPrivacy(data, privacy, undefined, { keepDeceasedSources: true });
+            // A protected file says so in its header (spec 151 §13), never tied to the research.
+            const privacyMark = privacyMarkFor(data, privacy);
             // A faithful export of a research tree names the research and its version.
-            const research = metadata?.research && isFaithfulExport(privacy, resolveContentOptions(content))
+            const research = !privacyMark && metadata?.research && isFaithfulExport(privacy, resolveContentOptions(content))
                 ? { id: metadata.research.id, head: metadata.research.head, appTree: treeId, transcripts: this.researchTranscriptsLink(metadata.research).transcripts } : undefined;
             const backTo = this.exportGedcomBackTo(data);
             // A research tree's citations in the research's order when it orders them (spec 095); a main citation always marked.
             const { citationFileOrder } = await import('../citation-gates.js');
             const result = await exportGedcomWithImages(filtered, metadata?.name, {
                 content, research, origins: true, confirmations: true, researchNote, backTo, citationFileOrder: citationFileOrder(treeId),
+                ...(privacyMark ? { privacy: privacyMark } : {}),
             });
 
             // Download file
@@ -418,14 +620,14 @@ export const importExportMethods = uiModule({
             const a = document.createElement('a');
             a.href = url;
             a.download = scoped
-                ? `${safeFileName(metadata?.name, 'family-tree')}-${safeFileName(listDisplayName(scoped.list), 'list')}.ged`
+                ? `${safeFileName(metadata?.name, 'family-tree')}-${scoped.stem}.ged`
                 : `${safeFileName(metadata?.name, 'family-tree')}.ged`;
             a.click();
             URL.revokeObjectURL(url);
             // The file carries the photos and attachments only when the content kept them (embedded).
             if (privacy === 'full' && !scoped) TreeManager.noteFileCopy([treeId], content.photos && content.attachments ? { [treeId]: filtered } : undefined);
             return a.download;
-        }, false, { defaultPrivacy: 'initials', passwordless: true, content: true, format: 'gedcom', treeId, gedcomPurpose: opts.preset === 'back' ? 'back' : 'share' });
+        }, false, { passwordless: true, content: true, format: 'gedcom', treeId, gedcomPurpose: opts.preset === 'back' ? 'back' : 'share', ...(scoped ? { scopeIds: scoped.ids } : {}) });
     },
 
     /**
@@ -438,26 +640,32 @@ export const importExportMethods = uiModule({
             this.closeExportDialog();
             return;
         }
+        // The view or a person's family tree (spec 093 §10): only their rows.
+        const scoped = this.exportScoped();
         this.closeExportDialog();
 
         this.showExportPasswordDialog(async () => {
             const { buildPersonsCsv } = await import('../csv-export.js');
             const { applyLivingPrivacy } = await import('../privacy.js');
-            const data = await storedTreeForExport(treeId);
+            const stored = await storedTreeForExport(treeId);
             const metadata = TreeManager.getTreeMetadata(treeId);
-            if (!data) return;
+            if (!stored) return;
+            const data: StromData = scoped && scoped.kind !== 'list' ? scopedExportData(stored, scoped) : stored;
 
-            const filtered = applyLivingPrivacy(data, this.readExportPrivacyMode());
+            // The deceased keep their sources under every mode (spec 151 §12).
+            const filtered = applyLivingPrivacy(data, this.readExportPrivacyMode(), undefined, { keepDeceasedSources: true });
             const csv = buildPersonsCsv(filtered);
             const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
             const url = URL.createObjectURL(blob);
             const a = document.createElement('a');
             a.href = url;
-            a.download = `${safeFileName(metadata?.name, 'family-tree')}.csv`;
+            a.download = scoped?.kind === 'person'
+                ? `${safeFileName(metadata?.name, 'family-tree')}-${safeFileName(scoped.name, 'person')}.csv`
+                : `${safeFileName(metadata?.name, 'family-tree')}.csv`;
             a.click();
             URL.revokeObjectURL(url);
             return a.download;
-        }, false, { defaultPrivacy: 'full', passwordless: true, format: 'csv' });
+        }, false, { passwordless: true, format: 'csv', treeId, ...(scoped && scoped.kind !== 'list' ? { scopeIds: scoped.ids } : {}) });
     },
 
     /**
@@ -469,8 +677,8 @@ export const importExportMethods = uiModule({
 
         this.showExportPasswordDialog(async (password: string | null) => {
             const { AppExporter } = await import('../export.js');
-            await AppExporter.exportApp(undefined, password, this.readExportPrivacyMode(), this.readExportContentOptions());
-        }, false, { defaultPrivacy: 'initials', format: 'html' });
+            await AppExporter.exportApp(undefined, password, this.readExportPrivacyMode(), this.readExportContentOptions(), { viewMode: this.readExportViewMode() });
+        }, false, { format: 'html' });
     },
 
     /**
@@ -483,9 +691,9 @@ export const importExportMethods = uiModule({
         this.showExportPasswordDialog(async (password: string | null) => {
             const includeAuditLog = (document.getElementById('export-audit-log-toggle') as HTMLInputElement)?.checked || false;
             const { AppExporter } = await import('../export.js');
-            await AppExporter.exportAllAsApp(password, includeAuditLog, this.readExportPrivacyMode(), this.readExportContentOptions());
-        // A full backup: every tree, unfiltered (like the JSON "Export all").
-        }, true, { defaultPrivacy: 'full', format: 'html', allTrees: true });
+            await AppExporter.exportAllAsApp(password, includeAuditLog, this.readExportPrivacyMode(), this.readExportContentOptions(), this.readExportViewMode());
+        // An output that leaves the tree: the Settings' protection (spec 151 §2), every tree.
+        }, true, { format: 'html', allTrees: true });
     },
 
     /**
@@ -499,7 +707,7 @@ export const importExportMethods = uiModule({
             const visibleIds = TreeRenderer.getVisiblePersonIds();
             await DataManager.exportFocusedJSON(visibleIds, password, this.readExportPrivacyMode(), this.readExportContentOptions());
             return 'family-tree-focus.json';
-        }, false, { format: 'json' });
+        }, false, { format: 'json', scopeIds: TreeRenderer.getVisiblePersonIds() });
     },
 
     /**
@@ -607,7 +815,9 @@ export const importExportMethods = uiModule({
             { gedcom: true, ...(result.importId ? { importId: result.importId } : {}) },
             { kind: 'ged', ...(file?.sha ? { fingerprint: file.sha } : {}) },
             // Dropped on a tree's row (K10.3): Add to that tree; otherwise from Manage trees, New tree.
-            { gedcomLive: true, ...(target ? { target } : fromManager ? { mode: 'new' as const } : {}) });
+            // A protected file (spec 151 §13, B6): New tree first, its living never over the tree's.
+            { gedcomLive: true, ...(target ? { target } : fromManager ? { mode: 'new' as const } : {}),
+                ...(result.privacy ? { protectedImport: result.privacy } : {}) });
     },
 
     /** The import guide let the GEDCOM file go (written, saved as JSON or closed). */
@@ -761,6 +971,13 @@ export const importExportMethods = uiModule({
             }));
             detailEl.style.display = parts.length > 0 ? '' : 'none';
         }
+
+        // A protected file (spec 151 §13, B6): one quiet line under the tiles and their detail line (which hugs the
+        // tiles with its negative margin), of its mode and the living it leaves out.
+        document.getElementById('gedcom-protected')?.remove();
+        const mark = this.gedcomResult.privacy;
+        if (mark) (document.getElementById('gedcom-stat-detail') ?? document.querySelector('#gedcom-summary > .gedcom-stats'))
+            ?.insertAdjacentHTML('afterend', protectedImportLineHtml(mark, { id: 'gedcom-protected' }));
 
         this.renderGedcomEncoding();
 
@@ -1109,10 +1326,17 @@ export const importExportMethods = uiModule({
      * to this tree; an encrypted one asks its password first); a backup of
      * all trees or a change packet goes the JSON import's way. Anything else
      * is material for a research that takes batches (`batch`), otherwise
-     * said unreadable; nothing changes.
+     * said unreadable; nothing changes. A showcase file (spec 143 §4, told
+     * by its header) opens as a sample tree of its own.
      */
     async importDroppedJson(file: File, opts: { batch: boolean; into?: DropInto }): Promise<void> {
         if (!(await confirmMemoryForImport(file.size, file.name))) return;
+        // Its first bytes say it: "Opening the sample" at once, before the whole file is read.
+        if (await fileLooksLikeShowcase(file)) {
+            this.pendingOpenFileHandle = null;
+            await this.openShowcaseFromFile(file);
+            return;
+        }
         let text = '';
         let parsed: unknown;
         try {
@@ -1171,9 +1395,19 @@ export const importExportMethods = uiModule({
             try {
                 parsed = JSON.parse(content);
             } catch {
-                this.showValidationDialog({ valid: false, errors: ['validation.invalidJson'], warnings: [] });
+                this.showFileCheckDialog({ valid: false, errors: ['validation.invalidJson'], warnings: [] });
                 return;
             }
+        }
+
+        // A showcase file (spec 143 §4, told by its header, not its name):
+        // a sample tree of its own, whatever tree the import was meant for.
+        if (isShowcaseFile(parsed)) {
+            const name = this.jsonImportFileName ?? '';
+            this.jsonImportFileName = null;
+            this.pendingOpenFileHandle = null;
+            await this.openShowcaseFromJson(parsed, name, content.length);
+            return;
         }
 
         // A change packet (collaboration diff) is reconstructed against a local
@@ -1196,13 +1430,18 @@ export const importExportMethods = uiModule({
             await this.importMultiTreeBackup(parsed);
             return;
         }
+        // A protected file (spec 151 §13, B6) says so in its `privacy` field,
+        // read here before the check drops the fields it does not know. It is
+        // never tied to a research: the living's details are missing from it.
+        this.pendingImportPrivacy = readPrivacyMark(parsed);
         // A faithful export of a research tree names its research: the tree
         // made from it is tied again (sending changes back works from here).
-        this.pendingImportResearch = sanitizeResearchField((parsed as { research?: unknown } | null)?.research);
+        this.pendingImportResearch = this.pendingImportPrivacy ? null
+            : sanitizeResearchField((parsed as { research?: unknown } | null)?.research);
 
         const result = validateJsonImport(content);
         if (!result.valid) {
-            this.showValidationDialog(result);
+            this.showFileCheckDialog(result);
             return;
         }
         const data = result.data!;
@@ -1210,7 +1449,7 @@ export const importExportMethods = uiModule({
         const withImages = (include: boolean) => this.processJsonImport(include ? data : stripMedia(data), into);
         if (result.warnings.length > 0) {
             // The dialog is shown anyway: it carries the images checkbox too.
-            this.showValidationDialog(result, withImages,
+            this.showFileCheckDialog(result, withImages,
                 images.photos + images.attachments + images.excerpts > 0 ? images.bytes : undefined);
         } else {
             withImages(SettingsManager.isImportImages());
@@ -1223,14 +1462,17 @@ export const importExportMethods = uiModule({
         // Dropped on a tree's row in Manage trees (K10.3): that tree the target, open or not; closing returns there.
         if (into && (into.dropped || into.treeId === DataManager.getCurrentTreeId()) && !DataManager.isViewMode()) {
             this.pendingImportResearch = null;
+            const protectedImport = this.takeImportPrivacy();
             this.closeImportDialog();
             if (into.dropped) this.closeTreeManagerDialog();
-            MergerUI.startMerge(data, into.fileName, !!into.dropped, undefined, { kind: 'json' }, into.dropped ? { target: into.treeId } : {});
+            MergerUI.startMerge(data, into.fileName, !!into.dropped, undefined, { kind: 'json' },
+                { ...(into.dropped ? { target: into.treeId } : {}), ...(protectedImport ? { protectedImport } : {}) });
             return;
         }
         // Check if importing directly to current tree (from empty state)
         if (this.importToCurrentTree) {
             this.importToCurrentTree = false;
+            this.pendingImportPrivacy = null;
             this.closeImportDialog();
             // Back up the current state before overwriting it.
             void DataManager.snapshotNow('pre-import');
@@ -1252,9 +1494,20 @@ export const importExportMethods = uiModule({
         const fileName = this.jsonImportFileName;
         this.jsonImportFileName = null;
         this.closeImportDialog();
-        this.showImportTreeDialog(data, strings.treeManager.importTreeName, fromManager);
+        // A protected file (spec 151 §13): said in the dialog, the new tree named a protected copy of the file.
+        const protectedImport = this.takeImportPrivacy();
+        const stem = fileName?.replace(/\.(json|html?)$/i, '').trim();
+        this.showImportTreeDialog(data, protectedImport ? strings.privacy.protectedCopyName(stem || strings.treeManager.importTreeName)
+            : strings.treeManager.importTreeName, fromManager, false, protectedImport);
         // The new tree's row names the file (spec 139 §7.2).
         this.importTreeFileName = fileName;
+    },
+
+    /** The mark of the JSON file being imported (spec 151 §13), taken once. */
+    takeImportPrivacy(): PrivacyMark | null {
+        const mark = this.pendingImportPrivacy;
+        this.pendingImportPrivacy = null;
+        return mark;
     },
 
     /**
@@ -1477,8 +1730,8 @@ export const importExportMethods = uiModule({
             if (!(await confirmMemoryForImport(file.size, file.name))) return;
             const got = await readPickedFile(origin, file, async () => {
                 const htmlContent = await file.text();
-                const envelope = this.extractEnvelopeFromHtml(htmlContent);
                 const content = readEmbeddedHtml(htmlContent);
+                const envelope = content.envelope as EmbeddedDataEnvelope | null;
                 // Not a Strom file with data in it: said at the element (9a).
                 if (!envelope && !content.envelope?.data && !content.allTrees) throw new FileUnreadableError();
                 return { htmlContent, envelope };
@@ -1500,8 +1753,8 @@ export const importExportMethods = uiModule({
     extractEnvelopeFromHtml(html: string): EmbeddedDataEnvelope | null {
         // Balanced scan, not a lazy regex: an "Export all" file puts a second
         // assignment into the same script tag (review V5).
-        const value = readWindowAssignment(html, 'STROM_EMBEDDED_DATA');
-        return value && typeof value === 'object' ? value as EmbeddedDataEnvelope : null;
+        // With a large file's images put back (embedded-images.ts, 1127).
+        return readEmbeddedHtml(html).envelope as EmbeddedDataEnvelope | null;
     },
 
     /**
@@ -1646,7 +1899,8 @@ export const importExportMethods = uiModule({
      * the people of the view (a tree from the view) — the dialog says when
      * links shown only in the view are left out.
      */
-    showImportTreeDialog(data: StromData, suggestedName: string, fromTreeManager: boolean = false, fromView = false): void {
+    showImportTreeDialog(data: StromData, suggestedName: string, fromTreeManager: boolean = false, fromView = false,
+        protectedImport: PrivacyMark | null = null): void {
         const modal = document.getElementById('import-tree-modal');
         const nameInput = document.getElementById('import-tree-name') as HTMLInputElement;
         const personsEl = document.getElementById('import-tree-persons');
@@ -1671,6 +1925,9 @@ export const importExportMethods = uiModule({
         partnershipsEl.textContent = String(Object.keys(data.partnerships).length);
         // A tree from the view: nobody seen only through a link shown in the view.
         this.renderViewLinksNote(modal.querySelector('.import-tree-stats'), fromView);
+        // A protected file (spec 151 §13, B6): one quiet line under the tiles.
+        modal.querySelector('#import-tree-protected')?.remove();
+        if (protectedImport) modal.querySelector('.import-tree-stats')?.insertAdjacentHTML('afterend', protectedImportLineHtml(protectedImport, { id: 'import-tree-protected' }));
 
         modal.classList.add('active');
         nameInput.focus();
@@ -1792,8 +2049,19 @@ export const importExportMethods = uiModule({
         if (options.gedcom && this.offerImportNextCard(treeId, options)) return;
         // Merging asks its own question about new issues.
         if (options.path === 'merge') return;
-        await this.offerPostImportValidation(treeId);
-        await this.offerPostImportSplit(treeId);
+        // The import's report (spec 091 D1): the built-in checks at once; nothing found, only a toast.
+        // The families' question follows once the report is closed by hand (not when another window,
+        // such as a merge guide, took its place: the question would stand over that window).
+        const plain = await new Promise<boolean>(resolve => {
+            let done = false;
+            const next = (closedByHand: boolean): void => { if (!done) { done = true; resolve(closedByHand); } };
+            void this.openTreeHealthReport({
+                treeId, section: 'errors', quietWhenClean: true, onClose: next,
+                scope: { kind: 'import', ...(options.importId ? { importId: options.importId } : {}) },
+            }).then(() => { if (!this.isTreeHealthOpen()) next(true); });
+        });
+        // Nor when another window opened meanwhile (the check takes a moment on a big tree).
+        if (plain && this.dialogStack.length === 0) await this.offerPostImportSplit(treeId);
         // A tree of a research: its places not on the map, once the research here takes them (spec 034 U5 point 7).
         if (TreeManager.getTreeMetadata(treeId)?.research) this.armPlacesOffer(treeId);
     },
@@ -1817,24 +2085,6 @@ export const importExportMethods = uiModule({
             { ok: strings.split.menu, cancel: strings.buttons.close }
         );
         if (split) await this.showSplitDialog(treeId, undefined);
-    },
-
-    /**
-     * After importing a tree, quietly validate it and — only if something looks
-     * off — offer to open the validation report. Shows care for the data and
-     * gives a free aha-moment; silent when the data is clean.
-     */
-    async offerPostImportValidation(treeId: TreeId): Promise<void> {
-        const data = DataManager.getData();
-        const result = validateTreeData(data);
-        const notable = result.stats.errors + result.stats.warnings;
-        if (notable === 0) return;
-        const review = await this.showConfirm(
-            strings.treeManager.postImportCheck(notable),
-            strings.treeManager.postImportCheckTitle,
-            { ok: strings.treeManager.postImportReview, cancel: strings.buttons.close }
-        );
-        if (review) await this.showTreeValidationDialog(treeId);
     },
 
     /**
@@ -1920,7 +2170,7 @@ export const importExportMethods = uiModule({
 
     /** Every tree into one JSON file (the "Export all" backup). Returns the file name. */
     async downloadAllTreesJson(password: string | null, includeAuditLog: boolean, privacyMode: PrivacyMode, content: ContentOptions): Promise<string> {
-        const { applyLivingPrivacy, applyContentOptions } = await import('../privacy.js');
+        const { applyOutputPrivacy, applyContentOptions } = await import('../privacy.js');
         const trees = TreeManager.getTrees();
         const allData: Record<string, BackupTreeEntry> = {};
 
@@ -1928,7 +2178,7 @@ export const importExportMethods = uiModule({
             // The pooled images stay references until the file is written (image-stream.ts).
             const data = await storedTreeWithRefs(tree.id);
             if (data) {
-                let treeExport = applyLivingPrivacy(data, privacyMode);
+                let treeExport = applyOutputPrivacy(data, privacyMode);
                 treeExport = applyContentOptions(treeExport, content);
                 const entry: BackupTreeEntry = {
                     name: tree.name,

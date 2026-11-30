@@ -247,6 +247,12 @@ export class SatelliteClient {
         return this._connection !== 'connected' || !this.hasTree || !s || s.readOnly || s.live || s.locked;
     }
 
+    /** The main window's View mode (spec 153 §11) as its status says; undefined before the first status. */
+    browse(): boolean | undefined {
+        const s = this._status;
+        return s ? s.browse === true : undefined;
+    }
+
     /** Undo / redo from here goes: the main window has a step, and the copy may be edited or the step is a list's the main window lets go (N2). */
     stepOpen(which: 'undo' | 'redo'): boolean {
         const s = this._status;
@@ -346,6 +352,7 @@ export class SatelliteClient {
             canUndo: () => this.stepOpen('undo'),
             canRedo: () => this.stepOpen('redo'),
             readOnly: () => this.readOnly(),
+            browse: () => this.browse(),
             listsReadOnly: () => this.listsReadOnly(),
             sessionEnded: () => this.takeHeld(),
         };
@@ -510,7 +517,7 @@ export class SatelliteClient {
 
     /** A research action: the main window runs it (§2 person menu). */
     researchAction(action: string, args?: unknown): void {
-        this.bus.post({ type: 'research-action', action, args });
+        this.bus.post({ type: 'research-action', action, args, treeId: this._treeId });
     }
 
     /**
@@ -524,7 +531,7 @@ export class SatelliteClient {
         return new Promise((resolve) => {
             const timer = setTimeout(() => { this.actionWaiters.delete(reqId); resolve(null); }, waitMs);
             this.actionWaiters.set(reqId, (result) => { clearTimeout(timer); this.actionWaiters.delete(reqId); resolve(result); });
-            this.bus.post({ type: 'research-action', action, args, reqId });
+            this.bus.post({ type: 'research-action', action, args, reqId, treeId: this._treeId });
         });
     }
 

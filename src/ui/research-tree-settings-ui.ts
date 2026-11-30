@@ -39,6 +39,8 @@ import { isBetaBuildHere } from '../pwa.js';
 import { runLimit, runLimitCap, runLimitOn } from '../research-runs.js';
 import { postRunLimit, runLimitRaise, RUN_LIMIT_MIN } from '../research-runs-write.js';
 import { commandLine } from './research-live-ui.js';
+import { houseStatus, houseFeature, setHousesAuto } from '../house-bridge.js';
+import { housesAutoConfirmOn, housesAutoEstimate, housesAutoSummary } from './houses-auto-view.js';
 
 const SETTINGS_ID = 'research-tree-settings-modal';
 const ASK_ID = 'research-mode-ask-modal';
@@ -60,6 +62,14 @@ let storiesListening = false;
  * a write on its way (`busy`, `sending`), the row gone after the research said the tree is an archive (`gone`).
  */
 const census: { rid: string; note?: string; want?: boolean; wantHeld?: number | null; busy?: boolean; sending?: boolean; gone?: boolean } = { rid: '' };
+
+/**
+ * "House history" (spec 030 §6, K6.1), the row under Census records in Sources: the same parts as `census`, the
+ * tree of the dialog (`tree`: "Houses ›" only for the open tree) and its question open (`asking`).
+ */
+const houses: {
+    rid: string; tree?: TreeId; note?: string; want?: boolean; wantHeld?: number | null; busy?: boolean; sending?: boolean; gone?: boolean; asking?: boolean;
+} = { rid: '' };
 
 /**
  * "The agent goes through files sent to the research by itself" (spec 130 K2.1, K1.3: batches, single files, scans): the same parts as `census` — the
@@ -121,6 +131,7 @@ const HYPOS_PEND = 'tree:hypos';
 const READ_TASK_PEND = 'tree:readtask';
 const STORIES_PEND = 'tree:stories';
 const CENSUS_PEND = 'tree:census';
+const HOUSES_PEND = 'tree:houses';
 const RUNS_PEND = 'tree:runs';
 
 /**
@@ -209,43 +220,6 @@ export function researchSendPrinciplesHtml(inDialog = false): string {
         + (inDialog ? `<p class="research-send-later">${esc(t.changeLater)}</p>` : '');
 }
 
-/** "trial" beside a title: a button that opens a short note (the research is in trial operation). */
-export function researchTrialTagHtml(menuItem = false): string {
-    return `<button type="button" class="research-trial-tag"${menuItem ? ' role="menuitem"' : ''} aria-expanded="false" aria-haspopup="true"`
-        + ` onclick="event.stopPropagation(); window.Strom.UI.toggleResearchTrialNote(this)">${esc(strings.treeSettings.trialTag)}</button>`;
-}
-
-const TRIAL_NOTE_ID = 'research-trial-note';
-
-function trialNoteOutside(e: Event): void {
-    const note = document.getElementById(TRIAL_NOTE_ID);
-    const target = e.target as Element | null;
-    if (!note || (target && (note.contains(target) || target.closest?.('.research-trial-tag')))) return;
-    closeTrialNote();
-}
-
-function trialNoteEsc(e: KeyboardEvent): void {
-    if (e.key !== 'Escape' || !document.getElementById(TRIAL_NOTE_ID)) return;
-    // Only the note closes, not the dialog or menu under it.
-    e.stopPropagation();
-    e.preventDefault();
-    closeTrialNote(true);
-}
-
-function closeTrialNote(refocus = false): void {
-    const note = document.getElementById(TRIAL_NOTE_ID);
-    if (!note) return;
-    const owner = document.querySelector<HTMLButtonElement>('.research-trial-tag[aria-expanded="true"]');
-    note.remove();
-    document.querySelectorAll('.research-trial-tag').forEach(b => b.setAttribute('aria-expanded', 'false'));
-    document.removeEventListener('pointerdown', trialNoteOutside, true);
-    document.removeEventListener('keydown', trialNoteEsc, true);
-    window.removeEventListener('resize', closeTrialNoteQuiet);
-    if (refocus) owner?.focus();
-}
-
-function closeTrialNoteQuiet(): void { closeTrialNote(); }
-
 /** The choice the cards hold now (each dialog has its own group: two open at once never share one). */
 export function researchSendModeChecked(root: ParentNode, name: string): ResearchSendMode | null {
     const v = root.querySelector<HTMLInputElement>(`input[name="${name}"]:checked`)?.value;
@@ -263,33 +237,6 @@ function sourcesAtSwitch(data: StromData, sent: Record<string, string> | undefin
 }
 
 export const researchTreeSettingsMethods = uiModule({
-    /** The "trial" tag: its note opens under it (click or Enter), Esc and a click outside close it. */
-    toggleResearchTrialNote(tag: HTMLElement): void {
-        const open = tag.getAttribute('aria-expanded') === 'true';
-        closeTrialNote();
-        if (open) return;
-        const note = document.createElement('div');
-        note.id = TRIAL_NOTE_ID;
-        note.className = 'research-trial-note';
-        note.setAttribute('role', 'note');
-        note.textContent = strings.treeSettings.trialSentence;
-        // A click in it is not a click outside the menu or dialog it belongs to.
-        note.addEventListener('click', e => e.stopPropagation());
-        document.body.appendChild(note);
-        const r = tag.getBoundingClientRect();
-        const width = note.offsetWidth;
-        note.style.left = `${Math.max(8, Math.min(r.left, window.innerWidth - width - 8))}px`;
-        note.style.top = `${r.bottom + 6}px`;
-        tag.setAttribute('aria-expanded', 'true');
-        document.addEventListener('pointerdown', trialNoteOutside, true);
-        document.addEventListener('keydown', trialNoteEsc, true);
-        window.addEventListener('resize', closeTrialNoteQuiet);
-    },
-
-    closeResearchTrialNote(): void {
-        closeTrialNote();
-    },
-
     /** ⋯ → Research → "Research for this tree…": the active tree. */
     researchActionTreeSettings(): void {
         this.closeActionsMenu();
@@ -389,9 +336,8 @@ export const researchTreeSettingsMethods = uiModule({
             <div class="modal modal--md research-tree-settings" role="dialog" data-dialog-kind="settings" aria-modal="true" aria-labelledby="research-tree-settings-title">
                 <div class="modal-header">
                     <div class="audit-log-heading">
-                        <div class="research-title-row"><h2 id="research-tree-settings-title">${esc(t.title)}${archive || agentAway ? ` <span class="research-sync-tag research-sync-tag--inline">${esc(s.archiveTag)}</span>` : ''}</h2>${researchTrialTagHtml()}</div>
+                        <div class="research-title-row"><h2 id="research-tree-settings-title">${esc(t.title)}${archive || agentAway ? ` <span class="research-sync-tag research-sync-tag--inline">${esc(s.archiveTag)}</span>` : ''}</h2></div>
                         <div class="audit-log-subtitle">${esc(t.subtitle(meta.name, researchDisplayName(link.id), meta.personCount))}</div>
-                        <div class="research-trial-sentence">${esc(t.trialSentence)}</div>
                         ${modeLine ? `<div class="research-mode-line">${esc(modeLine)}</div>` : ''}
                         ${betaChannel ? `<div class="research-mode-line research-channel-line">${esc(t.channelBeta)}</div>` : ''}
                     </div>
@@ -557,6 +503,9 @@ export const researchTreeSettingsMethods = uiModule({
         this.renderResearchStoriesRow();
         census.rid = link.id;
         delete census.note; delete census.want; delete census.wantHeld; delete census.busy; delete census.sending; delete census.gone;
+        houses.rid = link.id;
+        houses.tree = treeId;
+        delete houses.note; delete houses.want; delete houses.wantHeld; delete houses.busy; delete houses.sending; delete houses.gone; delete houses.asking;
         this.renderResearchCensusRow();
         intake.rid = link.id;
         delete intake.note; delete intake.want; delete intake.busy; delete intake.sending; delete intake.gone;
@@ -819,10 +768,14 @@ export const researchTreeSettingsMethods = uiModule({
         const ctx = this.historyManageContext();
         const last = (ctx?.researchId === rid ? ctx.lastStatus : this.researchStatusOf(rid)) ?? lastBridgeStatus(rid);
         const features = ctx?.researchId === rid ? ctx.features : last?.features ?? [];
-        if (census.gone || !features.includes(CENSUS_FEATURE) || (rid && this.researchAgentlessFor(rid))) {
+        const censusShown = !(census.gone || !features.includes(CENSUS_FEATURE) || (rid && this.researchAgentlessFor(rid)));
+        // "House history" (spec 030 §6) shares the group, in its own host under the census row.
+        const housesShown = this.researchHousesShown();
+        if (!censusShown && !housesShown) {
             host.innerHTML = '';
             return;
         }
+        const active = document.activeElement?.id ?? '';
         const h = strings.history;
         const up = this.researchBridgeUp(rid);
         // Null: the research has the feature but did not say a valid state (the row off, no sentence of tasks).
@@ -838,14 +791,15 @@ export const researchTreeSettingsMethods = uiModule({
         host.innerHTML = `
             <fieldset class="research-transcripts research-census">
                 <legend>${esc(h.censusSection)}</legend>
-                <label class="settings-checkbox research-census-row"${pend ? pendAttrs(CENSUS_PEND).replace(' aria-disabled="true"', '') : ''}>
+                ${censusShown ? `<label class="settings-checkbox research-census-row"${pend ? pendAttrs(CENSUS_PEND).replace(' aria-disabled="true"', '') : ''}>
                     <input type="checkbox" id="research-census-on"${on ? ' checked' : ''}${!up ? ' disabled' : pend ? ' aria-disabled="true"' : ''}>
                     <span class="settings-text">
                         <span class="settings-name">${esc(h.censusTitle)}</span>
                         <span class="settings-desc">${esc(h.censusDesc)}</span>${pend ? pendStatusHtml(CENSUS_PEND) : ''}
                     </span>
                 </label>
-                ${note ? `<p class="research-stories-note research-census-note" id="research-census-note"><span>${esc(note)}</span></p>` : ''}
+                ${note ? `<p class="research-stories-note research-census-note" id="research-census-note"><span>${esc(note)}</span></p>` : ''}` : ''}
+                ${housesShown ? '<div class="research-houses-host" id="research-houses-host"></div>' : ''}
             </fieldset>`;
         const input = host.querySelector<HTMLInputElement>('#research-census-on');
         // Locked while on its way: a click changes nothing (the row drawn again as it stands).
@@ -854,6 +808,134 @@ export const researchTreeSettingsMethods = uiModule({
             void this.setResearchCensus(input.checked);
         });
         if (focused) input?.focus({ preventScroll: true });
+        if (housesShown) {
+            this.renderResearchHousesRow();
+            if (active.startsWith('research-houses-')) host.querySelector<HTMLElement>(`#${active}`)?.focus({ preventScroll: true });
+        }
+    },
+
+    /** Whether "House history" is offered: `house.auto`, not an archive nor a research waiting for its agent, not gone. */
+    researchHousesShown(): boolean {
+        const rid = houses.rid;
+        if (!rid || houses.gone || houses.rid !== census.rid || this.researchAgentlessFor(rid)) return false;
+        const ctx = this.historyManageContext();
+        const last = (ctx?.researchId === rid ? ctx.lastStatus : this.researchStatusOf(rid)) ?? lastBridgeStatus(rid);
+        const features = ctx?.researchId === rid ? ctx.features : last?.features ?? [];
+        return houseFeature(features, 'house.auto');
+    },
+
+    /**
+     * Spec 030 §6 (K6.1): "House history" under Census records — only with `house.auto` (not in an archive nor a
+     * research waiting for its agent, like census records). Off: the estimate of what the setting gives the agent
+     * (`/status.houses.auto` + `estimate`; the price only once measured); on: the tasks by state and "Houses ›"
+     * (the open tree only) and, when the research says it (`houses.look`, spec 145 T1), whether the look of the houses
+     * is researched too — only said, switched in the research's terminal; switched off with tasks set aside: how many.
+     * Without the bridge inactive with its sentence. No mark: the write goes through the bridge, no terminal.
+     */
+    renderResearchHousesRow(): void {
+        const host = document.querySelector<HTMLElement>(`#${SETTINGS_ID} #research-houses-host`);
+        const shown = this.researchHousesShown();
+        // The group draws the host: drawn again when the row comes or goes.
+        if (!!host !== shown) { this.renderResearchCensusRow(); return; }
+        if (!host) return;
+        const rid = houses.rid;
+        const ctx = this.historyManageContext();
+        const last = (ctx?.researchId === rid ? ctx.lastStatus : this.researchStatusOf(rid)) ?? lastBridgeStatus(rid);
+        const said = houseStatus(last);
+        const a = strings.houses.auto;
+        const up = this.researchBridgeUp(rid);
+        if (houses.want !== undefined && said?.on === houses.want) { delete houses.want; delete houses.wantHeld; }
+        const on = houses.sending ?? houses.want ?? said?.on === true;
+        const held = houses.want !== undefined ? houses.wantHeld ?? null : said?.counts.held ?? null;
+        const pend = !!houses.busy;
+        const note = !up ? strings.history.storiesBridgeDown
+            : houses.note ?? (!on && !pend && held !== null && held > 0 ? a.held(held) : '');
+        const estimate = up && !on && !pend ? housesAutoEstimate(said) : null;
+        const atRest = up && on && !pend && houses.want === undefined && said?.on === true;
+        const openable = atRest && houses.tree !== undefined && TreeManager.getActiveTreeId() === houses.tree;
+        const focused = document.activeElement?.id ?? '';
+        host.innerHTML = `
+            <label class="settings-checkbox research-census-row research-houses-row"${pend ? pendAttrs(HOUSES_PEND).replace(' aria-disabled="true"', '') : ''}>
+                <input type="checkbox" id="research-houses-on"${on ? ' checked' : ''}${!up ? ' disabled' : pend ? ' aria-disabled="true"' : ''}>
+                <span class="settings-text">
+                    <span class="settings-name">${esc(a.title)}</span>
+                    <span class="settings-desc">${esc(a.desc)}</span>${estimate ? `<span class="research-houses-est" id="research-houses-est">${esc(estimate)}</span>` : ''}${pend ? pendStatusHtml(HOUSES_PEND) : ''}
+                </span>
+            </label>
+            ${atRest ? `<p class="research-houses-st" id="research-houses-st"><span>${esc(housesAutoSummary(said!.counts))}</span>${openable
+                ? `<button type="button" class="link-button research-houses-open" id="research-houses-open">${esc(a.housesLink)}</button>` : ''}</p>` : ''}
+            ${atRest && said!.look !== undefined ? `<p class="research-stories-note research-houses-look" id="research-houses-look"><span>${esc(said!.look ? a.lookOn : a.lookOff)}</span></p>` : ''}
+            ${note ? `<p class="research-stories-note research-houses-note" id="research-houses-note"><span>${esc(note)}</span></p>` : ''}`;
+        const input = host.querySelector<HTMLInputElement>('#research-houses-on');
+        input?.addEventListener('change', () => {
+            if (houses.busy || houses.asking) { this.renderResearchHousesRow(); return; }
+            void this.switchResearchHouses(input.checked);
+        });
+        host.querySelector<HTMLButtonElement>('#research-houses-open')?.addEventListener('click', () => {
+            this.closeResearchTreeSettings();
+            this.showHousesWindow({});
+        });
+        if (focused.startsWith('research-houses-')) host.querySelector<HTMLElement>(`#${focused}`)?.focus({ preventScroll: true });
+    },
+
+    /**
+     * Spec 030 §6: switching asks first, both ways (on: what the setting gives the agent and its cost; off: waiting
+     * tasks are set aside); Cancel writes nothing and the switch stays as the research says.
+     */
+    async switchResearchHouses(on: boolean): Promise<void> {
+        const rid = houses.rid;
+        const a = strings.houses.auto;
+        const ctx = this.historyManageContext();
+        const last = (ctx?.researchId === rid ? ctx.lastStatus : this.researchStatusOf(rid)) ?? lastBridgeStatus(rid);
+        houses.asking = true;
+        let ok = false;
+        try {
+            ok = await this.showConfirm(
+                on ? housesAutoConfirmOn(houseStatus(last)) : a.confirmOff,
+                on ? a.confirmOnTitle : a.confirmOffTitle,
+                { confirmLabel: on ? a.on : a.off },
+            );
+        } finally {
+            delete houses.asking;
+        }
+        if (!ok || houses.rid !== rid) { this.renderResearchHousesRow(); return; }
+        await this.setResearchHouses(on);
+    },
+
+    /**
+     * Spec 030 §6: `POST /houses {on}` at once, both ways (§4.5); a refusal says why under the row and the switch
+     * stays as the research says (an archive: the row goes), like census records.
+     */
+    async setResearchHouses(on: boolean): Promise<void> {
+        const rid = houses.rid;
+        const ctx = this.historyManageContext();
+        const base = ctx?.researchId === rid ? ctx.base : null;
+        if (!base || houses.busy) { this.renderResearchHousesRow(); return; }
+        houses.busy = true;
+        houses.sending = on;
+        delete houses.note;
+        startPend(HOUSES_PEND, { label: on ? strings.busy.turningOn : strings.busy.turningOff, redraw: () => this.renderResearchHousesRow() });
+        this.renderResearchHousesRow();
+        const r = await setHousesAuto(base, on, ctx!.features);
+        if (houses.rid !== rid) { dropPend(HOUSES_PEND); return; }
+        await endPend(HOUSES_PEND);
+        delete houses.busy;
+        delete houses.sending;
+        if (r.ok) {
+            houses.want = r.houses?.on ?? on;
+            houses.wantHeld = r.houses?.counts.held ?? null;
+        } else {
+            const W = strings.live.waitingWrite;
+            switch (r.code) {
+                case 'archive': houses.gone = true; break;
+                case 'busy': houses.note = strings.history.errBusy; break;
+                case 'held': houses.note = this.researchWriteHeldText(r.held!, false).toast; break;
+                case 'locked': houses.note = W.locked; break;
+                case 'full': houses.note = r.reason || W.fileFull; break;
+                default: houses.note = r.reason || W.writeFailed;
+            }
+        }
+        this.renderResearchHousesRow();
     },
 
     /**

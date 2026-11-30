@@ -115,6 +115,21 @@ describe('the state sent to the overview window', () => {
         expect(() => structuredClone(state)).not.toThrow();
     });
 
+    it('145 T9 §7: the houses the research knows go along (read here), none without them; a house\'s page opens here', () => {
+        fake.live = liveOf();
+        expect(overviewWindowMethods.overviewWindowState.call(stateUi({ knowsHousesNow: () => [] }) as never).extras.houses).toBeUndefined();
+        const house = { key: 'x:belokamen|16', conflict: false, name: 'Bělokamen čp. 16', personRef: null, words: ['U Prouzalů'], house: true, houseId: 'belokamen|16', title: 'Bělokamen čp. 16', holders: 3, residents: 5, look: true, unknown: 2 };
+        const state = overviewWindowMethods.overviewWindowState.call(stateUi({ knowsHousesNow: () => [house] }) as never);
+        expect(state.extras.houses).toEqual([house]);
+        expect(() => structuredClone(state)).not.toThrow();
+        const ui = fakeUi({ treeHouseOf: vi.fn((id: string) => (id === 'belokamen|16' ? { id } : null)), openHouse: vi.fn() });
+        const run = (a: OverviewAction) => overviewWindowMethods.runOverviewWindowAction.call(ui as never, a);
+        expect(run({ action: 'open-house', args: { houseId: 'belokamen|16', section: 'unknown' } })).toBe(true);
+        expect(ui.openHouse).toHaveBeenCalledWith('belokamen|16', undefined, { section: 'unknown' });
+        expect(run({ action: 'open-house', args: { houseId: 'belokamen|99' } })).toBe(false);
+        expect(ui.openHouse).toHaveBeenCalledTimes(1);
+    });
+
     it('D: a tree without research says no verification, the light of its tree still goes along', () => {
         const ui = stateUi({
             activeResearchId: () => null,
@@ -149,6 +164,24 @@ describe('the state sent to the overview window', () => {
         expect(ui.openOverviewViewing).not.toHaveBeenCalled();
     });
 
+    it('the research\'s status goes along as read here: its features and sends, whether its bridge answers, not its lists or address', () => {
+        fake.live = liveOf();
+        const status = {
+            treeId: 'R1', name: 'Okurkovi research', features: ['hypotheses.accept.link', 'hypothesis.decide.link'],
+            sends: [{ id: 'S1', at: '2026-11-26T10:00:00Z', state: 'written', input: 'I0042' }],
+            waiting: [{ id: 'W1' }], queue: [{ id: 'T1' }], working: [], researches: [], note: `see ${BASE}/status`,
+        };
+        const ui = stateUi({ researchStatusOf: (id: string) => (id === 'R1' ? status : null), researchBridgeUp: () => false });
+        const state = overviewWindowMethods.overviewWindowState.call(ui as never);
+        expect(state.status?.up).toBe(false);
+        expect(state.status?.status).toMatchObject({ name: 'Okurkovi research', features: status.features, sends: status.sends });
+        for (const k of ['waiting', 'queue', 'working', 'researches', 'note']) expect(state.status?.status).not.toHaveProperty(k);
+        expect(JSON.stringify(state)).not.toContain('Zq8tY2kQw9xLmN4pRs7');
+        expect(() => structuredClone(state)).not.toThrow();
+        // No status here: none sent.
+        expect(overviewWindowMethods.overviewWindowState.call(stateUi() as never).status).toBeUndefined();
+    });
+
     it('a locked tree: its name and that it is locked, nothing of its research (followed or not)', () => {
         fake.live = liveOf();
         vi.spyOn(DataManager, 'isLocked').mockReturnValue(true);
@@ -159,6 +192,8 @@ describe('the state sent to the overview window', () => {
         const text = JSON.stringify(state);
         expect(text).not.toContain('Okurkovi research');
         expect(text).not.toContain('W1');
+        const withStatus = stateUi({ researchStatusOf: () => ({ name: 'Okurkovi research', features: [] }), researchBridgeUp: () => true });
+        expect(overviewWindowMethods.overviewWindowState.call(withStatus as never).status).toBeUndefined();
     });
 });
 
@@ -362,14 +397,16 @@ describe('the window\'s actions run today\'s functions', () => {
         expect(urls).toHaveLength(1);
     });
 
-    it('Turn on only turns on: a research that runs is not stopped', () => {
+    it('Turn on only turns on: a research that runs is not stopped, its answer waited for ~10 s (1126)', () => {
+        const start = vi.fn();
         const toggle = vi.fn();
-        const off = fakeUi({ researchLiveState: () => ({ on: false, pending: null, canStart: true, canStop: false, ended: 'stopped', note: null }), toggleResearchLive: toggle });
+        const off = fakeUi({ researchLiveState: () => ({ on: false, pending: null, canStart: true, canStop: false, ended: 'stopped', note: null }), startResearchLive: start, toggleResearchLive: toggle });
         expect(run(off, { action: 'turn-on' })).toBe(true);
-        expect(toggle).toHaveBeenCalledWith(TREE);
-        toggle.mockClear();
-        const on = fakeUi({ researchLiveState: () => ({ on: true, pending: null, canStart: false, canStop: true, ended: null, note: null }), toggleResearchLive: toggle });
+        expect(start).toHaveBeenCalledWith(TREE, { limitMs: 10_000 });
+        start.mockClear();
+        const on = fakeUi({ researchLiveState: () => ({ on: true, pending: null, canStart: false, canStop: true, ended: null, note: null }), startResearchLive: start, toggleResearchLive: toggle });
         expect(run(on, { action: 'turn-on' })).toBe(false);
+        expect(start).not.toHaveBeenCalled();
         expect(toggle).not.toHaveBeenCalled();
     });
 

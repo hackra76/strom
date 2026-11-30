@@ -9,6 +9,7 @@
  * already has such a direction. Bridge text is set as text, never HTML.
  */
 
+import { scopedWaiting, waitingForImages } from '../research-waiting.js';
 import { deviceComputerName, inDeviceMode } from './device-mode-ui.js';
 import { researchMarkFlags, setResearchActionLabel } from './research-open-mark.js';
 import { workingWhyText } from './research-offline-ui.js';
@@ -16,7 +17,7 @@ import { DataManager } from '../data.js';
 import { strings, getCurrentLanguage } from '../strings.js';
 import { formatLiveClock } from '../live-time.js';
 import { Person, PersonId } from '../types.js';
-import { LiveDirection, LiveDirectionKind, LiveWorker, ResearchDirectionDo, researchDeviceAllows, researchLinkMark } from '../research-link.js';
+import { LiveDirection, LiveDirectionKind, LiveWorker, ResearchDirectionDo, inShowcase, researchDeviceAllows, researchNow, researchLinkMark } from '../research-link.js';
 import { uiModule } from './module.js';
 import { MQ_PHONE_BAR } from '../breakpoints.js';
 import { LiveFold, LiveSession, el, liveSection, researchSession, pausedText, workingHoldEl, workingSavingEl, timeEl, workingNumberBadge, lightsGroup } from './research-ui.js';
@@ -32,6 +33,7 @@ import { announceBusy, busyStatusEl, prepareBusy } from './busy.js';
 import { RowBusy, drawRowLinkBusy, drawRowMoreBusy, rowBusyStatusEl } from './row-busy.js';
 import { type LiveRun, type LineRunBlock, lineRunBlock, lineRunOf, liveRuns, runCount, runLimit, runLinesOn } from '../research-runs.js';
 import { lineRunWaitLine } from '../research-runs-text.js';
+import { markShowcaseOff } from './sample-why.js';
 
 type Mode = 'docked' | 'overlay' | 'sheet' | 'window';
 
@@ -361,7 +363,7 @@ export function directionRedrawHeld(): void {
 function relativeDay(iso: string): string {
     const ts = Date.parse(iso);
     if (!Number.isFinite(ts)) return '';
-    const days = calendarDaysAgo(ts, Date.now());
+    const days = calendarDaysAgo(ts, researchNow());
     if (days < 0 || days > 6) return shortDate(iso);
     try {
         return new Intl.RelativeTimeFormat(getCurrentLanguage(), { numeric: 'auto' }).format(-days, 'day');
@@ -544,7 +546,7 @@ export type LineRunOffer =
     | { kind: 'running'; run: LiveRun | null; id: string }
     | { kind: 'starting' }
     | { kind: 'offer'; n: number }
-    | { kind: 'held'; why: string; limit: boolean; n: number };
+    | { kind: 'held'; why: string; limit: boolean; n: number; waiting?: number };
 
 /**
  * The arc beside a worked direction's name: spinning while its agent works; still, in the warning colour, while the
@@ -776,7 +778,8 @@ export const researchDirectionsMethods = uiModule({
     /** What the Directions section may do with the followed research now. */
     directionsView(s: LiveSession): DirectionsView {
         const managed = !!s.caps?.directionsWrite;
-        const readOnly = managed && (this.activeResearchNoAgent() || archiveSaid === s.bridge.base);
+        // The showcase (spec 143 K4.1): its lines only shown, "+ New line" greyed.
+        const readOnly = managed && (this.activeResearchNoAgent() || archiveSaid === s.bridge.base || inShowcase());
         const down = s.lostSince !== null;
         const ordered = managed && !!s.caps?.directionsOrder && !readOnly;
         const phoneOnly = managed && !readOnly && down && onPhone();
@@ -800,13 +803,16 @@ export const researchDirectionsMethods = uiModule({
         const { active: listed, inactive: ended } = orderDirections(s.researches, true);
         const rows = pendingOrder ? withPendingOrder(listed, pendingOrder.order) : listed;
         let aside: HTMLElement | undefined;
-        // A new line is the computer's (spec 094 §6): not offered on a device.
-        const canNew = !viewOnly && researchDeviceAllows('direction-new');
+        // A new line is the computer's (spec 094 §6): not offered on a device. The showcase: greyed, it says why.
+        const showcase = inShowcase();
+        const canNew = (!viewOnly || showcase) && researchDeviceAllows('direction-new');
+        const newOff = (add: HTMLElement): HTMLElement => markShowcaseOff(add, researchLinkMark('direction'), L.dirFormNew);
         if (canNew) {
             const add = el('button', 'link-button research-directions__new', L.dirNew);
             add.type = 'button';
             add.dataset.do = 'new';
-            if (view.down) holdForBridge(add);
+            if (showcase) newOff(add);
+            else if (view.down) holdForBridge(add);
             else add.onclick = () => this.openDirectionForm({ mode: 'new', returnFocus: add });
             aside = add;
         }
@@ -814,7 +820,7 @@ export const researchDirectionsMethods = uiModule({
         const title = rows.length === 0 ? L.dirTitleEmpty : L.dirTitle(rows.filter(d => d.state === 'active').length);
         const host = liveSection(body, { ...fold, title, aside });
         host.classList.add('research-directions', 'research-directions--managed');
-        if (view.readOnly) host.appendChild(el('p', 'research-directions__note', L.dirArchive));
+        if (view.readOnly && !showcase) host.appendChild(el('p', 'research-directions__note', L.dirArchive));
         else if (view.phoneOnly) host.appendChild(el('p', 'research-directions__note', L.dirPhoneOnly));
         else if (view.down) host.appendChild(el('p', 'research-directions__note is-warn', L.dirBridgeDown));
         const orderMode = s.caps?.orderMode;
@@ -827,7 +833,8 @@ export const researchDirectionsMethods = uiModule({
             const add = el('button', 'secondary research-directions__empty-new', L.dirNew);
             add.type = 'button';
             add.dataset.do = 'new';
-            if (view.down) holdForBridge(add);
+            if (showcase) newOff(add);
+            else if (view.down) holdForBridge(add);
             else add.onclick = () => this.openDirectionForm({ mode: 'new', returnFocus: add });
             empty.appendChild(add);
             host.appendChild(empty);
@@ -1030,7 +1037,7 @@ export const researchDirectionsMethods = uiModule({
             else if (isEmpty(d)) meta.appendChild(el('span', 'research-direction__empty', L.dirEmpty));
             else {
                 if (d.tasks) meta.appendChild(el('span', undefined, L.dirTasks(d.tasks)));
-                if (d.waiting) meta.appendChild(el('span', 'research-direction__waiting', L.dirWaiting(d.waiting)));
+                if (d.waiting) meta.appendChild(this.directionWaitingEl(s, d));
                 const last = d.last ? relativeDay(d.last.at) : '';
                 if (last) meta.appendChild(el('span', undefined, L.dirLastShort(last)));
             }
@@ -1145,6 +1152,25 @@ export const researchDirectionsMethods = uiModule({
         return detail;
     },
 
+    /**
+     * "N awaiting an answer" of a direction's row: with the research's direction at its items (`research`,
+     * spec 150 K1.2, K1.3) a link to them in Awaiting action; an older research: text as before.
+     */
+    directionWaitingEl(s: LiveSession, d: LiveDirection): HTMLElement {
+        const L = strings.live;
+        const n = d.waiting ?? 0;
+        if (scopedWaiting(s.waiting, { kind: 'line', id: d.id, name: d.name }).length === 0) {
+            return el('span', 'research-direction__waiting', L.dirWaiting(n));
+        }
+        const link = el('button', 'link-button research-direction__waiting is-link', L.dirWaitingOpen(n));
+        link.type = 'button';
+        link.onclick = (e) => {
+            e.stopPropagation();
+            this.openWaitingScope({ kind: 'line', id: d.id, name: d.name });
+        };
+        return link;
+    },
+
     /** Its own run as the direction shows it (spec 126 U10 §1; null: not offered, see LineRunOffer). */
     lineRunOffer(s: LiveSession, d: LiveDirection): LineRunOffer | null {
         if (!runLinesOn(s.features) || d.state === 'done' || this.activeResearchNoAgent()) return null;
@@ -1152,7 +1178,8 @@ export const researchDirectionsMethods = uiModule({
         const mine = lineRunOf(runs, d.id);
         if (mine || d.run) return { kind: 'running', run: mine, id: mine?.id ?? d.run! };
         // Nothing to start with: the research does not take the work link here.
-        if (!this.researchLinkAvailable('work')) return null;
+        // The showcase (spec 143 K4.1): no run of a line starts there.
+        if (!this.researchLinkAvailable('work') || inShowcase()) return null;
         const starts = this.runStartsNow();
         if (starts.some(x => x.scope === d.id && x.view.phase === 'starting')) return { kind: 'starting' };
         // Starts of other runs on their way count against the most runs at once.
@@ -1161,6 +1188,15 @@ export const researchDirectionsMethods = uiModule({
         const n = s.queueCounts?.research[d.id] ?? d.tasks ?? 0;
         if (!block) return { kind: 'offer', n };
         if (block === 'running') return { kind: 'running', run: null, id: d.run ?? '' };
+        // Its queue empty while its tasks wait on the user (spec 150 K1.1): why it stands, the way to them.
+        if (block === 'empty') {
+            const waits = scopedWaiting(s.waiting, { kind: 'line', id: d.id, name: d.name });
+            if (waits.length > 0) {
+                const L = strings.live;
+                const why = waits.every(waitingForImages) ? L.lineRunStandsImages(waits.length) : L.lineRunStands(waits.length);
+                return { kind: 'held', why, limit: false, n, waiting: waits.length };
+            }
+        }
         const why = lineRunWhy(block, runs);
         return why ? { kind: 'held', why, limit: block === 'limit', n } : null;
     },
@@ -1204,7 +1240,7 @@ export const researchDirectionsMethods = uiModule({
             } else {
                 state.appendChild(el('strong', undefined, L.lineRunWorking));
                 const at = offer.run?.since ? Date.parse(offer.run.since) : NaN;
-                const since = Number.isFinite(at) ? formatLiveClock(at, Date.now(), getCurrentLanguage()) : '';
+                const since = Number.isFinite(at) ? formatLiveClock(at, researchNow(), getCurrentLanguage()) : '';
                 const rest = agent && since ? L.lineRunWorkingSince(agent, since) : agent;
                 if (rest) state.appendChild(el('span', undefined, ` · ${rest}`));
             }
@@ -1232,7 +1268,16 @@ export const researchDirectionsMethods = uiModule({
             btn.onclick = (e) => e.preventDefault();
             why.id = `research-direction-run-why-${d.id}`;
             btn.setAttribute('aria-describedby', why.id);
-            why.appendChild(el('span', undefined, offer.why));
+            if (offer.waiting) {
+                // "Direction stalled: N tasks await action ›": its items in Awaiting action (spec 150 K1.2).
+                const open = el('button', 'link-button research-direction__run-waiting', offer.why);
+                open.type = 'button';
+                open.onclick = (e) => {
+                    e.stopPropagation();
+                    this.openWaitingScope({ kind: 'line', id: d.id, name: d.name });
+                };
+                why.appendChild(open);
+            } else why.appendChild(el('span', undefined, offer.why));
             if (offer.limit) {
                 const settings = el('button', 'link-button research-direction__run-settings', L.runsSettingsLink);
                 settings.type = 'button';
@@ -1307,6 +1352,17 @@ export const researchDirectionsMethods = uiModule({
      * The ⋯ menu of a managed direction: Edit · Pause / Restart · End… ·
      * the moves it can make · Save as list… · Work on it (its agent in the terminal).
      */
+    /** "Check the line…" (spec 091 §1): the tree check's choice with the line's people. */
+    directionHealthItem(d: LiveDirection): DirectionMenuItem {
+        return {
+            do: 'health', label: strings.health.menuLine,
+            run: () => {
+                const ids = directionPersonIds(d);
+                this.openTreeHealthDialog({ scope: { kind: 'line', id: d.id, name: d.name || d.id, ...(ids ? { personIds: ids } : {}) } });
+            },
+        };
+    },
+
     openManagedDirectionMenu(anchor: HTMLElement, s: LiveSession, d: LiveDirection): void {
         const L = strings.live;
         const items: (DirectionMenuItem | null)[] = [];
@@ -1326,6 +1382,8 @@ export const researchDirectionsMethods = uiModule({
         }
         // Save as list (spec 084 §6, 6e): stays in the app, so no mark.
         if (!DataManager.listsReadOnly()) items.push(null, this.directionSaveListItem(d));
+        // The tree check of the line (spec 091 §1): the choice opens in the app, no mark.
+        items.push(this.directionHealthItem(d));
         // Its own run (spec 126 U10 §1), before the conversation: held with the reason as its hint; absent while it runs.
         const offer = this.lineRunOffer(s, d);
         const runItem: DirectionMenuItem | null = offer?.kind === 'offer'
@@ -1346,7 +1404,7 @@ export const researchDirectionsMethods = uiModule({
     },
 
     /**
-     * "Line actions · {name}" of a device's phone (spec 094 §4, 4.7): a sheet
+     * "Direction actions · {name}" of a device's phone (spec 094 §4, 4.7): a sheet
      * from below with the moves the order allows, Pause / Restart, End… and
      * Show in tree, each through the bridge without a mark. Working on the line
      * with its agent: on a device that starts the agent (K3.15) the row as on
@@ -1366,6 +1424,7 @@ export const researchDirectionsMethods = uiModule({
         else rows.push({ id: 'device-dir-resume', label: L.dirResume, sub: L.dirResumeHint, run: () => void this.changeDirectionState(d, 'resume') });
         if (d.state !== 'done') rows.push({ id: 'device-dir-end', label: L.dirEndMenu, sub: L.dirEndHint, run: () => this.openDirectionEnd(anchor, d) });
         if (directionPersonIds(d)) rows.push({ id: 'device-dir-show', label: L.dirShow, run: () => this.showDirectionInTree(d, 'sheet') });
+        rows.push({ id: 'device-dir-health', label: strings.health.menuLine, run: () => this.directionHealthItem(d).run() });
         const pc = deviceComputerName();
         // A device that starts the agent (K3.15 `agent.start`): the conversation as on the computer, through the gateway.
         const work = d.state === 'active' && !this.activeResearchNoAgent() ? this.activeResearchLink('chat', { research: d.id }) : null;
@@ -1394,6 +1453,7 @@ export const researchDirectionsMethods = uiModule({
             if (items.length > 0) items.push(null);
             items.push(this.directionSaveListItem(d));
         }
+        items.push(this.directionHealthItem(d));
         const work = d.state === 'active' && !this.activeResearchNoAgent() ? this.activeResearchLink('chat', { research: d.id }) : null;
         if (work) {
             if (items.length > 0) items.push(null);
@@ -1786,7 +1846,7 @@ export const researchDirectionsMethods = uiModule({
                 meta.appendChild(el('span', 'research-direction__empty', phone && !inDeviceMode() ? L.dirEmptyPhone : L.dirEmpty));
             } else {
                 if (d.tasks) meta.appendChild(el('span', undefined, L.dirTasks(d.tasks)));
-                if (d.waiting) meta.appendChild(el('span', 'research-direction__waiting', L.dirWaiting(d.waiting)));
+                if (d.waiting) meta.appendChild(this.directionWaitingEl(s, d));
             }
         }
         if (meta.childElementCount > 0) main.appendChild(meta);

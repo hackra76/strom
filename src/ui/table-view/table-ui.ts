@@ -28,7 +28,7 @@ import { runBusy, nextPaint, busyButtonHtml } from '../busy.js';
 import { isPhoneBar, isTabletOrMobile } from '../../breakpoints.js';
 import { strings, countText, getCurrentLanguage, type Language } from '../../strings.js';
 import { uiModule } from '../module.js';
-import { cellOf, columnById, columnLabel, columnNote, dateCell, eventPersons, eventTypeLabel, setResearchOffer, sharedAgeRows, type SortSpec } from './table-columns.js';
+import { cellOf, columnById, columnLabel, columnNote, dateCell, eventPersons, eventTypeLabel, setChecksOffer, setHouseOffer, setResearchOffer, sharedAgeRows, type SortSpec } from './table-columns.js';
 import {
     applyResearch, isResearchChipId, researchChipCounts, researchChipOffer, researchColumnLiveOff, researchConflictWhat, researchOffer,
     researchAgentRow, researchOpenConflicts, researchTableEnv, type ResearchChipId, type ResearchColumnId, type ResearchNewWindow, type ResearchTableEnv, type ResearchTableInput,
@@ -94,6 +94,9 @@ import {
 } from './table-views.js';
 import { exportDownloadLabel, exportForm, ViewBar, viewNameForm, type ExportFormat, type ExportSummary } from './table-viewbar.js';
 import { buildTableCsv, exportColumnCount, exportsNotLive, tableCsvFileName, type TableCsvInput } from './table-export.js';
+import { protectTableExport } from './table-privacy.js';
+import { SettingsManager } from '../../settings.js';
+import { protectedPersonIds, type PrivacyMode } from '../../privacy.js';
 import { buildTableXlsx } from './table-xlsx.js';
 import {
     applyChecks, bandSeverity, CHECK_COLUMNS, CheckIndex, conflictCells, lineFindings, lineUnion, type CellFinding, type ConflictCell,
@@ -122,6 +125,7 @@ import type { ViewScope } from '../../view-scope.js';
 import { realSelectionIds, registerScopeHost, type ScopeSegHost } from '../scope-seg-ui.js';
 import { selectionQuickRows } from '../selection-picker-ui.js';
 import { STATS_ROW_OPEN_EVENT, type StatsRowOpen, type StatsWindowState } from '../tree-stats-ui.js';
+import { guardEdit } from '../browse-mode-ui.js';
 
 interface Mounted {
     container: HTMLElement;
@@ -413,6 +417,8 @@ const CHECK_BATCH = 500;
 let exportFormat: ExportFormat = 'csv';
 /** The open Export takes all rows without the filter (1110); each Export opens with the rows shown. */
 let exportUnfiltered = false;
+/** The open Export's protection of the living (spec 151 §8): the Settings' default at each opening (null: not opened). */
+let exportPrivacy: PrivacyMode | null = null;
 
 /** What an export takes from the table shown now (tableExportNow). */
 interface TableExportNow {
@@ -427,6 +433,24 @@ interface TableExportNow {
     filtered: { filter: string; total: number } | null;
 }
 const DISMISS_TOAST_MS = 6000;
+
+/**
+ * The living people an export's rows are about (spec 151 §8, B2: none → one
+ * sentence, no choice): the people, a union's partners, an event's people;
+ * sources: any living person of the tree (a source can name them).
+ */
+function exportLivingRows(input: TableCsvInput): number {
+    const living = new Set<string>(protectedPersonIds(input.model.data));
+    if (input.type === 'sources') return living.size;
+    const seen = new Set<string>();
+    for (const row of input.rows) {
+        const ids = row.kind === 'person' ? [row.id]
+            : row.kind === 'union' ? [row.p1?.id, row.p2?.id]
+                : row.kind === 'event' ? row.persons.map(p => p.id) : [];
+        for (const id of ids) if (id && living.has(id)) seen.add(id);
+    }
+    return seen.size;
+}
 
 function whenIdle(fn: (deadline: { timeRemaining(): number } | null) => void): void {
     const ric = (window as Window & { requestIdleCallback?: (cb: (d: { timeRemaining(): number }) => void, o?: { timeout: number }) => number })
@@ -904,6 +928,10 @@ export const tableMethods = uiModule({
         const research = this.tableResearchEnv(data, rev, m);
         applyResearch(m, research);
         setResearchOffer(research ? researchOffer(research) : {});
+        // spec 145 T9 §5: the Marriage house column only in a tree with houses (read once per model).
+        setHouseOffer(m.ctx.houses().any());
+        // spec 153 §4: in view mode no check, reliability or completeness column and no mark (the saved view keeps them).
+        setChecksOffer(!DataManager.isBrowse());
         // §16.5: the research's views the tree offers, before its state is read (a view no longer offered falls back).
         setResearchViews(research && research.input.kind !== 'none' ? {
             overview: true,
@@ -1018,6 +1046,7 @@ export const tableMethods = uiModule({
                 onPickName: (line, col, names, anchor) => this.tableLinkPick(line, col, names, anchor),
                 onHistory: (d) => this.tableHistory(d, true),
                 onMoreCites: (_line, _col, ids, anchor) => this.showTableCites(ids, anchor),
+                onHouse: (id) => this.openHouse(id),
                 onSharedAges: (line, anchor) => { if (line.kind !== 'more' && line.row.kind === 'event') this.showTableSharedAges(line.row, anchor); },
                 onRowMenu: (line, anchor, cell) => this.showTableRowMenu(line, anchor, cell),
                 onIssue: (line, col, cell) => this.showTableFinding(line, col, cell),
@@ -1131,7 +1160,7 @@ export const tableMethods = uiModule({
             empty.addEventListener('click', (e) => {
                 const act = (e.target as Element).closest<HTMLElement>('[data-empty-act]')?.dataset.emptyAct;
                 if (act === 'add') this.showAddPersonModal();
-                else if (act === 'quality') void this.showTreeValidationDialog(treeKey() as TreeId);
+                else if (act === 'quality') void this.openTreeHealthReport({ treeId: treeKey(), section: 'errors' });
                 else if (act === 'follow') this.showLiveResearchNow();
             });
             const bulk = document.createElement('div');
@@ -1295,21 +1324,22 @@ export const tableMethods = uiModule({
             liveOff: research ? new Set(display.columns
                 .filter(c => c.group === 'research' && (c.id === 'rTasks' || c.id === 'rAgent') && researchColumnLiveOff(research, c.id as ResearchColumnId))
                 .map(c => c.id)) : undefined,
-            coverage: st.coverageRow ? (col) => (LEAD_COLUMNS.includes(col) ? null : coverageOf(m, rows, col, pass, display.columns.find(c => !LEAD_COLUMNS.includes(c))?.id)) : undefined,
+            coverage: st.coverageRow && !DataManager.isBrowse() ? (col) => (LEAD_COLUMNS.includes(col) ? null : coverageOf(m, rows, col, pass, display.columns.find(c => !LEAD_COLUMNS.includes(c))?.id)) : undefined,
             selected: st.selected,
             selectedShared: !!selectionShare?.active(),
             label: `${strings.viewModeSwitch.table} – ${strings.table.rows[type]}`,
-            conflictAt: research ? (line, col, value) => conflictMarkAt(research, m, line, col, value) : undefined,
+            // View mode (spec 153 §4, §5): no conflict's ≠, finding's mark or agent's row.
+            conflictAt: research && !DataManager.isBrowse() ? (line, col, value) => conflictMarkAt(research, m, line, col, value) : undefined,
             researchAt: research ? researchCellOpens : undefined,
-            agentAt: research?.input.live
+            agentAt: research?.input.live && !DataManager.isBrowse()
                 ? (line) => (line.kind === 'row' && line.row.kind === 'person' ? researchAgentRow(research, line.row.person) : null)
                 : undefined,
             agentKey,
-            issueAt: index ? (line, col): CellIssueMark | null => {
+            issueAt: index && !DataManager.isBrowse() ? (line, col): CellIssueMark | null => {
                 const f = lineFindings(index, m, line, col)[0];
                 return f ? { severity: f.severity, label: translateValidationType(f.issue.type) } : null;
             } : undefined,
-            bandCell: index ? (line, band) => {
+            bandCell: index && !DataManager.isBrowse() ? (line, band) => {
                 const row = line.row;
                 const union = lineUnion(line);
                 // A union's sub-row: only its union's cells (the person's findings stay on the person's row, §3).
@@ -1465,9 +1495,11 @@ export const tableMethods = uiModule({
 
     /** The bubble (a phone: the sheet) of these findings at a cell; `about`: each says whom or what it is about. */
     openTableFindings(line: GridLine, colPos: number, cell: HTMLElement, list: readonly CellFinding[], about: boolean): void {
+        // View mode (spec 153 §4): no findings.
+        if (!guardEdit('check')) return;
         if (!list.length || !mounted) return;
         const treeId = treeKey();
-        const readOnly = this.treeValidationReadOnly(treeId);
+        const readOnly = this.healthReadOnly(treeId);
         const container = mounted.container;
         const s = stateOf(treeId);
         const key = rowKey(line.row);
@@ -1503,7 +1535,8 @@ export const tableMethods = uiModule({
                 const copy = this.divergentCopyOf(f.issue.shareId);
                 if (copy) this.openEventEditorFor(copy.personId, copy.eventId);
             } else if (what === 'quality') {
-                void this.showTreeValidationDialog(treeId, undefined, {
+                void this.openTreeHealthReport({
+                    treeId, section: 'errors',
                     focus: { type: f.issue.type, category: issueCategory(f.issue), dismissed: f.dismissed },
                 });
             }
@@ -1521,7 +1554,7 @@ export const tableMethods = uiModule({
 
     /** "Not an error" in a finding's bubble (§7.5): marked as Data quality marks it, a toast with Undo. */
     dismissTableFinding(f: CellFinding, treeId: string): void {
-        if (this.treeValidationReadOnly(treeId)) return;
+        if (this.healthReadOnly(treeId)) return;
         const mark = dismissalFor(f.issue);
         const label = this.qualityMarkLabel(mark, DataManager.getData());
         if (!DataManager.dismissQualityFinding(mark, label)) return;
@@ -1545,7 +1578,7 @@ export const tableMethods = uiModule({
 
     /** "Report again" on a finding marked "Not an error". */
     restoreTableFinding(f: CellFinding, treeId: string): void {
-        if (this.treeValidationReadOnly(treeId)) return;
+        if (this.healthReadOnly(treeId)) return;
         const data = DataManager.getData();
         const mark = (data.qualityDismissed ?? []).find(d => dismissalKey(d) === f.key);
         if (!mark) return;
@@ -1795,6 +1828,8 @@ export const tableMethods = uiModule({
 
     /** A coverage cell (§6.1): only empty / only filled as the column's filter. */
     showTableCoverageMenu(colId: string, anchor: HTMLElement): void {
+        // View mode (spec 153 §4): no coverage of the checks.
+        if (!guardEdit('check')) return;
         const state = stateOf(treeKey());
         const col = columnById(state.rowType, colId);
         if (!col) return;
@@ -1995,7 +2030,8 @@ export const tableMethods = uiModule({
             ZoomPan.highlightPerson(personId);
             return;
         }
-        if (action === 'open') {
+        // View mode (spec 153 §6): the row's edit opens the person to read, never a form.
+        if (action === 'open' || (action === 'edit' && DataManager.isBrowse())) {
             this.showPersonPage(personId);
             return;
         }
@@ -3368,6 +3404,7 @@ export const tableMethods = uiModule({
         if (!now) return;
         const t = strings.table;
         exportUnfiltered = false;
+        exportPrivacy = SettingsManager.getOutputPrivacy();
         const csv = buildTableCsv(now.input);
         const all = now.filtered ? this.tableExportNow(true) : null;
         const sum: ExportSummary = {
@@ -3378,7 +3415,10 @@ export const tableMethods = uiModule({
             exportFormat = f;
             const btn = form.closest('.tv-fpanel, .tv-fsheet')?.querySelector('.tv-fpanel-apply, .tv-fs-apply');
             if (btn) btn.textContent = exportDownloadLabel(f);
-        }, (rows) => { exportUnfiltered = rows; });
+        }, (rows) => { exportUnfiltered = rows; }, {
+            mode: exportPrivacy, origin: 'settings', living: exportLivingRows(now.input),
+            onChange: (mode) => { exportPrivacy = mode; },
+        });
         this.showTableFilterForm(mounted.exportBtn, '', form, () => { void this.downloadTableExport(); }, {
             applyLabel: exportDownloadLabel(exportFormat), ariaLabel: t.export, cls: 'tv-xpanel', noCancel: true,
         });
@@ -3389,9 +3429,11 @@ export const tableMethods = uiModule({
      * rows (§8): the panel closed by Download, the toolbar's Export says "Saving the file…" first (at once for a large
      * table: the page cannot paint while it builds), then the toast; resolves when the file is handed over.
      */
-    async downloadTableExport(format: ExportFormat = exportFormat, unfiltered: boolean = exportUnfiltered): Promise<void> {
-        const now = this.tableExportNow(unfiltered);
-        if (!now) return;
+    async downloadTableExport(format: ExportFormat = exportFormat, unfiltered: boolean = exportUnfiltered,
+        privacy: PrivacyMode = exportPrivacy ?? SettingsManager.getOutputPrivacy()): Promise<void> {
+        const shown = this.tableExportNow(unfiltered);
+        if (!shown) return;
+        const now = this.protectedTableExport(shown, privacy);
         const btn = mounted?.exportBtn;
         const make = (): void => this.saveTableExport(now, format);
         if (!btn?.isConnected) { make(); return; }
@@ -3399,6 +3441,22 @@ export const tableMethods = uiModule({
         // A phone has Export in ⋯ (the toolbar's button hidden): the state goes to a progress toast (§4, §2).
         await runBusy(btn, async () => { await nextPaint(); make(); },
             { heavy: cells >= TABLE_EXPORT_SHOWN_AT_ONCE ? 'now' : true, label: strings.busy.savingFile, toastWhenGone: true });
+    },
+
+    /**
+     * The export under the protection of the living (spec 151 §8): the rows
+     * from the protected data, the living's columns empty but the name; no
+     * findings in the XLSX (they would name the living). Full: as it is.
+     */
+    protectedTableExport(now: TableExportNow, privacy: PrivacyMode): TableExportNow {
+        // Nobody living (B2): nothing to protect, the findings stay.
+        if (privacy === 'full' || protectedPersonIds(now.input.model.data).length === 0) return now;
+        const tree = treeKey();
+        const st = stateOf(tree).types[now.type];
+        const scope = now.type === 'sources' ? null : this.tableWindowScope();
+        const input = protectTableExport(now.input, privacy, new Date().getFullYear(),
+            now.input.groups ? (m, rows) => this.tableExportGroups(m, now.type, st, scope, rows) : undefined);
+        return { ...now, input, checks: null };
     },
 
     /** The export built and handed to the browser, and its toast. */
@@ -3434,14 +3492,49 @@ export const tableMethods = uiModule({
     },
 
     /**
-     * ⋯ of a list › Export › CSV (spec 084 §12): downloaded at once — the
-     * People table's columns as the Table has them, # first (and Done of a
-     * work list), the list's people in its order, `{tree}_{list}_{day}.csv`.
+     * ⋯ of a list › Export › CSV (spec 084 §12): the Table's Export panel
+     * (spec 151 §8) without the Rows group, CSV only, with the protection of
+     * the living; Download writes `{tree}_{list}_{day}.csv`.
      */
     exportPersonListCsv(listId: string): void {
+        const built = this.personListCsvInput(listId);
+        if (!built) return;
+        const t = strings.table;
+        const { input, file, name } = built;
+        let privacy = SettingsManager.getOutputPrivacy();
+        let csv: ReturnType<typeof buildTableCsv>;
+        let living: number;
+        try {
+            csv = buildTableCsv(input);
+            living = exportLivingRows(input);
+        } finally {
+            built.restore();
+        }
+        const sum: ExportSummary = { items: csv.items, columns: csv.columns, files: { csv: file, xlsx: file } };
+        const form = exportForm('persons', sum, 'csv', () => {}, () => {}, {
+            mode: privacy, origin: 'settings', living, list: { name },
+            onChange: (mode) => { privacy = mode; },
+        });
+        // Anchored to the list's ⋯ (the overview's row or the open list's); on a phone a sheet.
+        const anchor = document.querySelector<HTMLElement>(`#person-lists-modal [data-act="menu-detail"]`)
+            ?? document.querySelector<HTMLElement>(`#person-lists-modal .pl-row[data-list="${CSS.escape(listId)}"] .pl-dots`)
+            ?? document.querySelector<HTMLElement>('#person-lists-modal')
+            ?? document.body;
+        this.showTableFilterForm(anchor, t.exportListTitle, form, () => { this.savePersonListCsv(listId, privacy); }, {
+            applyLabel: exportDownloadLabel('csv'), ariaLabel: t.exportListTitle, cls: 'tv-xpanel', noCancel: true,
+        });
+    },
+
+    /**
+     * The list's CSV as the Table would write it (spec 084 §12): the People
+     * table's columns as the Table has them, # first (and Done of a work
+     * list), the list's people in its order; the scope's cells set while it
+     * is built (`restore` puts the model's own back).
+     */
+    personListCsvInput(listId: string): { input: TableCsvInput; file: string; name: string; restore: () => void } | null {
         const list = DataManager.getPersonList(listId);
         const scope = tableScopeOf(listId);
-        if (!list || !scope) return;
+        if (!list || !scope) return null;
         const data = DataManager.getData();
         const lang = getCurrentLanguage();
         const homeId = TreeRenderer.getFocusPersonId();
@@ -3455,23 +3548,32 @@ export const tableMethods = uiModule({
         applyResearch(m, this.tableResearchEnv(data, rev, m));
         const before = m.ctx.scope;
         applyScopeCells(m, scope);
+        const st = stateOf(tree).types.persons;
+        const columns = [...leadColumnsOf(scope), ...shownColumns('persons', st, false).columns];
+        const input: TableCsvInput = { model: m, type: 'persons', rows: scopeRows(m, 'persons', scope), columns, pass: null };
+        const treeName = (tree && TreeManager.getTreeMetadata(tree as TreeId)?.name) || '';
+        const name = listDisplayName(list);
+        const file = tableCsvFileName(treeName, name, new Date(), 'csv');
+        return { input, file, name, restore: () => { m.ctx.scope = before; } };
+    },
+
+    /** Download the list's CSV under the protection chosen (spec 151 §8) and say what went in. */
+    savePersonListCsv(listId: string, privacy: PrivacyMode): void {
+        const built = this.personListCsvInput(listId);
+        if (!built) return;
         try {
-            const st = stateOf(tree).types.persons;
-            const columns = [...leadColumnsOf(scope), ...shownColumns('persons', st, false).columns];
-            const csv = buildTableCsv({ model: m, type: 'persons', rows: scopeRows(m, 'persons', scope), columns, pass: null });
-            const treeName = (tree && TreeManager.getTreeMetadata(tree as TreeId)?.name) || '';
-            const file = tableCsvFileName(treeName, listDisplayName(list), new Date(), 'csv');
+            const csv = buildTableCsv(protectTableExport(built.input, privacy));
             const url = URL.createObjectURL(new Blob([csv.csv], { type: 'text/csv;charset=utf-8' }));
             const a = document.createElement('a');
             a.href = url;
-            a.download = file;
+            a.download = built.file;
             document.body.appendChild(a);
             a.click();
             a.remove();
             setTimeout(() => URL.revokeObjectURL(url), 0);
-            this.showToast(strings.table.exportedToast.p(file, csv.items, csv.lines, csv.columns), 5000);
+            this.showToast(strings.table.exportedToast.p(built.file, csv.items, csv.lines, csv.columns), 5000);
         } finally {
-            m.ctx.scope = before;
+            built.restore();
         }
     },
 
@@ -3590,7 +3692,8 @@ export const tableMethods = uiModule({
         const groupedBy = groupChoices.find(c => c.current && c.id !== 'group-none')?.label ?? null;
         // Editing a Table filter rule (spec 084 §7, §9): its list takes the filter as it is now
         // (not the Statistics' people, spec 138 §8.3: they are no rule).
-        const ruleList = state.rowType === 'persons' && chipItem(st.filter, STATS_CHIP) ? null : this.tableRuleList();
+        // View mode (spec 153 §6): no rule saved, the filter only for now.
+        const ruleList = DataManager.isBrowse() || (state.rowType === 'persons' && chipItem(st.filter, STATS_CHIP)) ? null : this.tableRuleList();
         const saveRule = ruleList ? { label: strings.lists.saveRule(listDisplayName(ruleList)), run: () => this.saveTableRule() } : null;
         // On the map (spec 098 §6): only in a list's or the window selection's scope, the last row.
         const onMap = this.tableOnMap();
@@ -3676,6 +3779,8 @@ export const tableMethods = uiModule({
 
     /** A completeness cell's bubble by touch (§6.2): the share, what is missing, what it counts. */
     showTableCompleteness(line: GridLine, col: number, cell: HTMLElement): void {
+        // View mode (spec 153 §4): no completeness.
+        if (!guardEdit('check')) return;
         const def = mounted?.display?.columns[col];
         if (!def || !model || line.kind === 'more') return;
         const value = lineCell(model, line, def);

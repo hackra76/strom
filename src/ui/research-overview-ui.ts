@@ -22,24 +22,29 @@ import { busySpinHtml, busyStatusEl } from './busy.js';
 import { canvasBusy } from './canvas-busy.js';
 import type { RowRefusal } from './waiting-row-notes.js';
 import { researchBridgeActionLabel, researchOpenSrText, setResearchActionLabel } from './research-open-mark.js';
+import { OVERVIEW_START_MS, commandLine } from './research-live-ui.js';
 import { DataManager } from '../data.js';
+import { guardEdit } from './browse-mode-ui.js';
 import { TreeRenderer } from '../renderer.js';
 import { ZoomPan } from '../zoom.js';
 import { strings, getCurrentLanguage } from '../strings.js';
 import { Person, PersonId, ResearchHypothesis } from '../types.js';
 import { acceptBatch, acceptBatchRowResult } from '../research-hypothesis-waiting.js';
 import { computeEvidenceGaps } from '../stats.js';
-import { LiveBook, type LiveDirection, LiveChangeKind, LiveWaiting, LiveWorker, ResearchActionMark, WAITING_SECTIONS, type QueueTaskKind, booksOn, waitingGainOn, researchConflictRef, researchPersonRef, researchTaskRef, recentAddsCount, researchDeviceAllows, researchLinkMark } from '../research-link.js';
+import { LiveBook, type LiveDirection, LiveChangeKind, LiveWaiting, LiveWorker, ResearchActionMark, WAITING_SECTIONS, type QueueTaskKind, booksOn, waitingGainOn, researchConflictRef, researchPersonRef, researchTaskRef, recentAddsCount, researchDeviceAllows, researchLinkMark, inShowcase, showcaseOff, researchNow } from '../research-link.js';
 import { bookById, bookHeadTitle, bookImagesText, bookMetaParts, bookOfferText, bookTitle, bookWebUrl, urgentBooks, urgentBooksShown } from '../research-books.js';
-import { waitingGroupSendable, waitingGroupHasNote, waitingSendable, waitingUnsendable, waitingFileWritable } from '../research-waiting-write.js';
+import {
+    waitingGroupSendable, waitingGroupHasNote, waitingSendable, waitingUnsendable, waitingFileWritable, waitingSentDayOf, waitingDayShown, waitingDayAgo,
+} from '../research-waiting-write.js';
 import {
     FLAT_GROUP, PLACES_GROUP, WaitingFilter, WaitingGroupOpts, WaitingGroupRows, WaitingOrder, WaitingPhase, isSortedOrder, isTimeOrder, listedBook, sortWaiting, waitingOrdersFor, effectiveWaitingFilter, waitingActionDo, waitingChatLeads, waitingChips, waitingDaysAgo, waitingGroupChatTask,
     waitingGroupOpenByDefault, waitingPhase, waitingPhases, waitingSection, waitingTaskActions, waitingTodoCount,
-    WaitActionView, imagesState, splitWaitingActions, waitingActions, waitingForImages, waitingGroupBandLines, waitingGroupMissing, waitingPhaseLines, textWithLinks,
+    WaitActionView, imagesState, splitWaitingActions, waitingActions, waitingAllImagesOffered, waitingForImages, waitingGroupBandLines, waitingGroupMissing, waitingPhaseLines, textWithLinks,
     waitingRetryCount, waitingRetryLimitText, waitingRetryMain, waitingRetryReason,
     WaitingGroupRetry, groupRetryAria, groupRetryConfirmText, groupRetryCountText, groupRetryLaterText, waitingGroupRetry, waitingGroupRetryReason,
+    scopedWaiting, type WaitingScope,
 } from '../research-waiting.js';
-import { WaitingAnswerForm, waitingAnswerChangedNote } from './waiting-answer-form.js';
+import { WaitingAnswerForm, WaitingAnswerMode, allImagesAnswerTexts, answerFormKey, waitingAnswerChangedNote } from './waiting-answer-form.js';
 import { appendImagesDetail, bindImagesDrop, clearImagesSeen, forgetImagesArrived, imagesShortEl, itemKey, noteImagesArrived } from './waiting-images-ui.js';
 import { clearOverviewImages, foldOverviewImages, overviewImagesResult, auditFixedRowDrawn, waitingAuditMarkEl, waitingAuditShown } from './waiting-task-ui.js';
 import { formatLiveClock } from '../live-time.js';
@@ -54,17 +59,20 @@ import {
 import { browserGroupNote, browserNote } from '../research-browser.js';
 import { uiModule } from './module.js';
 import { LiveChangeItem, LiveFold, LiveSession, appendChangeText, el, ensureLiveTicker, liveDuration, liveSection, liveSession, nowHelpTopic, timeEl, appendAllHidden, noteWaitingShown, waitingChip, waitingNewChip, liveState, pausedText, appendWorkingHold, workingHoldEl, workingSavingEl, waitsOnUser, appendLinkedText, newWaitingView, waitingKindLabel, appendFollowNote, holdFollowNoteIn, markWaitingFocus, waitingWhyEl, overviewViewing, OverviewViewing, lightsGroup, markOverviewLit, researchSession, researchTableLive, researchHere } from './research-ui.js';
-import { storyWaitingPeople } from './story-compare-ui.js';
+import { storyPeopleLinks, storyWaitingPeople } from './story-compare-ui.js';
 import {
     WorkingLine, directionDragActive, directionGlyph, directionPersonIds, directionRedrawHeld, keepLineFocus, setQueueDirectionFilter, taskDirectionName, workingLineCount, workingLineGroups,
 } from './research-directions-ui.js';
+import { holdRedrawWhilePressed } from './press-hold.js';
 import { conflictValueSaid, researchValueText } from './person-research-ui.js';
 import { shownName, fitNameHtml } from '../person-name.js';
 import { isOpenHypothesis } from '../view-links.js';
 import { focusQueueMoved, setQueueBranchFilter, waitBranchText, workingWhyText } from './research-offline-ui.js';
 import { setQueueKindFilter } from './queue-kind-ui.js';
 import { beginQueueSlots, endQueueSlots } from '../research-queue-pages.js';
-import { KnowsKind, knowsKindChoice, knowsKindShows } from '../knows-kind.js';
+import { KnowsKind, knowsKindChoice, knowsKindOfKey, knowsKindShows, type KnowsRowKind } from '../knows-kind.js';
+import { knowsHouseParts, knowsHouseRows, type KnowsHouseRow } from '../knows-houses.js';
+import { searchHousesOf } from '../house-search.js';
 import { knowsGroupOptions, knowsGroupShown, knowsGroupedRows, knowsGroups, type KnowsGroup, type KnowsGroupLine, type KnowsGroupOf } from '../knows-group.js';
 import { personLineIds, researchLinesOf } from './table-view/table-research.js';
 import { SettingsManager } from '../settings.js';
@@ -86,6 +94,10 @@ import { canOpenWindows, openInNewWindow } from '../windows/window-open.js';
 import { focusOverviewWindow, overviewChanged, overviewInWindow } from '../windows/overview-window.js';
 import { agentMirror } from '../windows/agent-mirror.js';
 import { greyOverviewActions } from './overview-window-states.js';
+import { markShowcaseOff, sampleNoteEl, showcaseDayText, showcaseItemActions, researchLastWork } from './sample-why.js';
+import { houseLabel } from '../houses.js';
+import { importAskWho } from '../research-import-ask.js';
+import { importAskDayText } from './waiting-import-ui.js';
 import { arrangeOverviewColumns, beginOverviewColumns, noteOverviewSectionRows, nodesAfter, resetOverviewColumns } from './overview-columns-ui.js';
 
 /**
@@ -103,6 +115,8 @@ function keepQueueLoadFocus(): () => void {
 }
 
 /** The overview stays open over a reload / the next following (per device). */
+/** The "did not switch on" sentences already said as an alert (tree + when it was said). */
+const notStartedSaid = new Set<string>();
 const OPEN_KEY = 'strom-live-overview-open';
 /** The chip chosen in "Awaiting action" (per device). */
 const WAITING_FILTER_KEY = 'strom-live-overview-waiting-filter';
@@ -150,6 +164,8 @@ const toggledGroups = new Set<string>();
 let waitingIndex: SearchIndex<LiveWaiting> | null = null;
 /** What the research knows' search index (spec 083 §2): built anew when its rows say something else. */
 let knowsIndex: KnowsIndex | null = null;
+/** The key of the houses' band of What the research knows in `knowsGroupsOpen` (spec 145 T9 §7). */
+const KNOWS_HOUSES_BAND = 'houses';
 /** The card lit up by hovering a change row. */
 let hovered: HTMLElement | null = null;
 
@@ -252,10 +268,11 @@ function idleNowRow(s: LiveSession): HTMLElement {
     const L = strings.live;
     const li = el('li', 'live-empty research-overview__idle');
     li.appendChild(el('span', 'research-overview__idle-title', L.nothingAtWork));
-    const last = [...(s.runsEnded ?? [])].sort((a, b) => Date.parse(b.ended) - Date.parse(a.ended))[0];
+    const last = researchLastWork(s, inShowcase());
     if (last) {
         const line = last.research ? s.researches.find(d => d.id === last.research)?.name ?? '' : '';
-        const when = formatLiveClock(Date.parse(last.ended), Date.now(), getCurrentLanguage());
+        // The showcase says its day (a snapshot: no hour of "today").
+        const when = inShowcase() ? showcaseDayText(last.at) : formatLiveClock(last.at, researchNow(), getCurrentLanguage());
         li.appendChild(el('span', 'research-overview__idle-last', L.lastWorked(when, line)));
     }
     return li;
@@ -301,16 +318,36 @@ interface ItemAction {
     count?: string;
     /** Its write runs ("saving" in its row): no second click. */
     disabled?: boolean;
+    /** The showcase (spec 143 K4.1): seen greyed with its mark, a click only says why. */
+    off?: boolean;
 }
+
+/** The action "All images added" of an item whose count of images is not known (its `data-action`). */
+const ALL_IMAGES = 'all-images';
+
 
 /** Answer forms by tree and item: the open one (one at a time) and those kept over a redraw. */
 const answerForms = new Map<string, WaitingAnswerForm>();
 let answeringKey: string | null = null;
+/** What the open form writes: an answer, or "All images added" (a count of images not known). */
+let answeringMode: WaitingAnswerMode = 'answer';
 /** Items whose answer met a task that waits for something else now (409 changed): the ochre note at the top. */
 const answerChanged = new Set<string>();
 /** The "More actions" menu open (the item's id) and how it is let go. */
 let moreMenuFor: string | null = null;
 let moreMenuCleanup: (() => void) | null = null;
+/**
+ * The focus key of the button whose choice menu (openWaitingChoice: the
+ * order, the groups, Group of What the research knows) is open: a redraw
+ * meanwhile draws that button anew still saying the menu is open.
+ */
+let choiceOpenFor: string | null = null;
+/** After a redraw of the overview: the button of the open choice menu, drawn anew, says it is open. */
+function keepChoiceOpen(): void {
+    if (!choiceOpenFor) return;
+    document.querySelector(`#research-overview [data-focus-key="${CSS.escape(choiceOpenFor)}"][aria-haspopup="menu"]`)
+        ?.setAttribute('aria-expanded', 'true');
+}
 
 /** The answer form drawn last loses no focus to a redraw: the same field, the caret where it was. */
 function keepAnswerFocus(): () => void {
@@ -345,9 +382,10 @@ function keepKeyFocus(): () => void {
 /** The open answer form closes (its draft stays). */
 function closeAnswerForm(): void {
     if (!answeringKey) return;
-    answerForms.get(answeringKey)?.keepDraftNow();
+    answerForms.get(answerFormKey(answeringKey, answeringMode))?.keepDraftNow();
     answerChanged.delete(answeringKey);
     answeringKey = null;
+    answeringMode = 'answer';
 }
 
 /**
@@ -387,6 +425,7 @@ function waitingActionEl(a: ItemAction, weight: 'primary' | 'secondary' | 'link'
     }
     btn.type = 'button';
     btn.dataset.action = a.key;
+    if (a.off) return markShowcaseOff(btn, a.mark ?? 'none', a.label);
     if (a.write) btn.dataset.write = 'bridge';
     if (a.disabled) btn.disabled = true;
     btn.onclick = (e) => {
@@ -409,7 +448,7 @@ interface ChangeGroup {
 
 /** Changes (newest first) in runs of the same task; without one, by 15 minutes. */
 /** The changes of the last 24 hours: the overview is a preview, the research has the rest. */
-function recentChanges(changes: readonly LiveChangeItem[], now = Date.now()): LiveChangeItem[] {
+function recentChanges(changes: readonly LiveChangeItem[], now = researchNow()): LiveChangeItem[] {
     return changes.filter(c => now - (Date.parse(c.at) || 0) < RECENT_MS);
 }
 
@@ -492,6 +531,7 @@ export const researchOverviewMethods = uiModule({
      * screen (a phone's is a full-screen sheet; spec 057 §7.1).
      */
     canOpenResearchOverview(): boolean {
+        if (DataManager.isBrowse()) return false;
         return this.isFollowingActiveResearch() || this.activeResearchId() !== null;
     },
 
@@ -528,6 +568,8 @@ export const researchOverviewMethods = uiModule({
      * focus on its heading.
      */
     openResearchOverview(opts: { showWaiting?: boolean } = {}): void {
+        // View mode (spec 153 §5): a key or a link does not open it.
+        if (!guardEdit('research')) return;
         // The overview in its own window (spec 079 6g): that window comes to the front, none opens here.
         if (overviewInWindow()) {
             focusOverviewWindow();
@@ -555,9 +597,10 @@ export const researchOverviewMethods = uiModule({
     /**
      * "Search the queue…" of the small panel: the overview's Queue shown
      * unfolded until it closes (the choice stays), its heading at the top and
-     * the caret in its search field.
+     * the caret in its search field. `text` (an accepted finding's task, "T0501") is put into the field and
+     * searched as if typed; without the research's search the Queue is shown as it is.
      */
-    openQueueSearch(): void {
+    openQueueSearch(text?: string): void {
         if (overviewInWindow()) {
             this.openResearchOverview();
             return;
@@ -570,8 +613,13 @@ export const researchOverviewMethods = uiModule({
         const heading = body?.querySelector<HTMLElement>('[aria-controls="ov-sec-queue"]');
         if (body && heading) scrollHeadingToTop(body, heading);
         const input = activeQueueSearch()?.input;
-        if (input?.isConnected) input.focus({ preventScroll: true });
-        else heading?.focus({ preventScroll: true });
+        if (input?.isConnected) {
+            input.focus({ preventScroll: true });
+            if (text && input.value !== text) {
+                input.value = text;
+                input.dispatchEvent(new Event('input', { bubbles: true }));
+            }
+        } else heading?.focus({ preventScroll: true });
     },
 
     /**
@@ -710,6 +758,7 @@ export const researchOverviewMethods = uiModule({
         // What was unfolded, opened and new in "Awaiting action" lasts while the overview is open;
         // so do the sections shown whatever their choice.
         s.waitingView = newWaitingView();
+        s.waitingScope = null;
         s.overviewShown.clear();
         // The sections' searches and the kind shown in "What the research knows" last while the overview is open.
         overviewSearches.reset();
@@ -755,9 +804,12 @@ export const researchOverviewMethods = uiModule({
             directionRedrawHeld();
             return;
         }
+        // A pointer pressed on a control: drawn anew after its click (else the click is lost with the old control).
+        if (holdRedrawWhilePressed(document.getElementById('research-overview'), () => this.renderResearchOverview())) return;
         queueMicrotask(keepLineFocus());
         queueMicrotask(keepAnswerFocus());
         queueMicrotask(keepKeyFocus());
+        queueMicrotask(keepChoiceOpen);
         queueMicrotask(keepSectionControlFocus());
         queueMicrotask(keepQueueLoadFocus());
         // A task just moved by "Do next": focused once drawn first.
@@ -769,7 +821,8 @@ export const researchOverviewMethods = uiModule({
         const inWindow = overviewInWindow();
         // Another window of the app (spec 097 K2.5): it mirrors the main window's session, the
         // overview's flag with it, but shows the research through its strip only, never the overview.
-        const s = inWindow || agentMirror() ? null : drawnSession();
+        // View mode (spec 153 §5): no overview (its actions are the research's); following goes on.
+        const s = inWindow || agentMirror() || DataManager.isBrowse() ? null : drawnSession();
         const on = !!s;
         const source: OverviewSourceKind = followed ? 'live' : viewed?.kind ?? 'tree';
         // "More actions" belongs to the open detail: gone with it.
@@ -852,7 +905,7 @@ export const researchOverviewMethods = uiModule({
             if (closedStrip) root.appendChild(closedStrip);
             // Without following, the bridge answering: what "Follow live" does, under the head (6b).
             // A device of the home network (spec 094 §4, 9): its tree is the research's already; following is an option of the menu.
-            if (source === 'bridge' && !this.activeResearchAgentless() && frozenAt === null && !inDeviceMode()) {
+            if (source === 'bridge' && !this.activeResearchAgentless() && frozenAt === null && !inDeviceMode() && !inShowcase()) {
                 root.appendChild(el('p', 'research-overview__window-note', L.followNote));
             }
         } else {
@@ -891,7 +944,8 @@ export const researchOverviewMethods = uiModule({
             // Without following, the bridge answering: "Follow live" and what it does, under the head (§7.3).
             // Not on a device of the home network (spec 094 §4, 9): its tree is the research's already, editable; following
             // live stays an option of the menu (read-only meanwhile, with the follow panel of today).
-            if (source === 'bridge' && viewed && !inDeviceMode()) {
+            // The showcase (spec 143 K4.1): nothing to follow, its research is a snapshot.
+            if (source === 'bridge' && viewed && !inDeviceMode() && !inShowcase()) {
                 const strip = this.overviewFollowStrip(viewed);
                 if (strip) root.appendChild(strip);
             }
@@ -900,6 +954,8 @@ export const researchOverviewMethods = uiModule({
             const followView = source === 'live' ? this.liveFollowViewRow('overview') : null;
             if (followView) root.appendChild(followView);
         }
+        // The showcase (spec 143 K4.1): as of when and view only, with the command of the full research, under the head.
+        if (inShowcase()) root.appendChild(sampleNoteEl({ asOf: true }));
 
         const body = el('div', 'research-overview__body');
         root.appendChild(body);
@@ -913,7 +969,7 @@ export const researchOverviewMethods = uiModule({
         // A section hidden by the choice is not drawn, unless shown until the overview closes
         // (expanded, its heading says so and does not fold). A click on a heading is a lasting choice.
         const shown = (key: string): boolean => sectionPref(key) !== 'hidden' || s.overviewShown.has(key);
-        const frozenWhen = frozenAt !== null ? L.asOf(formatLiveClock(frozenAt, Date.now(), getCurrentLanguage())) : '';
+        const frozenWhen = frozenAt !== null ? L.asOf(formatLiveClock(frozenAt, researchNow(), getCurrentLanguage())) : '';
         const fold = (key: string): LiveFold => {
             let f = foldOf(key);
             // Frozen: each section says as of when (Awaiting action without the bridge says its own time).
@@ -1071,7 +1127,8 @@ export const researchOverviewMethods = uiModule({
         // seen; unknown: nothing). The research version (commit) on hover.
         const lastIso = s.headAt || s.changes[0]?.at || '';
         // Without following: when the bridge last answered (its data come with the regular ask).
-        const lastEl = viewed ? timeEl(new Date(viewed.refreshedAt || Date.now()).toISOString(), 'refreshed') : timeEl(lastIso, 'lastchange');
+        // The showcase's snapshot: its research's last change (as of its own time), never when the shim answered.
+        const lastEl = viewed && !inShowcase() ? timeEl(new Date(viewed.refreshedAt || Date.now()).toISOString(), 'refreshed') : timeEl(lastIso, 'lastchange');
         lastEl?.classList.add('research-overview__cell-sub');
         const hover = s.head ? L.versionTitle(s.head.slice(0, 7)) : '';
         // Paused: when it goes on (and why, on hover) says more than the last change.
@@ -1084,7 +1141,7 @@ export const researchOverviewMethods = uiModule({
             cell(L.state, L.stateAgents(runs.length), sub, 'is-working', [lastEl?.textContent ?? '', hover].filter(Boolean).join(' · '));
         } else if (paused && Number.isFinite(resumes)) {
             // A run waiting for an archive gives up then rather than resumes (spec 127): its own sentence.
-            cell(L.state, state, paused.waits ? waitsText(paused) : L.pausedUntil(formatLiveClock(resumes, Date.now(), getCurrentLanguage())), stateCls,
+            cell(L.state, state, paused.waits ? waitsText(paused) : L.pausedUntil(formatLiveClock(resumes, researchNow(), getCurrentLanguage())), stateCls,
                 [pausedText(paused), lastEl?.textContent ?? '', hover].filter(Boolean).join(' · '));
         } else if (stateCls === 'is-lost') {
             cell(L.state, state, strings.research.reconnectingShort, stateCls, [lastEl?.textContent ?? '', hover].filter(Boolean).join(' · '));
@@ -1094,7 +1151,7 @@ export const researchOverviewMethods = uiModule({
         if (s.logged || viewed) {
             // What the research added in the last 24 hours: the bridge's own count
             // (and what came after it), else from its history.
-            const added = recentAddsCount(s.recent, s.adds, Date.now(), RECENT_MS);
+            const added = recentAddsCount(s.recent, s.adds, researchNow(), RECENT_MS);
             dayCell(L.last24h, L.plusPersons(added.persons), L.plusSourcesToday(added.sources));
         } else {
             dayCell(L.sinceWatching, L.plusPersons(Math.max(0, persons - s.startPersons)),
@@ -1161,19 +1218,55 @@ export const researchOverviewMethods = uiModule({
         c.appendChild(el('div', 'research-overview__cell-value', L.notRunning));
         // The own window says Turn on in its frame under the tiles (appendOverviewOffFrame).
         if (ownWindow) return;
-        const state = this.researchLiveState(v.treeId);
+        this.appendOverviewTurnOn(c, v.treeId, 'link-button research-overview__turn-on');
+    },
+
+    /**
+     * Turn on (the research switched on by the quiet link, never off), "Switching on…" while it is on its way;
+     * no answer within ~10 s: "The research did not switch on", Open research, Try again and the command
+     * (1126); where the research cannot take the link, the command only.
+     */
+    appendOverviewTurnOn(into: HTMLElement, treeId: string, cls: string): void {
+        const state = this.researchLiveState(treeId);
+        const turnOn = (): void => { void this.startResearchLive(treeId, { limitMs: OVERVIEW_START_MS }); };
+        const failed = state && !state.pending && !state.on && state.note?.notStarted ? state.note : null;
+        if (failed) {
+            const box = into.appendChild(el('div', 'research-overview__not-started'));
+            // Said once (a redraw draws it again without the alert).
+            const said = `${treeId} ${failed.at ?? ''}`;
+            if (!notStartedSaid.has(said)) {
+                notStartedSaid.add(said);
+                box.setAttribute('role', 'alert');
+            }
+            box.appendChild(el('span', 'research-overview__not-started-text', strings.researchLive.notStarted));
+            const row = box.appendChild(el('span', 'research-overview__not-started-acts'));
+            const open = this.activeResearchLink('open');
+            if (open) {
+                const btn = setResearchActionLabel(el('button', 'link-button research-overview__open-instead'), strings.research.openResearch, researchLinkMark('open'));
+                btn.type = 'button';
+                btn.onclick = () => { void this.launchResearchLink(open, 'terminal', btn); };
+                row.appendChild(btn);
+            }
+            const retry = el('button', 'link-button research-overview__retry', strings.busy.retry);
+            retry.type = 'button';
+            retry.onclick = turnOn;
+            row.appendChild(retry);
+            const how = box.appendChild(el('p', 'research-live-note research-overview__not-started-how'));
+            how.append(el('span', undefined, strings.researchLive.startHow), ' ', commandLine(failed.command ?? 'strom live start', cmd => this.copyResearchLiveCommand(cmd)));
+            return;
+        }
         if (state?.canStart || state?.pending === 'starting') {
             const starting = state.pending === 'starting';
-            const btn = el('button', 'link-button research-overview__turn-on', starting ? strings.researchLive.starting : L.turnOn);
+            const btn = el('button', cls, starting ? strings.researchLive.starting : strings.live.turnOn);
             btn.type = 'button';
             if (starting) {
                 btn.disabled = true;
                 btn.setAttribute('aria-busy', 'true');
             }
-            btn.onclick = () => void this.toggleResearchLive(v.treeId);
-            c.appendChild(btn);
+            btn.onclick = turnOn;
+            into.appendChild(btn);
         } else {
-            c.appendChild(this.researchLiveStartHow());
+            into.appendChild(this.researchLiveStartHow());
         }
     },
 
@@ -1188,20 +1281,7 @@ export const researchOverviewMethods = uiModule({
         const frame = body.appendChild(el('div', 'research-overview__off-frame'));
         frame.setAttribute('role', 'status');
         frame.appendChild(el('span', 'research-overview__off-text', `${L.notRunning} · ${strings.win.overviewOffNote}`));
-        const state = this.researchLiveState(v.treeId);
-        if (state?.canStart || state?.pending === 'starting') {
-            const starting = state.pending === 'starting';
-            const btn = el('button', 'research-overview__turn-on research-overview__turn-on--frame', starting ? strings.researchLive.starting : L.turnOn);
-            btn.type = 'button';
-            if (starting) {
-                btn.disabled = true;
-                btn.setAttribute('aria-busy', 'true');
-            }
-            btn.onclick = () => void this.toggleResearchLive(v.treeId);
-            frame.appendChild(btn);
-        } else {
-            frame.appendChild(this.researchLiveStartHow());
-        }
+        this.appendOverviewTurnOn(frame, v.treeId, 'research-overview__turn-on research-overview__turn-on--frame');
     },
 
     /**
@@ -1259,6 +1339,57 @@ export const researchOverviewMethods = uiModule({
     },
 
     /**
+     * The scope's chip over "Awaiting action" (spec 150): "Direction: … ✕" / "Person: … ✕", pressed; a click drops it.
+     * Nothing of it waits now: a quiet line under it says so.
+     */
+    waitingScopeChip(scope: WaitingScope, none: boolean): HTMLElement {
+        const L = strings.live;
+        const box = el('div', 'research-overview__waiting-scope');
+        const chip = el('button', 'research-overview__filter sel-opt research-overview__scope-chip');
+        chip.type = 'button';
+        chip.dataset.scope = scope.kind;
+        chip.setAttribute('aria-pressed', 'true');
+        const text = scope.kind === 'line' ? L.waitingScopeLine(scope.name) : L.waitingScopePerson(scope.name);
+        chip.appendChild(el('span', 'research-overview__scope-text', text));
+        const x = el('span', 'research-overview__scope-x', '✕');
+        x.setAttribute('aria-hidden', 'true');
+        chip.appendChild(x);
+        chip.setAttribute('aria-label', `${text}, ${L.waitingScopeClear}`);
+        chip.title = L.waitingScopeClear;
+        chip.onclick = () => this.clearWaitingScope();
+        box.appendChild(chip);
+        if (none) box.appendChild(el('p', 'research-overview__muted research-overview__scope-none', L.waitingScopeNone));
+        return box;
+    },
+
+    /**
+     * "Awaiting action" of a direction or a person (spec 150 K1.2, K2.3): the overview opens (or comes to the
+     * front, its own window too) at the section, narrowed until ✕ or until it closes.
+     */
+    openWaitingScope(scope: WaitingScope): void {
+        const s = liveSession();
+        if (!s || s.ended || s.treeId !== DataManager.getCurrentTreeId()) return;
+        s.waitingScope = { ...scope };
+        // The place groups unfold as a chip's filter unfolds them.
+        for (const key of [...s.waitingView.open.keys()]) if (key.startsWith('group:')) s.waitingView.open.delete(key);
+        if (overviewInWindow()) {
+            this.renderLivePanel();
+            focusOverviewWindow();
+            return;
+        }
+        if (this.isResearchOverviewOpen()) this.showOverviewWaiting();
+        else this.openResearchOverview({ showWaiting: true });
+    },
+
+    /** ✕ of the scope's chip: all of "Awaiting action" again. */
+    clearWaitingScope(): void {
+        const s = liveSession();
+        if (!s?.waitingScope) return;
+        s.waitingScope = null;
+        this.renderLivePanel();
+    },
+
+    /**
      * Awaiting action: compact rows, one detail open at a time. From a
      * research with `waiting.groups`: chips by kind, To do (open) and
      * Awaiting a reply (folded), each by the place it is done at (folded
@@ -1269,11 +1400,14 @@ export const researchOverviewMethods = uiModule({
         const r = strings.research;
         const L = strings.live;
         const view = s.waitingView;
+        // Narrowed to a direction or a person (spec 150 K1.2, K2.3): before the kinds, phases and places.
+        const scope = s.waitingScope ?? null;
+        const waiting = scopedWaiting(s.waiting, scope);
         const todo = waitingTodoCount(s.waiting);
         const replies = s.waiting.length - todo;
         // The section's search (spec 083 §1): its field from ten items, or while a text is typed; folded,
         // the heading says the text in place of its summary.
-        const total = s.waiting.length;
+        const total = waiting.length;
         const typed = overviewSearches.text('waiting');
         const showField = !fold.collapsed && fieldVisible(total, typed);
         const search: SectionSearch | null = showField ? overviewSearches.ensure({
@@ -1306,24 +1440,24 @@ export const researchOverviewMethods = uiModule({
         const groupOpts: WaitingGroupOpts = books ? { ...(groupsShown === 'book' ? { by: 'book' as const } : {}), books: s.books } : {};
         setWaitingDrawn(order, flat);
         const orderRow = total >= 2 ? this.overviewWaitingOrderEl(order, grouped, mode, books, { gain }) : null;
-        const chips = grouped ? waitingChips(s.waiting) : [];
+        const chips = grouped ? waitingChips(waiting) : [];
         const chosen = storedWaitingFilter();
-        const filter = grouped ? effectiveWaitingFilter(s.waiting, chosen) : 'all';
+        const filter = grouped ? effectiveWaitingFilter(waiting, chosen) : 'all';
         // A filter whose last item went falls back to all (and stays there).
         if (grouped && filter !== chosen) storeWaitingFilter(filter);
         // The index is built when the items change (or the people's names, the language), not at each key.
-        waitingIndex = searchIndex(waitingIndex, s.waiting, [DataManager.getData().persons, getCurrentLanguage(), books ? s.books : null], w => this.waitingSearchDoc(s, w));
+        waitingIndex = searchIndex(waitingIndex, waiting, [DataManager.getData().persons, getCurrentLanguage(), books ? s.books : null], w => this.waitingSearchDoc(s, w));
         const res = searchSection(waitingIndex, toks, waitingSection, chips.length > 0 ? filter : 'all');
         const searching = res.searching;
         // Its guessed height in the own window's columns: phases and places without the search (rows when ungrouped).
         if (grouped) {
-            const all = waitingPhases(s.waiting, filter, order, !flat, groupOpts);
+            const all = waitingPhases(waiting, filter, order, !flat, groupOpts);
             // Without groups a phase's rows count, else its bands (a wrapped title, a book's archive, facts and actions,
             // a place's actions and what it misses; spec 105 U4 §1, §2), "No book" and the parts of "Most tasks" (U4 §4).
             const lines = (p: WaitingPhase): number => waitingPhaseLines(all[p], g => this.waitingGroupBandRows(g, s, p, mode));
             noteOverviewSectionRows('waiting', (['todo', 'sent'] as WaitingPhase[]).reduce((n, p) => n + (all[p].length > 0 ? 1 + lines(p) : 0), 0)
                 + (orderRow && order === 'most' ? 1 : 0) + this.overviewBooksOfferRows(s, filter) + this.waitingRetryOpenRows(s, mode));
-        } else noteOverviewSectionRows('waiting', s.waiting.length + this.overviewBooksOfferRows(s, 'all') + this.waitingRetryOpenRows(s, mode));
+        } else noteOverviewSectionRows('waiting', waiting.length + this.overviewBooksOfferRows(s, 'all') + this.waitingRetryOpenRows(s, mode));
         // The hypotheses the search shows (the picked ones outside it stay picked) and what matched each by its number.
         const hypoSearch: HypothesisListSearch | null = searching ? {
             found: new Set(res.shown.filter(w => w.kind === 'hypothesis').map(w => w.id)),
@@ -1354,6 +1488,7 @@ export const researchOverviewMethods = uiModule({
             const foot = this.hypothesisAcceptFootEl(rid, 'waiting', hypoSearch);
             if (foot) host.appendChild(foot);
         };
+        if (scope) host.appendChild(this.waitingScopeChip(scope, waiting.length === 0));
         // An older research: no kinds, places or phases.
         if (!grouped) {
             if (orderRow) host.appendChild(orderRow);
@@ -1370,7 +1505,7 @@ export const researchOverviewMethods = uiModule({
             bar.setAttribute('role', 'radiogroup');
             bar.setAttribute('aria-label', L.waitingFilterLabel);
             const all: { f: WaitingFilter; label: string; count: number }[] = [
-                { f: 'all', label: L.filterAll, count: s.waiting.length },
+                { f: 'all', label: L.filterAll, count: waiting.length },
                 ...chips.map(c => ({ f: c.section as WaitingFilter, label: L.waitingChips[c.section], count: c.count })),
             ];
             for (const c of all) {
@@ -1719,18 +1854,27 @@ export const researchOverviewMethods = uiModule({
             });
             return;
         }
+        // A redraw meanwhile (a status of the research followed live) draws the button anew:
+        // it is found again by its focus key, says the menu is open and takes the focus back.
+        const key = btn.closest('#research-overview') ? btn.dataset.focusKey ?? null : null;
+        const current = (): HTMLElement => {
+            if (btn.isConnected || !key) return btn;
+            return document.querySelector<HTMLElement>(`#research-overview [data-focus-key="${CSS.escape(key)}"][aria-haspopup="menu"]`) ?? btn;
+        };
+        choiceOpenFor = key;
         btn.setAttribute('aria-expanded', 'true');
         const menu = openHeadMenu(btn, '', '', [
             { heading: c.title },
             ...c.options.map(o => ({ id: o.id, label: o.label, desc: o.sub, icon: '', checked: o.on, run: o.run })),
-        ]);
+        ], { focusBack: current });
         menu.classList.add(c.menuClass);
         menu.setAttribute('aria-label', c.title);
         // Closed any way: the button says so again.
         const watch = new MutationObserver(() => {
             if (menu.isConnected) return;
             watch.disconnect();
-            btn.setAttribute('aria-expanded', 'false');
+            if (key && choiceOpenFor === key) choiceOpenFor = null;
+            current().setAttribute('aria-expanded', 'false');
         });
         watch.observe(document.body, { childList: true });
     },
@@ -1806,10 +1950,13 @@ export const researchOverviewMethods = uiModule({
      * all of it is seen in its row, its detail or its group's heading.
      */
     waitingSearchDoc(s: LiveSession, w: LiveWaiting): SearchDoc {
-        const people = w.kind === 'story' ? storyWaitingPeople(w).map(p => p.name) : [personByRefn(w.person)].filter((p): p is Person => !!p).map(fullName);
+        const people = w.kind === 'story' ? storyWaitingPeople(w).map(p => p.name) : w.kind === 'houseStory' ? [this.houseStoryWaitingWho(w)].filter(Boolean)
+            : w.kind === 'import' ? (w.importAsk?.samples ?? []).map(p => p.name)
+                : [personByRefn(w.person)].filter((p): p is Person => !!p).map(fullName);
         const task = researchTaskRef(w.id);
         const hypo = w.kind === 'hypothesis' ? w.id : /\bH\d+\b/.exec(w.on)?.[0];
-        const what = w.kind === 'story' ? strings.story.nvWaitingItem : w.kind === 'branch' ? waitBranchText(w, s) : w.kind === 'aside' ? this.asideText(w, s) : w.what;
+        const what = w.kind === 'story' ? strings.story.nvWaitingItem : w.kind === 'houseStory' ? this.houseStoryWaitingText(w) : w.kind === 'branch' ? waitBranchText(w, s) : w.kind === 'aside' ? this.asideText(w, s)
+            : w.kind === 'import' ? `${strings.live.importAsk.question} ${w.what}` : w.what;
         const place = w.kind === 'place' ? strings.places.waiting.group : w.group?.name;
         // Its book's title and archive (spec 105 §1), as its book's heading says them.
         const book = booksOn(s) ? bookById(s, w.book) : null;
@@ -2088,6 +2235,7 @@ export const researchOverviewMethods = uiModule({
                 e.stopPropagation();
                 this.showWaitingPlaces();
             };
+            if (inShowcase()) markShowcaseOff(btn, 'none', P.answer);
             box.appendChild(btn);
             return box;
         }
@@ -2117,8 +2265,9 @@ export const researchOverviewMethods = uiModule({
         if (key && writes.sent && phase === 'todo') {
             const sendable = waitingGroupSendable(s.waiting.filter(w => w.group?.key === key));
             if (sendable.length > 0) {
-                const btn = this.waitingWriteButton(W.groupSent, 'group-sent', () => { void this.markWaitingGroupSent(s, key); },
-                    'research-overview__waiting-groupwrite');
+                // The day they went out is asked first where the bridge takes it (spec 149 K1.6: one day for all).
+                const btn: HTMLButtonElement = this.waitingWriteButton(W.groupSent, 'group-sent',
+                    () => this.askWaitingSentDay(s, btn, { kind: 'group', key, n: sendable.length }), 'research-overview__waiting-groupwrite', !writes.sentDay);
                 btn.setAttribute('aria-label', W.groupSentLabel(name, sendable.length));
                 box.appendChild(btn);
             }
@@ -2241,7 +2390,7 @@ export const researchOverviewMethods = uiModule({
         const drawnAs = waitingDrawn();
         const li = el('li', 'research-overview__waiting-item');
         li.dataset.id = w.id;
-        // A growing branch is a suggestion: lit as new while it waits.
+        // A growing branch is a suggestion: marked fresh while it waits (no stripe since 1128; the "new" tag is its own).
         if (view.fresh.has(w.id) || w.kind === 'branch') li.classList.add('is-fresh');
         if (open) li.classList.add('is-open');
         const detailId = `ov-wait-${w.id.replace(/[^A-Za-z0-9_-]/g, '_')}`;
@@ -2254,13 +2403,23 @@ export const researchOverviewMethods = uiModule({
         const head = el('span', 'research-overview__waiting-what');
         // A finding of how the task is recorded (spec 109 §1.2): its mark before the title.
         if (waitingAuditShown(s, w)) head.appendChild(waitingAuditMarkEl(L.waitingAudit.auditHead));
-        if (w.kind === 'story') head.appendChild(el('span', 'live-kind-story', L.kindStory));
+        if (w.kind === 'story' || w.kind === 'houseStory') head.appendChild(el('span', 'live-kind-story', L.kindStory));
         else if (w.kind === 'branch') head.appendChild(el('span', 'live-kind live-kind--decide', L.waitBranchKind));
         else if (w.section || w.kind) head.appendChild(waitingKindLabel(w));
-        head.append(w.kind === 'story' ? strings.story.nvWaitingItem : w.kind === 'branch' ? waitBranchText(w, s) : w.kind === 'aside' ? this.asideText(w, s) : w.what);
+        // A question of a house (spec 030 §14): the kind "Houses" with it.
+        const houseQ = w.kind === 'story' || w.kind === 'houseStory' || w.kind === 'branch' || w.kind === 'aside' || w.kind === 'import' ? null : this.houseOfWaiting(w.id);
+        if (houseQ) {
+            const tag = el('span', 'live-kind live-kind--house', strings.live.taskKinds.house ?? '');
+            tag.dataset.house = houseQ.key;
+            head.appendChild(tag);
+        }
+        head.append(w.kind === 'story' ? strings.story.nvWaitingItem : w.kind === 'houseStory' ? this.houseStoryWaitingText(w) : w.kind === 'branch' ? waitBranchText(w, s) : w.kind === 'aside' ? this.asideText(w, s)
+            : w.kind === 'import' ? strings.live.importAsk.question : w.what);
         row.appendChild(head);
         const meta = el('span', 'research-overview__waiting-meta');
-        let people = w.kind === 'story' ? storyWaitingPeople(w).map(p => p.name) : [personByRefn(w.person)].filter((p): p is Person => !!p).map(fullName);
+        // A question about a send (1127): its day, how many people and three of them.
+        let people = w.kind === 'story' ? storyWaitingPeople(w).map(p => p.name) : w.kind === 'houseStory' ? [this.houseStoryWaitingWho(w)].filter(Boolean)
+            : w.kind === 'import' ? [importAskRowWho(w)] : [personByRefn(w.person)].filter((p): p is Person => !!p).map(fullName);
         // A number the section's search matched (spec 083 §1): the amber tag, that part left out of the line.
         if (hit?.t) meta.appendChild(searchHitTag(researchTaskRef(w.id) ?? w.id));
         if (hit?.p && w.person) {
@@ -2275,12 +2434,15 @@ export const researchOverviewMethods = uiModule({
         const img = imagesState(w);
         if (img) meta.appendChild(imagesShortEl(itemKey(s, w.id), img));
         if (waitingPhase(w) === 'sent') {
-            const ts = Date.parse(w.sentAt || w.at);
-            if (Number.isFinite(ts)) {
-                meta.appendChild(el('span', 'research-overview__waiting-sent',
-                    L.waitingSentOn(new Date(ts).toLocaleDateString(getCurrentLanguage(), { day: 'numeric', month: 'numeric' }))));
+            // The day it went out as the research says it (`sentDay`), counted by the calendar (spec 149 K1.4).
+            const day = waitingSentDayOf(w.sentAt ? w : { sentAt: w.at });
+            if (day) {
+                const now = researchNow();
+                const lang = getCurrentLanguage();
+                const sent = meta.appendChild(el('span', 'research-overview__waiting-sent', L.waitingSentOn(waitingDayShown(day, now, lang))));
+                sent.dataset.day = day;
+                meta.appendChild(el('span', 'research-overview__waiting-age', waitingDayAgo(day, now, lang)));
             }
-            if (Number.isFinite(ts)) meta.appendChild(el('span', 'research-overview__waiting-age', waitingDaysAgo(ts, Date.now(), getCurrentLanguage())));
         } else if (!isTimeOrder(drawnAs.order)) {
             // A time order says it beside the row instead.
             const at = timeEl(w.at, 'ago');
@@ -2390,12 +2552,23 @@ export const researchOverviewMethods = uiModule({
         const L = strings.live;
         const detail = el('div', 'research-overview__waiting-detail');
         if (w.kind === 'story') {
-            // A story's new version: the comparison opens here (no (research)).
-            const text = el('div', 'research-overview__waiting-text');
-            const compare = this.appendStoryWaiting(text, w, (id) => this.overviewShowPerson(id, mode));
+            // A story's new version (its label and whose it is stand in the row): the names as links, the comparison here.
+            const who = storyPeopleLinks(w, (id) => this.overviewShowPerson(id, mode));
+            if (who) {
+                const meta = el('div', 'research-overview__waiting-meta');
+                meta.appendChild(who);
+                detail.appendChild(meta);
+            }
             const actions = el('div', 'research-overview__waiting-actions');
-            actions.appendChild(compare);
-            detail.append(text, actions);
+            actions.appendChild(this.storyCompareButton(w));
+            detail.appendChild(actions);
+            return detail;
+        }
+        if (w.kind === 'houseStory') {
+            // A house's story (spec 145 T4; its text stands in the row): "House čp. N ›" to its page at the story.
+            const actions = el('div', 'research-overview__waiting-actions');
+            actions.appendChild(this.houseStoryOpenButton(w));
+            detail.appendChild(actions);
             return detail;
         }
         if (w.kind === 'branch') {
@@ -2416,6 +2589,11 @@ export const researchOverviewMethods = uiModule({
         if (w.kind === 'aside') {
             // A file of a book's inbox set aside: the image it is compared with, the book's folder, the answers through the bridge.
             this.appendAsideWaitingActions(detail, w, s);
+            return detail;
+        }
+        if (w.kind === 'import') {
+            // A question about a send of the app (1127): the send, what Yes would change, the answers through the bridge.
+            this.appendImportAskDetail(detail, w, s);
             return detail;
         }
         // Images, a website or a check (spec 048 U6): the actions of their kind, an answer written here, the images' state.
@@ -2451,7 +2629,7 @@ export const researchOverviewMethods = uiModule({
             detail.appendChild(line);
         }
         const img = views ? imagesState(w) : null;
-        if (img) appendImagesDetail(detail, img);
+        if (img) appendImagesDetail(detail, img, { allImages: !!views && waitingAllImagesOffered(w, views) });
         // An archive only the agent's browser reaches (spec 048 §11.2): under the book, unless its group's heading says it.
         // An item that can go back to the agent says why it waits in its Now line instead (spec 089 §2).
         const bNote = views && !w.retry && !browserNotedInHead.has(key) ? browserNote(s.browser, w, s.waiting, this.overviewBrowserContext(mode)) : null;
@@ -2465,14 +2643,24 @@ export const researchOverviewMethods = uiModule({
         if (audit) detail.appendChild(audit);
         const meta = el('div', 'research-overview__waiting-meta');
         const person = personByRefn(w.person);
+        // A question of a house (spec 030 §14): "House čp. 16 ›" to its page (the tree's house only).
+        const houseRow = this.houseOfWaiting(w.id);
+        const house = houseRow ? this.treeHouseOf(houseRow.key) : null;
         if (person) {
             const link = el('button', 'live-person-link');
             link.innerHTML = fitNameHtml(person, fullName(person));
             link.type = 'button';
             link.onclick = () => this.overviewShowPerson(person.id, mode);
             meta.appendChild(link);
-        } else {
+        } else if (!house) {
             meta.appendChild(el('span', 'research-overview__muted', L.wholeResearch));
+        }
+        if (house) {
+            const link = el('button', 'link-button house-page-link live-waiting-house', strings.houses.integration.houseLink(houseLabel(house.text)));
+            link.type = 'button';
+            link.dataset.house = house.id;
+            link.onclick = () => this.openHouse(house.id);
+            meta.appendChild(link);
         }
         const dir = taskDirectionName(s, w.research);
         if (dir) meta.appendChild(el('span', 'research-overview__dir', `· ${dir}`));
@@ -2625,13 +2813,15 @@ export const researchOverviewMethods = uiModule({
         }
         // The answer written in the detail (a phone: its own sheet).
         if (!phone && answeringKey === key && task && views.some(v => v.key === 'answer' && v.via === 'bridge')) {
-            detail.appendChild(this.overviewAnswerForm(s, w, task).root);
+            detail.appendChild(this.overviewAnswerForm(s, w, task, answeringMode).root);
             return;
         }
         if (answeringKey === key) closeAnswerForm();
         // With a finding shown, Discuss with the agent lives in its row (spec 109 §3), not again here.
         const audited = !!waitingAuditShown(s, w);
         const list: ItemAction[] = [];
+        // What the day of a Sent opens under: the actions' row (its ⋯), else the detail (asked at the click).
+        const actionsAnchor = (): HTMLElement => detail.querySelector<HTMLElement>('.waiting-more') ?? detail.querySelector<HTMLElement>('.waiting-actions') ?? detail;
         for (const v of views) {
             if (v.key === 'chat' && audited) continue;
             // Back to the agent through the bridge (spec 089 §1.2): no mark, its count on the button.
@@ -2645,6 +2835,10 @@ export const researchOverviewMethods = uiModule({
             } else if (v.key === 'images') {
                 list.push({ key: 'images', label: T.haveImages, run: () => this.openWaitingImages(s, w) });
             } else if (v.key === 'answer' && v.via === 'bridge') {
+                // A count of images not known: "All images added" first, the same answer through the bridge with its fixed text.
+                if (waitingAllImagesOffered(w, views)) {
+                    list.push({ key: ALL_IMAGES, label: T.allImages, run: () => phone ? this.openWaitingAnswerSheet(s, w, 'all-images') : this.openOverviewAnswer(s, w, 'all-images') });
+                }
                 list.push({ key: 'answer', label: T.answer, run: () => phone ? this.openWaitingAnswerSheet(s, w) : this.openOverviewAnswer(s, w) });
             } else if (task) {
                 const taskDo = v.key === 'answer' ? undefined : v.key;
@@ -2660,7 +2854,7 @@ export const researchOverviewMethods = uiModule({
         for (const action of waitingTaskActions(w) ?? []) {
             if (!task || action === 'answer' || action === 'chat' || action === 'folder') continue;
             if (action === 'sent' && writes.sent && waitingSendable(w)) {
-                list.push({ key: 'sent', label: W.sent, write: true, run: () => { void this.markWaitingSent(s, w); } });
+                list.push({ key: 'sent', label: W.sent, write: true, run: () => this.askWaitingSentDay(s, actionsAnchor(), { kind: 'sent', w }) });
             } else if (action === 'file' && writes.file && waitingFileWritable(w)) {
                 list.push({ key: 'file', label: W.file, write: true, run: () => this.pickWaitingFile(s, w) });
             } else if (links) {
@@ -2670,7 +2864,12 @@ export const researchOverviewMethods = uiModule({
         }
         if (task && writes.sent && waitingUnsendable(w)) {
             list.push({ key: 'unsent', label: W.unsent, write: true, run: () => { void this.markWaitingUnsent(s, w.id); } });
+            // A sent request's day changed afterwards (spec 149 K2.1).
+            if (writes.sentDay) list.push({ key: 'sent-day', label: W.changeSentDay, write: true, run: () => this.askWaitingSentDay(s, actionsAnchor(), { kind: 'change', w }) });
         }
+        // The showcase (spec 143 K4.1): the answer greyed, the website read; nothing else is written or asked.
+        // "All images added" is an answer too.
+        if (inShowcase()) showcaseItemActions(list, ['answer', ALL_IMAGES], showcaseOff('waiting-answer'));
         const moreBtn = (more: readonly ItemAction[]): HTMLElement => {
             const btn = el('button', 'waiting-more', '⋯');
             btn.type = 'button';
@@ -2692,16 +2891,20 @@ export const researchOverviewMethods = uiModule({
             // the answer is "Images can't be obtained…" as a link, the rest under ⋯ (none on a phone).
             const rest = list.filter(a => a.key !== 'images' && a.key !== 'web' && a.key !== 'folder');
             const answer = rest.find(a => a.key === 'answer') ?? null;
-            shown = answer ? [answer] : [];
-            more = phone ? [] : rest.filter(a => a !== answer);
-            if (answer || more.length > 0) {
+            // A count of images not known: "All images added" outlined before the link (spec 105 U4 §5 + K044).
+            const all = rest.find(a => a.key === ALL_IMAGES) ?? null;
+            shown = [all, answer].filter((a): a is ItemAction => !!a);
+            more = phone ? [] : rest.filter(a => a !== answer && a !== all);
+            if (shown.length > 0 || more.length > 0) {
                 const row = el('div', 'research-overview__waiting-actions waiting-actions is-deliver');
+                if (all) row.appendChild(waitingActionEl(all, 'secondary'));
                 if (answer) {
                     const link = el('button', 'link-button waiting-cannot-get');
                     link.type = 'button';
                     link.dataset.action = 'answer';
                     if (answer.mark) setResearchActionLabel(link, T.cannotGet, answer.mark);
                     else link.textContent = T.cannotGet;
+                    if (answer.off) markShowcaseOff(link, answer.mark ?? 'none', answer.label);
                     link.onclick = (e) => {
                         e.stopPropagation();
                         answer.run?.();
@@ -2740,29 +2943,35 @@ export const researchOverviewMethods = uiModule({
         closeAnswerForm();
     },
 
-    /** "Answer" through the bridge: the answer opens in the item's detail, the field focused (its draft back). */
-    openOverviewAnswer(s: LiveSession, w: LiveWaiting): void {
+    /**
+     * "Answer" through the bridge: the answer opens in the item's detail, the
+     * field focused (its draft back); `all-images`: "All images added", its
+     * fixed answer with an optional note.
+     */
+    openOverviewAnswer(s: LiveSession, w: LiveWaiting, mode: WaitingAnswerMode = 'answer'): void {
         closeAnswerForm();
         answeringKey = itemKey(s, w.id);
+        answeringMode = mode;
         this.closeWaitingMoreMenu();
         this.renderResearchOverview();
-        const form = answerForms.get(answeringKey);
+        const form = answerForms.get(answerFormKey(answeringKey, mode));
         if (form?.root.isConnected) form.focus();
     },
 
     /** The item's answer form, the same node over every redraw (what is written, the caret, an error). */
-    overviewAnswerForm(s: LiveSession, w: LiveWaiting, task: string): WaitingAnswerForm {
+    overviewAnswerForm(s: LiveSession, w: LiveWaiting, task: string, mode: WaitingAnswerMode = 'answer'): WaitingAnswerForm {
         const key = itemKey(s, w.id);
-        let form = answerForms.get(key);
+        const formKey = answerFormKey(key, mode);
+        let form = answerForms.get(formKey);
         if (form && !form.spent) return form;
         const focusAnswer = (): void => {
             this.renderResearchOverview();
             const li = document.querySelector<HTMLElement>(`#research-overview .research-overview__waiting-item[data-id="${CSS.escape(w.id)}"]`);
-            li?.querySelector<HTMLElement>('[data-action="answer"]')?.focus();
+            li?.querySelector<HTMLElement>(`[data-action="${mode === 'answer' ? 'answer' : ALL_IMAGES}"]`)?.focus();
         };
         form = new WaitingAnswerForm({
-            treeId: s.treeId, task, idPrefix: `ov-answer-${w.id}`,
-            ...this.waitingAnswerTexts(s, w),
+            treeId: s.treeId, task, idPrefix: `ov-${mode}-${w.id}`,
+            ...(mode === 'all-images' ? allImagesAnswerTexts() : this.waitingAnswerTexts(s, w)),
             send: async (text) => {
                 // The item as the research says it now (its wording may have changed meanwhile).
                 const now = s.waiting.find(x => x.id === w.id) ?? w;
@@ -2780,13 +2989,13 @@ export const researchOverviewMethods = uiModule({
                 focusAnswer();
             },
             done: () => {
-                answerForms.delete(key);
-                if (answeringKey === key) answeringKey = null;
+                answerForms.delete(formKey);
+                if (answeringKey === key) closeAnswerForm();
                 answerChanged.delete(key);
                 this.renderResearchOverview();
             },
         });
-        answerForms.set(key, form);
+        answerForms.set(formKey, form);
         return form;
     },
 
@@ -2892,6 +3101,7 @@ export const researchOverviewMethods = uiModule({
             btn.type = 'button';
             btn.dataset.action = 'place';
             btn.onclick = () => this.showWaitingPlaces(w.place ?? w.id);
+            if (inShowcase()) markShowcaseOff(btn, 'none');
             host.appendChild(btn);
             return false;
         }
@@ -2902,6 +3112,12 @@ export const researchOverviewMethods = uiModule({
         const appendUnsent = (): void => {
             if (task && writes.sent && waitingUnsendable(w)) {
                 host.appendChild(this.waitingWriteButton(W.unsent, 'unsent', () => { void this.markWaitingUnsent(s, w.id); }));
+                // A sent request's day changed afterwards (spec 149 K2.1).
+                if (writes.sentDay) {
+                    const day: HTMLButtonElement = this.waitingWriteButton(W.changeSentDay, 'sent-day',
+                        () => this.askWaitingSentDay(s, day, { kind: 'change', w }), undefined, false);
+                    host.appendChild(day);
+                }
             }
         };
         // With a finding shown, Discuss with the agent lives in its row (spec 109 §3), not again here.
@@ -2911,7 +3127,10 @@ export const researchOverviewMethods = uiModule({
             for (const action of offered) {
                 if (action === 'chat' && audited) continue;
                 if (action === 'sent' && writes.sent && waitingSendable(w)) {
-                    host.appendChild(this.waitingWriteButton(W.sent, 'sent', () => { void this.markWaitingSent(s, w); }));
+                    // The day it went out is asked first where the bridge takes it (spec 149 K2.1).
+                    const sent: HTMLButtonElement = this.waitingWriteButton(W.sent, 'sent',
+                        () => this.askWaitingSentDay(s, sent, { kind: 'sent', w }), undefined, !writes.sentDay);
+                    host.appendChild(sent);
                     continue;
                 }
                 if (action === 'file' && writes.file && waitingFileWritable(w)) {
@@ -2995,7 +3214,7 @@ export const researchOverviewMethods = uiModule({
             return;
         }
         if (starting) list.appendChild(this.overviewQueueStartRow(starting));
-        else if (s.working.length === 0 && lineStarts.length === 0) list.appendChild(inDeviceMode() ? idleNowRow(s) : el('li', 'live-empty', L.nobody));
+        else if (s.working.length === 0 && lineStarts.length === 0) list.appendChild(inDeviceMode() || inShowcase() ? idleNowRow(s) : el('li', 'live-empty', L.nobody));
         for (const w of s.working) {
             const li = el('li', 'research-overview__now-row');
             if (w.run) li.dataset.run = w.run;
@@ -3029,6 +3248,15 @@ export const researchOverviewMethods = uiModule({
      * as it finishes it. While an agent works Now keeps "Finish and stop" only.
      */
     appendOverviewNowWork(host: HTMLElement, s: LiveSession): void {
+        // The showcase (spec 143 K4.1): "Continue the research" stays in sight, greyed with its mark; a click says why.
+        if (showcaseOff('work')) {
+            const row = el('div', 'research-overview__now-actions research-overview__now-work');
+            const btn = setResearchActionLabel(el('button', 'link-button research-overview__work'), strings.sample.continueResearch, researchLinkMark('work'));
+            btn.type = 'button';
+            row.appendChild(markShowcaseOff(btn, researchLinkMark('work')));
+            host.appendChild(row);
+            return;
+        }
         // Runs side by side (spec 126 U10 §5): the directions' own runs leave it offered, the most at once hold it.
         if (!runsSideBySide(s) && s.working.length > 0) return;
         const offer = this.queueWorkOfferFor(s);
@@ -3298,7 +3526,7 @@ export const researchOverviewMethods = uiModule({
         const L = strings.live;
         const clock = (iso: string | undefined): string => {
             const ts = iso ? Date.parse(iso) : NaN;
-            return Number.isFinite(ts) ? formatLiveClock(ts, Date.now(), getCurrentLanguage()) : '';
+            return Number.isFinite(ts) ? formatLiveClock(ts, researchNow(), getCurrentLanguage()) : '';
         };
         const span = el('span', 'research-overview__run-state');
         switch (run.state) {
@@ -3579,7 +3807,8 @@ export const researchOverviewMethods = uiModule({
      * hypotheses. From ten rows (or while a text is typed) searched here
      * (spec 083 §2): the field under the title, the chips counting what was
      * found, the rows found, the bulk head and foot about the found ones, the
-     * Verifying block under it all unchanged.
+     * Verifying block under it all unchanged. The houses the research knows
+     * (spec 145 T9 §7) close it in a band of their own, whatever the grouping.
      */
     appendOverviewKnows(body: HTMLElement, fold: LiveFold, mode: Mode, treeId: string): void {
         const L = strings.live;
@@ -3614,12 +3843,15 @@ export const researchOverviewMethods = uiModule({
         const verify = this.treeVerifyBlock(() => { if (mode === 'sheet') this.closeResearchOverview(); });
         // The section's search: its field from ten rows, or while a text is typed (it stays while the text does).
         const typed = overviewSearches.text('knows');
-        if (rows.length === 0 && !verify && !typed) return;
+        // The houses the research knows (none without its houses or in a tree without houses).
+        const houses = this.knowsHousesNow();
+        const total = rows.length + houses.length;
+        if (total === 0 && !verify && !typed) return;
         rows.sort((a, b) => Number(b.conflict) - Number(a.conflict));
         const conflicts = rows.filter(r => r.conflict).length;
         const openHypos = rows.filter(r => r.hypo && isOpenHypothesis(r.hypo)).length;
-        const showField = !fold.collapsed && fieldVisible(rows.length, typed);
-        noteOverviewSectionRows('knows', rows.length);
+        const showField = !fold.collapsed && fieldVisible(total, typed);
+        noteOverviewSectionRows('knows', total + (houses.length > 0 ? 1 : 0));
         const search: SectionSearch | null = showField ? overviewSearches.ensure({
             section: 'knows', mode: 'local',
             placeholder: L.knowsSearchPlaceholder, ariaLabel: L.knowsSearchAria(L.knowsTitle),
@@ -3627,24 +3859,26 @@ export const researchOverviewMethods = uiModule({
             onArrowDown: () => focusFirstSectionRow(search!),
         }) : overviewSearches.get('knows');
         const host = liveSection(body, {
-            ...fold, title: L.knowsTitle, ...(rows.length > 0 ? { summary: L.knowsSum(conflicts, openHypos) } : {}),
+            ...fold, title: L.knowsTitle, ...(total > 0 ? { summary: L.knowsSum(conflicts, openHypos, houses.length) } : {}),
             ...(fold.collapsed && typed.trim() ? { summaryEl: searchSummaryEl(typed) } : {}),
         });
-        if (showField) mountSectionSearch(host, search, rows.length);
+        if (showField) mountSectionSearch(host, search, total);
         const toks = tokenize(showField ? search?.text ?? '' : '');
-        if (rows.length === 0 && toks.length === 0) {
+        if (total === 0 && toks.length === 0) {
             if (search) appendSearchOutcome(host, search, { searching: false, found: 0, total: 0, kindLabel: null, onAllKinds: () => {} });
             if (verify) host.appendChild(verify);
             return;
         }
-        // Its kinds (spec 052 §3): chips All / Conflicts / Hypotheses when both are there.
-        const choice = knowsKindChoice(conflicts, rows.length - conflicts, knowsKind);
+        // Its kinds (spec 052 §3, spec 145 T9 §7): chips All / Conflicts / Hypotheses / Houses when two of them are there.
+        const choice = knowsKindChoice(conflicts, rows.length - conflicts, houses.length, knowsKind);
         // The index is built when the rows say something else (or the language changes), not at each key.
-        knowsIndex = knowsSearchIndex(knowsIndex, rows, getCurrentLanguage());
-        const res = searchSection(knowsIndex.index, toks, key => key.startsWith('c:') ? 'con' : 'hyp', choice.kind);
+        knowsIndex = knowsSearchIndex(knowsIndex, [...rows, ...houses], getCurrentLanguage());
+        const res = searchSection(knowsIndex.index, toks, knowsKindOfKey, choice.kind);
         const searching = res.searching;
         const shownKeys = new Set(res.shown);
         const shownRows = rows.filter(r => shownKeys.has(r.key));
+        const shownHouses = houses.filter(r => shownKeys.has(r.key));
+        const rowKind = (r: { conflict: boolean }): KnowsRowKind => r.conflict ? 'con' : 'hyp';
         const hitOf = (r: { key: string }): SearchHit | undefined => searching ? res.hits.get(r.key) : undefined;
         // Its groups (spec 140): offered from two rows (D5), by line only with lines; a stored choice that cannot draw draws as None.
         const lineModel = researchLinesOf(DataManager.getData(), researchTableLive().places);
@@ -3667,26 +3901,31 @@ export const researchOverviewMethods = uiModule({
         const firstOnly = mode === 'sheet' && isMobile();
         if (groupBy !== 'none') {
             // Its guessed height in the own window's columns: the bar, each band (its title wrapped) and an open group's rows, without the search.
-            const est = knowsGroups(rows.filter(r => knowsKindShows(choice.kind, r.conflict)), groupBy, groupCtx);
-            noteOverviewSectionRows('knows', knowsGroupedRows(est.map((g, i) => ({
+            const est = knowsGroups(rows.filter(r => knowsKindShows(choice.kind, rowKind(r))), groupBy, groupCtx);
+            const bands = est.map((g, i) => ({
                 title: g.line?.done ? `${groupName(g)} · ${L.knowsLineEnded}` : groupName(g),
                 rows: sectionPartOpen(`${groupBy}:${g.key}`, !firstOnly || i === 0, false, knowsGroupsOpen, null) ? g.rows.length : 0,
-            }))));
+            }));
+            if (houses.length > 0 && knowsKindShows(choice.kind, 'house')) {
+                bands.push({ title: L.knowsHouses, rows: sectionPartOpen(KNOWS_HOUSES_BAND, !firstOnly || est.length === 0, false, knowsGroupsOpen, null) ? houses.length : 0 });
+            }
+            noteOverviewSectionRows('knows', knowsGroupedRows(bands));
         }
         // The kind chips and Group in one bar (the button wraps under the chips when it does not fit).
         if (choice.chips || offerGroups) {
             const bar = el('div', 'research-overview__knows-bar');
             if (choice.chips) {
                 bar.appendChild(this.knowsKindChips(choice.kind, {
-                    all: chipCount(res, 'all', rows.length), con: chipCount(res, 'con', conflicts), hyp: chipCount(res, 'hyp', rows.length - conflicts),
-                }, searching));
+                    all: chipCount(res, 'all', total), con: chipCount(res, 'con', conflicts), hyp: chipCount(res, 'hyp', rows.length - conflicts),
+                    house: chipCount(res, 'house', houses.length),
+                }, searching, choice.kinds));
             }
             if (offerGroups) bar.appendChild(this.knowsGroupButton(groupBy, knowsGroupOptions(hasLines), mode, treeId));
             host.appendChild(bar);
         }
         appendSearchOutcome(host, search, {
             searching, found: res.shown.length, total: res.total,
-            kindLabel: choice.kind === 'con' ? L.knowsKindCon : choice.kind === 'hyp' ? L.knowsKindHyp : null,
+            kindLabel: choice.kind === 'con' ? L.knowsKindCon : choice.kind === 'hyp' ? L.knowsKindHyp : choice.kind === 'house' ? L.knowsHouses : null,
             onAllKinds: () => {
                 knowsKind = 'all';
                 this.renderResearchOverview();
@@ -3702,7 +3941,7 @@ export const researchOverviewMethods = uiModule({
         } : null;
         // Accepting the agent's proposals at once (§10): a box before each hypothesis, the list's head and foot.
         // The head and "Select all" are about the rows shown; the conflicts alone have none.
-        const accept = choice.kind === 'con' || !shownRows.some(r => !r.conflict) ? null
+        const accept = choice.kind === 'con' || choice.kind === 'house' || !shownRows.some(r => !r.conflict) ? null
             : this.hypothesisKnowsAccept(shownRows.flatMap(r => r.hypo?.id ? [r.hypo.id] : []), mode, hypoSearch);
         // A row: its text and tags (an island's person "outside the tree" when grouped by line), its box when accepting.
         const rowLi = (row: typeof rows[number], box: boolean, island: boolean, where: string): HTMLLIElement => {
@@ -3711,6 +3950,8 @@ export const researchOverviewMethods = uiModule({
             btn.type = 'button';
             // The first row ↓ of the section's search reaches.
             btn.dataset.row = '';
+            // A redraw of the research followed live keeps the focus on the row (keepKeyFocus).
+            btn.dataset.focusKey = `knows-row:${where}:${row.key}`;
             const hit = hitOf(row);
             const entry = row.hypo?.id ? accept?.entries.get(row.hypo.id) ?? null : null;
             let tags = row.hypo ? this.hypothesisKnowsTagsEl(row.hypo, entry) : null;
@@ -3751,11 +3992,14 @@ export const researchOverviewMethods = uiModule({
             li.appendChild(btn);
             return li;
         };
+        // The bands drawn before the houses' one (the houses' band is the first only after none).
+        let bandsDrawn = 0;
         if (groupBy !== 'none') {
             // Grouped (spec 140 §2, §3): the head of the accepting once over the first group, each group's band and its rows.
             host.classList.add('is-knows-grouped');
             if (accept?.head) host.appendChild(accept.head);
             const groups = knowsGroups(shownRows, groupBy, groupCtx);
+            bandsDrawn = groups.length;
             groups.forEach((g, i) => {
                 const key = `${groupBy}:${g.key}`;
                 const open = sectionPartOpen(key, !firstOnly || i === 0, searching, knowsGroupsOpen, search?.searchOpen);
@@ -3809,7 +4053,90 @@ export const researchOverviewMethods = uiModule({
             const foot = this.hypothesisAcceptFootEl(rid, 'knows', hypoSearch);
             if (foot) host.appendChild(foot);
         }
+        if (shownHouses.length > 0) {
+            const first = bandsDrawn === 0;
+            this.appendKnowsHousesBand(host, shownHouses, {
+                mode, searching, search,
+                first: first && shownRows.length === 0,
+                byDefault: !firstOnly || first,
+            });
+        }
         if (verify) host.appendChild(verify);
+    },
+
+    /**
+     * The houses of the tree the research knows (spec 145 T9 §7), in the tree's order of houses: only with the
+     * research's houses (`/status.features` `house`) in a tree with houses, without a house it knows nothing of.
+     * The list of `GET /houses` as last read (read again when its rev changes; the overview is drawn again then).
+     */
+    knowsHousesNow(): KnowsHouseRow[] {
+        if (!this.houseResearchBridge()) return [];
+        this.houseStatesSync();
+        const data = DataManager.getData();
+        let rev = 0;
+        try { rev = DataManager.getRevision(); } catch { rev = 0; }
+        const treeHouses = searchHousesOf(data, rev).houses;
+        if (treeHouses.length === 0) return [];
+        return knowsHouseRows(treeHouses, h => this.houseResearchRow(h));
+    },
+
+    /**
+     * The band "Houses" closing What the research knows (spec 145 T9 §7) and its rows: the house and what the
+     * research knows of it (its page), beside it "What is not known: N ›" (its page at that section). Folded by
+     * hand under `houses`; on a phone open by default only as the first band.
+     */
+    appendKnowsHousesBand(host: HTMLElement, rows: readonly KnowsHouseRow[], o: {
+        mode: Mode; searching: boolean; search: SectionSearch | null; first: boolean; byDefault: boolean;
+    }): void {
+        const L = strings.live;
+        host.classList.add('is-knows-grouped');
+        const key = KNOWS_HOUSES_BAND;
+        const open = sectionPartOpen(key, o.byDefault, o.searching, knowsGroupsOpen, o.search?.searchOpen);
+        const head = el('div', `research-overview__waiting-grouphead research-overview__knows-grouphead${o.first ? ' is-first' : ''}`);
+        const { button } = this.groupBandButton({
+            name: L.knowsHouses, titleAttr: L.knowsHouses, side: [el('span', 'research-overview__group-span', String(rows.length))],
+            label: L.knowsHousesBandAria(rows.length), open,
+            toggle: () => {
+                toggleSectionPart(key, open, o.searching, knowsGroupsOpen, o.search?.searchOpen);
+                this.renderResearchOverview();
+            },
+        });
+        button.dataset.band = key;
+        button.dataset.focusKey = `knows-band:${key}`;
+        head.appendChild(button);
+        host.appendChild(head);
+        if (!open) return;
+        const list = el('ul', 'live-panel-list research-overview__knows is-grouped');
+        list.setAttribute('aria-label', L.knowsHouses);
+        const leave = (): void => { if (o.mode === 'sheet') this.closeResearchOverview(); };
+        for (const row of rows) {
+            const li = el('li', 'ds-krow');
+            const btn = el('button', 'research-overview__knows-row');
+            btn.type = 'button';
+            btn.dataset.row = '';
+            btn.dataset.house = row.houseId;
+            btn.dataset.focusKey = `knows-row:${key}:${row.key}`;
+            for (const part of [row.title, ...knowsHouseParts(row)]) btn.appendChild(el('span', 'ds-kpart', part));
+            btn.append(' ›');
+            btn.onclick = () => {
+                leave();
+                this.openHouse(row.houseId);
+            };
+            li.appendChild(btn);
+            if (row.unknown > 0) {
+                const unk = el('button', 'ds-kun', L.knowsHouseUnknown(row.unknown));
+                unk.type = 'button';
+                unk.dataset.focusKey = `knows-unknown:${row.key}`;
+                unk.setAttribute('aria-label', L.knowsHouseUnknownAria(row.title, row.unknown));
+                unk.onclick = () => {
+                    leave();
+                    this.openHouse(row.houseId, undefined, { section: 'unknown' });
+                };
+                li.appendChild(unk);
+            }
+            list.appendChild(li);
+        }
+        host.appendChild(list);
     },
 
     /**
@@ -3817,12 +4144,14 @@ export const researchOverviewMethods = uiModule({
      * each with its count; while searching (spec 083 §2) what was found of
      * each, a kind with nothing found dashed in its place, still choosable.
      */
-    knowsKindChips(kind: KnowsKind, counts: Record<KnowsKind, number>, searching = false): HTMLElement {
+    knowsKindChips(kind: KnowsKind, counts: Record<KnowsKind, number>, searching = false,
+        kinds: readonly KnowsRowKind[] = ['con', 'hyp']): HTMLElement {
         const L = strings.live;
         const pills = el('div', 'research-overview__filters research-overview__knows-kinds');
         pills.setAttribute('role', 'radiogroup');
         pills.setAttribute('aria-label', L.knowsKindAria);
-        const options: [KnowsKind, string][] = [['all', L.knowsKindAll], ['con', L.knowsKindCon], ['hyp', L.knowsKindHyp]];
+        const labels: Record<KnowsRowKind, string> = { con: L.knowsKindCon, hyp: L.knowsKindHyp, house: L.knowsHouses };
+        const options: [KnowsKind, string][] = [['all', L.knowsKindAll], ...kinds.map((k): [KnowsKind, string] => [k, labels[k]])];
         for (const [id, label] of options) {
             const chip = el('button', 'research-overview__filter sel-opt');
             paintSearchChip(chip, label, counts[id], searching);
@@ -3956,7 +4285,8 @@ export const researchOverviewMethods = uiModule({
             stop.type = 'button';
             stop.onclick = () => this.stopLiveFollow();
             head.appendChild(stop);
-        } else if (source === 'bridge' && !this.activeResearchAgentless() && !inDeviceMode()) {
+        } else if (source === 'bridge' && !this.activeResearchAgentless() && !inDeviceMode() && !inShowcase()) {
+            // Not in the showcase (spec 143 K4.1): its research is a snapshot, nothing to follow.
             const follow = el('button', 'research-overview__follow-live research-overview__follow-live--head', r.followLive);
             follow.type = 'button';
             follow.title = L.followNote;
@@ -4000,3 +4330,10 @@ export const researchOverviewMethods = uiModule({
         }
     },
 });
+
+/** A question about a send in its row (1127): "25. 11. 2026 · 142 people: A, B, C". */
+function importAskRowWho(w: LiveWaiting): string {
+    const day = w.importAsk ? importAskDayText(w.importAsk.day) : '';
+    const who = importAskWho(w, strings.live.importAsk.count);
+    return day ? `${day} · ${who}` : who;
+}

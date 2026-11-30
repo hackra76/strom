@@ -20,7 +20,7 @@
 import { strings } from '../strings.js';
 import {
     QUEUE_PAGE_FEATURE, RUN_TASKS_FEATURE, WORK_LINK_FEATURE, WORK_TASKS_MAX, WORK_TASKS_MIN, researchDeviceAgentLink, researchLinkMark,
-    researchSchemeUrl, workTasksCount,
+    researchSchemeUrl, workTasksCount, inShowcase,
     type LiveAgent, type LiveBusy, type LiveDirection, type LiveQueueCounts, type LiveQueueItem, type LiveRunEnded, type LiveRunLimits,
     type LiveRunWire, type LiveWork, type LiveWorker, type ResearchLinkParams,
 } from '../research-link.js';
@@ -30,7 +30,7 @@ import {
 } from '../research-runs.js';
 import { fetchQueuePage } from '../research-queue-pages.js';
 import { uiModule } from './module.js';
-import { runBusy, prepareBusy, BUSY_SHOW_MS, BUSY_MIN_MS } from './busy.js';
+import { runBusy, prepareBusy, showBusyMessage, BUSY_SHOW_MS, BUSY_MIN_MS } from './busy.js';
 import { el, liveSession, queueKindText, type LiveSession } from './research-ui.js';
 import { overviewMode } from './research-overview-ui.js';
 import { directionGlyph } from './research-directions-ui.js';
@@ -294,6 +294,8 @@ let opener: HTMLElement | null = null;
 export const queueWorkMethods = uiModule({
     /** The `work` link opens here: on a computer, announced; on a device, started through the gateway (`agent.start`). */
     queueWorkLinkAvailable(): boolean {
+        // The showcase (spec 143 K4.1): its work is "Continue the research" in Now, greyed.
+        if (inShowcase()) return false;
         return this.researchLinkAvailable('work') || (inDeviceMode() && !!this.activeResearchLink('work', { workDo: 'loop' }));
     },
 
@@ -642,7 +644,13 @@ export const queueWorkMethods = uiModule({
             if (overlay.dataset.held === 'true') return;
             const params = queueWorkParams(mode(), count?.value, extra());
             const url = params ? this.activeResearchLink('work', params) : null;
-            if (!url) return;
+            if (!params) return;
+            if (!url) {
+                // The research took its links back meanwhile (its bridge restarting after an update): said, never a silent click.
+                showBusyMessage(open, { ok: false, kind: 'offline', neutral: true, text: strings.busy.notOpened, hint: strings.busy.notOpenedHint,
+                    retry: () => open.click() });
+                return;
+            }
             // The agent chosen is kept for the direction once it starts (spec 126 U10 §2).
             if (line && agents && agent && scope.researchId) rememberLineAgent(scope.researchId, line.id, agent);
             void runBusy(open, async () => {
@@ -705,7 +713,8 @@ export const queueWorkMethods = uiModule({
         const d = s.researches.find(x => x.id === id);
         const offer = d ? this.lineRunOffer(s, d) : null;
         const why = !d ? strings.live.lineRunCannot
-            : offer?.kind === 'held' ? offer.why
+            // A stalled direction's sentence without its "›": no link to its waiting items in the dialog (spec 150).
+            : offer?.kind === 'held' ? (offer.waiting ? offer.why.replace(/\s*›$/, '') : offer.why)
             : offer?.kind === 'running' ? strings.live.lineRunWorkingMeta(offer.run?.agentName || d.agent || '')
             : !offer ? strings.live.lineRunCannot : '';
         const held = !!why && offer?.kind !== 'starting';

@@ -510,6 +510,9 @@ export const plPart5: Pick<StringsType, 'danger' | 'emptyStates' | 'relationship
             allGenerations: (n: number) => `Pokaż wszystkie ${nPl(n, 'pokolenie', 'pokolenia', 'pokoleń')}`,
             book: 'Księga rodu…',
             edit: 'Edytuj ród…',
+            houses: 'Domy',
+            housesValue: (n: number) => nPl(n, 'dom', 'domy', 'domów'),
+            mainHouse: (house: string, years: string) => `główny ${house}${years ? ` (${years})` : ''}`,
         },
         focusSummary: (n: number) => nPl(n, 'krok', 'kroki', 'kroków'),
         focusGood: 'w dobrym stanie',
@@ -602,6 +605,7 @@ export const plPart5: Pick<StringsType, 'danger' | 'emptyStates' | 'relationship
         moreIssues: (n: number) => `i jeszcze ${n}…`,
         findingGodparent: (name: string) => `Rodzic chrzestny: ${name}`,
         findingPlace: (place: string) => `Miejsce: ${place}`,
+        findingHouse: (house: string) => `Dom: ${house}`,
         completenessTitle: 'Kompletność danych',
         fieldBirthDate: 'Data urodzenia',
         fieldDeathDate: 'Data zgonu (u zmarłych)',
@@ -631,7 +635,7 @@ export const plPart5: Pick<StringsType, 'danger' | 'emptyStates' | 'relationship
         separateParts: 'Wydziel niepołączone części',
         allConnected: 'Wszystkie osoby są połączone w jedną rodzinę.',
         quickActions: 'Szybkie działania',
-        actValidation: 'Szczegóły walidacji',
+        actValidation: 'Błędy w danych ›',
         actCleanPlaces: (n: number) => `Usuń osierocone miejsca (${n})`,
         actSplitFamilies: 'Podziel na rodziny',
         qualityNoErrors: 'bez błędów',
@@ -643,6 +647,10 @@ export const plPart5: Pick<StringsType, 'danger' | 'emptyStates' | 'relationship
         recAverage: 'Średnia liczba dzieci na parę',
         recYears: (n: number) => nPl(n, 'rok', 'lata', 'lat'),
         recChildCount: (n: number) => nPl(n, 'dziecko', 'dzieci', 'dzieci'),
+        housesTitle: 'Domy',
+        housesCount: (n: number) => `Domy: ${n}`,
+        housesHistory: (n: number) => `z historią ${n}`,
+        housesLongest: (house: string, y: number) => `najdłużej jedna rodzina: ${house}, ${nPl(y, 'rok', 'lata', 'lat')}`,
         anniversariesTitle: 'Rocznice w ciągu 30 dni',
         noAnniversaries: 'W ciągu najbliższych 30 dni nie ma żadnej rocznicy.',
         highlightsSummary: (n: number) => `${nPl(n, 'rocznica', 'rocznice', 'rocznic')} w ciągu 30 dni`,
@@ -772,6 +780,8 @@ export const plPart5: Pick<StringsType, 'danger' | 'emptyStates' | 'relationship
         distAnd: 'i',
         distBorn: (m: string) => `miejsce urodzenia ${m}`,
         distLived: (m: string) => `zamieszkanie ${m}`,
+        distJob: (j: string) => `zawód ${j}`,
+        distGeneration: (offset: number) => offset === 0 ? 'pokolenie w centrum' : `pokolenie ${offset > 0 ? '+' : '−'}${Math.abs(offset)}`,
     },
 
     // Errors
@@ -1010,6 +1020,7 @@ export const plPart5: Pick<StringsType, 'danger' | 'emptyStates' | 'relationship
     validation: {
         // A shared event whose copies differ (spec 085 §4)
         groupShared: 'Wspólne wydarzenia',
+        marriageOrderClash: (name: string) => `${name}: ręczna kolejność małżeństw nie zgadza się z datami`,
         // Chrzestni i świadkowie z nazwiska, którzy prawdopodobnie są w drzewie (spec 085 §6, 6g)
         nameLinkLead: (n: number) => n === 1
             ? '1 chrzestny lub świadek zapisany z nazwiska odpowiada osobie w drzewie.'
@@ -1058,8 +1069,9 @@ export const plPart5: Pick<StringsType, 'danger' | 'emptyStates' | 'relationship
         fileTooShort: 'Plik jest za krótki lub pusty',
         invalidLine: 'Nieprawidłowy format wiersza',
         unknownError: 'Nieznany błąd',
-        continueWithWarnings: 'Kontynuuj mimo ostrzeżeń',
-        validationFailed: 'Walidacja nie powiodła się',
+        continueWithWarnings: 'Kontynuuj',
+        validationFailed: 'Nie można zaimportować pliku',
+        importFileTitle: 'Import pliku',
         warnings: 'Ostrzeżenia',
         errors: 'Błędy',
         noVersion: 'Plik nie zawiera informacji o wersji (starszy format)',

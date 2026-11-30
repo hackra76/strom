@@ -172,13 +172,19 @@ export interface OutputCheck {
      */
     whole?: boolean;
     /**
+     * The output reads its images a few at a time and keeps none (the gift
+     * package, 1127): their volume does not count, only the steady heap;
+     * the question still names it and offers to leave them out.
+     */
+    streamed?: boolean;
+    /**
      * The images' volume the output really carries, when it carries only
      * some of the tree's (the family pages' set, the poster's portraits):
      * worked out only when the tree's images would be near the limit.
      */
     refine?: () => number;
-    /** What the question names: a file (default), the book or the poster. */
-    what?: 'file' | 'book' | 'poster';
+    /** What the question names: a file (default), the book, the poster or the gift package. */
+    what?: 'file' | 'book' | 'poster' | 'gift';
 }
 
 /** The images' volume of an output (all trees: the stored sizes of the others, the open one measured). */
@@ -200,7 +206,7 @@ function outputImageChars(o: OutputCheck): number {
 export function outputNearLimit(o: OutputCheck = {}): number | null {
     const heap = steadyNow();
     const limit = currentLimit();
-    const whole = !!o.whole;
+    const whole = o.streamed ? 'streamed' as const : !!o.whole;
     let chars = outputImageChars(o);
     if (!nearLimitOutput(chars, heap, limit, whole)) return null;
     if (o.refine) {
@@ -223,12 +229,13 @@ export async function confirmMemoryForOutput(o: OutputCheck = {}): Promise<'go' 
     const name = treeId ? TreeManager.getTreeMetadata(treeId)?.name ?? '' : '';
     const message = o.what === 'book' ? m.book(name, size)
         : o.what === 'poster' ? m.poster(size)
+            : o.what === 'gift' ? m.gift(size)
             : o.allTrees ? m.outputAll(size) : m.output(name, size);
     const ui = getUI();
     const leaveOut = !!o.canLeaveOut && chars > 0;
     const asked = ui.showConfirm(message, m.title, {
         confirmLabel: m.continue,
-        ...(leaveOut ? { checkbox: { label: m.leaveOut, checked: false } } : {}),
+        ...(leaveOut ? { checkbox: { label: o.what === 'gift' ? m.leaveOutGift : m.leaveOut, checked: false } } : {}),
     });
     // Asked from the export dialog: above it (the next confirm sets its own classes).
     document.getElementById('confirmation-modal')?.classList.add('over-dialog');

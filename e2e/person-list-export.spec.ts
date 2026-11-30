@@ -11,7 +11,7 @@
 
 import { readFileSync } from 'fs';
 import { test, expect, Page, Download } from '@playwright/test';
-import { openApp, seedTree } from './helpers';
+import { openApp, seedTree, chooseExportPrivacy } from './helpers';
 
 const NOW = new Date('2026-11-16T10:30:00Z');
 
@@ -51,7 +51,7 @@ async function csvOf(download: Download): Promise<string[][]> {
 async function confirmExport(page: Page): Promise<Download> {
     const pwd = page.locator('#export-password-modal');
     await expect(pwd).toBeVisible();
-    await pwd.locator('#export-privacy-mode').selectOption('full');
+    await chooseExportPrivacy(pwd, 'full');
     const [download] = await Promise.all([page.waitForEvent('download'), pwd.locator('#export-submit-btn').click()]);
     return download;
 }
@@ -87,13 +87,36 @@ test.describe('Export of a list: a computer', () => {
         await expect(main).toBeVisible();
         await expect(exportRow).toBeFocused();
 
+        // CSV opens the Table's Export panel (spec 151 §8): CSV only, no Rows group, the protection of the living.
         await exportRow.click();
-        const [csv] = await Promise.all([page.waitForEvent('download'), sub.locator('.pl-menu-item', { hasText: 'CSV' }).click()]);
+        await sub.locator('.pl-menu-item', { hasText: 'CSV' }).click();
+        const panel = page.locator('.tv-fpanel.tv-xpanel');
+        await expect(panel.locator('.tv-fpanel-title')).toHaveText('List CSV');
+        await expect(panel.locator('[data-format]')).toHaveCount(1);
+        await expect(panel.locator('[data-rows]')).toHaveCount(0);
+        await expect(panel.locator('[data-pv-mode="initials"]')).toHaveAttribute('aria-checked', 'true');
+        await expect(panel.locator('.pv-origin')).toBeVisible();
+        await expect(panel.locator('.tv-xfile')).toHaveText('File: Varnholm_Letters-to-write_2026-11-16.csv');
+        await expect(panel.locator('.tv-xwhat')).toHaveText('List “Letters to write” · 3 people, the list\'s columns. Living people: name as protected, other columns empty.');
+        const [csv] = await Promise.all([page.waitForEvent('download'), panel.locator('.tv-fpanel-apply', { hasText: 'Download CSV' }).click()]);
         expect(csv.suggestedFilename()).toBe('Varnholm_Letters-to-write_2026-11-16.csv');
         const lines = await csvOf(csv);
         expect(lines[0][0]).toBe('#');
         expect(lines[0][1]).toBe('Full name');
-        expect(lines.slice(1).map(l => `${l[0]} ${l[1]}`)).toEqual(['1 Corvin Varnholm', '2 Yselda Fennick', '3 Tamsel Varnholm']);
+        // Tamsel (1921, no death) counts as living: the initials, the rest of the row empty.
+        expect(lines.slice(1).map(l => `${l[0]} ${l[1]}`)).toEqual(['1 Corvin Varnholm', '2 Yselda Fennick', '3 T. V.']);
+        expect(lines[3].join(';')).not.toContain('Tamsel');
+        expect(lines[3].filter(Boolean).every(v => /^(3|T\.|V\.|T\. V\.|1921)$/.test(v))).toBe(true);
+
+        // Show everything: the names as they are.
+        await d.locator('[data-act="menu-detail"]').click();
+        await main.locator('[data-key="menu-export"]').click();
+        await sub.locator('.pl-menu-item', { hasText: 'CSV' }).click();
+        await panel.locator('[data-pv-mode="full"]').click();
+        await expect(panel.locator('.pv-origin')).toHaveCount(0);
+        await expect(panel.locator('.tv-xwhat')).toHaveText('List “Letters to write” · 3 people, the list\'s columns.');
+        const [full] = await Promise.all([page.waitForEvent('download'), panel.locator('.tv-fpanel-apply').click()]);
+        expect((await csvOf(full)).slice(1).map(l => l[1])).toEqual(['Corvin Varnholm', 'Yselda Fennick', 'Tamsel Varnholm']);
 
         await d.locator('[data-act="menu-detail"]').click();
         await main.locator('[data-key="menu-export"]').click();
@@ -130,7 +153,7 @@ test.describe('Export of a list: a computer', () => {
         await family(page);
         await page.evaluate(() => window.Strom.UI.showExportDialog());
         const m = exportModal(page);
-        await expect(m.locator('.export-scope .segment-btn:visible')).toHaveCount(3);
+        await expect(m.locator('.export-scope .segment-btn:visible')).toHaveCount(4);
         await expect(m.locator('#export-scope-list')).toHaveAttribute('aria-checked', 'false');
         await expect(m.locator('#export-list-pick')).toBeHidden();
         await m.locator('#export-scope-list').click();
@@ -175,7 +198,8 @@ test.describe('Export of a list: a computer', () => {
         ]);
         const lines = await csvOf(download);
         expect(lines[0].slice(0, 3)).toEqual(['#', 'Done', 'Full name']);
-        expect(lines.slice(1).map(l => l.slice(0, 3).join('|'))).toEqual(['1||Corvin Varnholm', '2|✓|Quillon Varnholm', '3|✓|Yselda Fennick']);
+        // Quillon is living: under the Settings' default his initials (spec 151 §8), # and Done kept.
+        expect(lines.slice(1).map(l => l.slice(0, 3).join('|'))).toEqual(['1||Corvin Varnholm', '2|✓|Q. V.', '3|✓|Yselda Fennick']);
     });
 });
 
@@ -203,8 +227,8 @@ test.describe('Export of a list: a phone', () => {
             expect(b.x).toBeGreaterThanOrEqual(0);
             expect(b.x + b.width).toBeLessThanOrEqual(390);
         }
-        // The segment's three choices stay on one row.
+        // The segment's four choices in two rows of two (spec 093 §10).
         const tops = await m.locator('.export-scope .segment-btn:visible').evaluateAll(els => els.map(e => Math.round(e.getBoundingClientRect().top)));
-        expect(new Set(tops).size).toBe(1);
+        expect(new Set(tops).size).toBe(2);
     });
 });

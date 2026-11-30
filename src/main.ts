@@ -36,6 +36,7 @@ import { imageCacheStats, setImageCacheLimits, releaseImageUrls } from './image-
 import { expandedData } from './image-expand.js';
 import { satellitesHolding } from './windows/window-images.js';
 import { MemoryLimit, initMemoryLimitNotice } from './ui/memory-limit-ui.js';
+import { sweepGoneSpools } from './spool.js';
 import { keepLifelineChipsFor } from './lifeline-view.js';
 import { parseDeepLink, stripDeepLinkParams } from './deep-link.js';
 import { shouldRegisterServiceWorker, registerServiceWorker, linkManifest, isBetaBuild, appModeFor, captureInstallPrompt, INSTALL_AVAILABILITY_EVENT, isSafariOnComputer, safariAppName } from './pwa.js';
@@ -210,6 +211,8 @@ function registerAppListeners(): void {
         // read-only gating before the render reads it.
         UI.syncLockedState();
         UI.syncNewerDataState();
+        // View mode is the open tree's (spec 153): the root class before the render reads it.
+        UI.syncBrowseState();
         // A live load from the research's source: the tree goes over without a flash (spec 055).
         const detail = (e as CustomEvent<DataChangedDetail | undefined>).detail;
         if (detail?.source === 'live') void TreeRenderer.renderLive(detail.previous);
@@ -545,7 +548,9 @@ function startSatelliteWindow(params: SatelliteParams, debugOptions: DebugOption
     // Whether anything may be edited here follows the connection and the main window's status (§3).
     let readOnly = client.readOnly();
     const followReadOnly = (): void => {
-        if (client.readOnly() === readOnly) return;
+        // View mode follows the main window too (spec 153 §11): the drawing without its edits and marks.
+        const flipped = UI.syncBrowseState();
+        if (client.readOnly() === readOnly && !flipped) return;
         readOnly = client.readOnly();
         UI.syncLockedState();
         if (client.hasTree) TreeRenderer.render();
@@ -962,6 +967,8 @@ document.addEventListener('DOMContentLoaded', async () => {
         // Opening from outside: ?import-url= / ?live= (Strom Research on this
         // computer) and the installed app's file handler (launchQueue). Reads
         // its parameters before handleUrlImportParam may clear the address.
+        // The showcases' research (spec 143 K4): their snapshots answer again in the page, before anything asks.
+        UI.initShowcaseResearch();
         const externalOpen = UI.initExternalOpen();
         // Where a research tree stands with its research (a research that says so).
         UI.initResearchSync();
@@ -1021,10 +1028,14 @@ document.addEventListener('DOMContentLoaded', async () => {
 
         // "On this day" reminder — after the first render, off the critical path.
         const showOtd = () => { void UI.maybeShowOnThisDay(); };
+        // The page's own files of pages now closed (a large package's, spool.ts): removed while the app is idle.
+        const sweepSpools = () => { void sweepGoneSpools(); };
         if ('requestIdleCallback' in window) {
             (window as unknown as { requestIdleCallback: (cb: () => void) => void }).requestIdleCallback(showOtd);
+            (window as unknown as { requestIdleCallback: (cb: () => void) => void }).requestIdleCallback(sweepSpools);
         } else {
             setTimeout(showOtd, 800);
+            setTimeout(sweepSpools, 1000);
         }
     };
 
@@ -1039,6 +1050,8 @@ document.addEventListener('DOMContentLoaded', async () => {
         // A tree a newer app saved opens read-only, never written (also
         // after unlocking: an older build never migrates newer data, V3).
         if (!hasEmbeddedData) UI.syncNewerDataState();
+        // A tree kept in view mode opens in it (spec 153 K2.2).
+        if (!hasEmbeddedData) UI.syncBrowseState();
 
         // Initialize view mode UI if we have embedded data
         if (hasEmbeddedData) {

@@ -47,6 +47,7 @@ import { uiModule } from './module.js';
 import { openBridgeFile } from '../device/device-bridge.js';
 import { canEditPortrait, treePortraitCopy } from './portrait-actions-ui.js';
 import { windowAddOffered } from '../materials-overview.js';
+import { bridgeHereOrMain, RESEARCH_DIALOG_ACTION, satMainForward } from '../windows/window-sat-research.js';
 
 const MODAL_ID = 'materials-modal';
 const SECTION_ID = 'materials-section';
@@ -68,6 +69,10 @@ export interface MaterialsOpenOptions {
     person?: string;
     batch?: string;
     group?: 'batch' | 'date' | 'added' | 'person';
+    /** Only these files of the research (I…): a batch with nothing new (1128). */
+    files?: string[];
+    /** A house of the tree (its id): the files of the house (spec 145 T9 §8, the house page's "Show in Materials ›"). */
+    house?: string;
 }
 
 /** Where a research write on items was asked from (the dialogs' context). */
@@ -268,6 +273,9 @@ const ACTION_LABEL: Record<MaterialActionId, () => string> = {
     makeSource: () => strings.materials.makeSource,
 };
 
+/** What an item's ⋯ menu offers in view mode (spec 153 §6): nothing that writes or goes to the research. */
+const BROWSE_ITEM_ACTIONS: readonly MaterialActionId[] = ['open', 'showInBatch', 'download'];
+
 /** Where the item's ⋯ menu draws a line above (the research's writes, then the rest). */
 const DIVIDER_BEFORE: MaterialActionId[] = ['openSystem', 'removeFromTree'];
 
@@ -392,6 +400,16 @@ export const materialsMethods = uiModule({
         return { treeId, researchId: '', base: null, env, caps: materialCaps(env), agent: !!ctx?.agent };
     },
 
+    /**
+     * The research says which houses a file is material of (spec 145 T9 §8: `material.houses`, or files of its
+     * list that carry `houses`): the House filter and the house page's "Show in Materials ›". An older research: no.
+     */
+    materialsHousesOn(): boolean {
+        const ctx = this.materialsContext();
+        if (!ctx?.caps.list || !this.materialsWindowOn()) return false;
+        return !!ctx.caps.houses || !!cachedMaterialList(ctx.treeId)?.files.some(f => !!f.houses?.length);
+    },
+
     /** The Actions menu's "Materials N" (a tree without a listing research): the tree's files. */
     materialsAppCount(): number {
         return treeMedia(DataManager.getData()).length;
@@ -434,6 +452,19 @@ export const materialsMethods = uiModule({
     openMaterials(opts: MaterialsOpenOptions = {}): void {
         if (!this.materialsWindowOn()) return;
         const archive = this.materialsListOn();
+        // A window of its own beside a research archive: the Materials window opens in the main window, whose
+        // bridge lists and fetches the files (this window has no address of it), and that window comes forward.
+        const main = archive ? satMainForward() : null;
+        if (main) {
+            this.closeActionsMenu();
+            this.hideContextMenu?.();
+            main.run(RESEARCH_DIALOG_ACTION, {
+                dialog: 'materials', ...(opts.person ? { person: opts.person } : {}), ...(opts.batch ? { batch: opts.batch } : {}),
+                ...(opts.group ? { group: opts.group } : {}), ...(opts.files?.length ? { files: opts.files } : {}),
+                ...(opts.house ? { house: opts.house } : {}),
+            }, true);
+            return;
+        }
         this.closeMaterialsItemMenu();
         this.closeActionsMenu();
         this.hideContextMenu?.();
@@ -452,6 +483,9 @@ export const materialsMethods = uiModule({
         const batch = archive && typeof opts.batch === 'string' && BATCH_ID.test(opts.batch) ? opts.batch : null;
         if (person) overlay.dataset.person = person;
         if (batch) overlay.dataset.batch = batch;
+        const files = archive ? (opts.files ?? []).filter(f => /^I\d{1,9}$/.test(f)) : [];
+        // A house's files only beside a research that says them (an older one: the window as always).
+        const house = archive && opts.house && this.materialsHousesOn() ? opts.house : null;
         const group = archive
             ? (opts.group === 'date' || opts.group === 'batch' ? opts.group : undefined)
             : (opts.group === 'added' || opts.group === 'person' ? opts.group : undefined);
@@ -491,7 +525,7 @@ export const materialsMethods = uiModule({
             const ctx = this.materialsContext();
             if (ctx) void markBatchOpened(ctx.treeId, batch);
         }
-        this.initMaterialsWindow({ ...(group ? { group } : {}), person, batch });
+        this.initMaterialsWindow({ ...(group ? { group } : {}), person, batch, ...(files.length ? { files } : {}), ...(house ? { house } : {}) });
         (overlay.querySelector('.close-btn') as HTMLElement | null)?.focus();
     },
 
@@ -779,12 +813,32 @@ export const materialsMethods = uiModule({
     openSectionMaterial(key: string): void {
         const item = sectionItems.get(key);
         if (!item || !this.currentId) return;
+        // A research file in a window of its own: viewed in the main window's Materials (its bridge gives the file).
+        if (item.file && !item.attachment && this.materialsViaMain()) {
+            this.openMaterialsOfCurrentPerson();
+            return;
+        }
         const all = this.personMaterialItems(this.currentId);
         const index = all.findIndex(i => i.key === key);
         const person = DataManager.getPerson(this.currentId);
         const label = person ? strings.materials.ctxPerson(`${person.firstName} ${person.lastName}`.trim()) : '';
         if (index >= 0) this.openMaterialItems(all, index, { where: 'section', label, personId: this.currentId });
         else this.openMaterial(item);
+    },
+
+    /**
+     * A window of its own whose main window holds the running bridge (this one has no address of it): the
+     * research's files are opened and changed in the main window's Materials, never "opens once it runs" here.
+     */
+    materialsViaMain(): boolean {
+        const ctx = this.materialsContext();
+        return !!ctx?.caps.list && bridgeHereOrMain(ctx.caps.bridgeUp, ctx.base) === 'main';
+    },
+
+    /** The Materials window filtered to the open person (their REFN), the whole window without one. */
+    openMaterialsOfCurrentPerson(): void {
+        const refn = this.currentId ? DataManager.getPerson(this.currentId)?.refn : undefined;
+        this.openMaterials(refn ? { person: refn } : {});
     },
 
     /** One item without a viewer: an attachment's preview, an image, a PDF, else the system's program. */
@@ -801,6 +855,13 @@ export const materialsMethods = uiModule({
         const m = strings.materials;
         const startAction = this.researchStartUrl() ? { action: { label: strings.sync.startResearch, run: () => this.researchSyncAction('startResearch'), ...researchMarkFlags(this.researchSyncActionMark('startResearch')) } } : {};
         const mime = (file.mime ?? '').toLowerCase();
+        // A window of its own: the file opens from the Materials window of the main window, which holds the bridge
+        // (never "opens once the research runs" while it runs there).
+        if (this.materialsViaMain()) {
+            const person = file.persons[0];
+            this.openMaterials(person ? { person } : {});
+            return;
+        }
         if (!ctx.caps.bridgeUp || !ctx.base) {
             // Not running: a remembered preview of an image, else it opens once the research runs.
             if (materialType(file.mime, file.name) === 'image') {
@@ -842,6 +903,11 @@ export const materialsMethods = uiModule({
         const item = sectionItems.get(key);
         const ctx = this.materialsContext();
         if (!item || !ctx) return;
+        // A research file in a window of its own: what can be done with it is in the main window's Materials.
+        if (item.file && !item.attachment && this.materialsViaMain()) {
+            this.openMaterialsOfCurrentPerson();
+            return;
+        }
         this.showMaterialItemMenu(item, anchor, ctx.caps);
     },
 
@@ -869,7 +935,9 @@ export const materialsMethods = uiModule({
             .filter(a => !(a.id === 'edit' && !['on', 'off'].includes(materialDetailsEdit(item, ctx) ?? '')))
             // Use as portrait: a person who can change, and not the portrait's source already (spec 107 §4).
             .filter(a => !(a.id === 'useAsPortrait' && (!this.currentId || !canEditPortrait(this.currentId)
-                || this.materialPortraitShown(item, this.currentId))));
+                || this.materialPortraitShown(item, this.currentId))))
+            // View mode (spec 153 §6): only to read — open, show in its batch, download.
+            .filter(a => !DataManager.isBrowse() || BROWSE_ITEM_ACTIONS.includes(a.id));
         const menu = document.createElement('div');
         menu.id = MENU_ID;
         menu.className = 'materials-item-menu';

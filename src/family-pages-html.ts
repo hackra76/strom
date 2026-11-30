@@ -16,6 +16,7 @@ import { Partnership, PartnershipId, Person, PersonId, PlaceGeo, StromData } fro
 import { getStringsForLang, Language } from './strings.js';
 import { sourceEntryText } from './source-location.js';
 import { formatFlexDate, yearOf } from './dates.js';
+import { marriageOrder } from './marriage-order.js';
 import { Rod, RodId, rods as allRods, ancestorSlots, byLatestMarriage, marriedInto, rodGenerations, rodNameForms, sortByBirth } from './lineage.js';
 import { sortCoupleEvents } from './events.js';
 import { shownCitationsOn } from './citation-order.js';
@@ -29,7 +30,7 @@ import {
 } from './book-blocks.js';
 import {
     PERSON_PAGE_ALL_GROUPS, PersonPageContext, PersonPageGroups, buildPersonPageBody, coupleChapterData, coupleChapterHtml, createdWithStromHtml,
-    personPageDocumentShell, prefixPageIds, preparePersonPageData, PersonPageOptions, safeImage, shownExcerpt,
+    personPageDocumentShell, prefixPageIds, preparePersonPageData, PersonPageOptions, protectedHouseIndex, protectedHouseOutputs, safeImage, shownExcerpt,
 } from './person-page.js';
 import {
     PageSet, PageSetIndexKind, SetPage, SetPlaceRow, familyFirstNames, familyIndexLetter, familyIndexSort, familyTitle, indexLetter, indexPageOf,
@@ -37,6 +38,11 @@ import {
     personIndexSort, surnameFirst, ZIP_PICK_LINES,
 } from './family-pages.js';
 import { FAMILY_PAGES_CSS, PAGE_SET_SCRIPT } from './family-pages-css.js';
+import { HOUSE_PAGE_CSS, HOUSE_PAGE_FILE_TOKENS } from './house-page-css.js';
+import { buildHousePage } from './house-page.js';
+import { houseOutputFilter, housePrivacyContext, houseStoryForOutput, type HousePrivacyContext } from './house-privacy.js';
+import { houseOfAddress } from './person-houses.js';
+import { houseLabel, houseTitle } from './houses.js';
 import { FamilyTogetherEvent, familyTogetherEvents, familyTogetherLineHtml, sharedIndexOf } from './shared-with-line.js';
 import { RodPickerItem, rodPickKey, rodPickerHtml, rodPickerItems } from './rod-picker.js';
 import { pluralTemplates, searchPageSetIndex } from './family-pages-search.js';
@@ -146,6 +152,116 @@ function pageLink(r: Render, slug: string, html: string, cls = 'pp-link', attrs 
         : `<button type="button" class="${cls}"${attrs} data-sp-open="${esc(pageSetAppTarget(page))}">${html}</button>`;
 }
 
+/**
+ * A house of the tree (spec 030 §13): a link to its page when the set has one
+ * (an anchor in the file, a button in the window), else the text alone.
+ */
+function houseLinkHtml(r: Render, id: string, html: string, title = ''): string {
+    const slug = r.set.houseSlug?.get(id);
+    return slug ? pageLink(r, slug, html, 'pp-link sp-house-link', title ? ` title="${esc(title)}"` : '') : html;
+}
+
+/** The house with a page in the set an address is (null: none). */
+function setHouseOf(r: Render, place: string | undefined, address: string | undefined): string | null {
+    if (!r.set.houseSlug?.size || !address?.trim()) return null;
+    const id = houseOfAddress(protectedHouseIndex(r.set.protectedTree), place, address);
+    return id && r.set.houseSlug.has(id) ? id : null;
+}
+
+/** A set's judge of the living and of the research's people on the whole tree (spec 145 T6), once per set. */
+const housePrivacyOfSet = new WeakMap<PageSet, HousePrivacyContext>();
+
+function setHousePrivacy(set: PageSet): HousePrivacyContext {
+    let privacy = housePrivacyOfSet.get(set);
+    if (!privacy) housePrivacyOfSet.set(set, privacy = housePrivacyContext(set.protectedTree.lineages.data, set.options.now));
+    return privacy;
+}
+
+/** The houses whose page in the set shows their story (spec 145 T4; a draft too, T8), once per set. */
+const storyHousesOfSet = new WeakMap<PageSet, ReadonlySet<string>>();
+
+function setStoryHouses(set: PageSet): ReadonlySet<string> {
+    const got = storyHousesOfSet.get(set);
+    if (got) return got;
+    const ids = new Set<string>();
+    if (set.houseSlug?.size && set.houseResearch?.size) {
+        const prot = set.protectedTree;
+        const privacy = setHousePrivacy(set);
+        for (const { house } of protectedHouseOutputs(prot, set.options.now).houses) {
+            const research = set.houseResearch.get(house.id) ?? null;
+            if (!set.houseSlug.has(house.id) || !research?.story?.status) continue;
+            if (houseStoryForOutput(research, set.houseStoriesLiving === false ? privacy : null)) ids.add(house.id);
+        }
+    }
+    storyHousesOfSet.set(set, ids);
+    return ids;
+}
+
+/**
+ * A house's page in the set (spec 030 §13): the house page of a saved file
+ * (houseOutputFilter) with the research's result read before the set (spec
+ * 145 T6), the people by the set's privacy, a person with a page in the set
+ * its link; its ids under the page's slug.
+ */
+function housePageHtml(r: Render, page: SetPage): string {
+    const set = r.set;
+    const prot = set.protectedTree;
+    const shown = protectedHouseOutputs(prot, set.options.now).houses.find(h => h.house.id === page.id);
+    if (!shown) return '';
+    const privacy = setHousePrivacy(set);
+    const body = buildHousePage(prot.tree, shown.house, set.houseResearch?.get(shown.house.id) ?? null, 'file', {
+        lang: set.options.lang, now: set.options.now, names: prot.tree, privacy,
+        mapShots: set.houseMapShots?.get(shown.house.id) ?? null,
+        webPhotos: set.webPhotos !== false,
+        ...(set.houseStoriesLiving === false ? { storyLiving: false } : {}),
+        ...(set.houseLocations === false ? { location: false } : {}),
+        personLink: (id, html) => {
+            const slug = isProtectedPerson(prot, id) ? undefined : set.personSlug.get(id);
+            return slug ? pageLink(r, slug, html) : null;
+        },
+    });
+    return prefixPageIds(body, page.slug, new Set(set.bySlug.keys()));
+}
+
+/**
+ * The houses of a line (spec 030 §13): the houses with a page in the set its
+ * people lived at, as outputs show them — house | period | generations.
+ */
+function housesSectionHtml(r: Render, rod: Rod): string {
+    // Only a mention of the houses (spec 145 T6): the rows without links; without houses none.
+    const ids = r.set.houseIds;
+    if (!ids?.size || r.set.options.houses === 'none') return '';
+    const I = r.S.houses.integration;
+    const people = new Set<PersonId>([...rod.memberIds, ...rod.spouses.map(s => s.personId)]);
+    const rows = protectedHouseOutputs(r.set.protectedTree, r.set.options.now).houses
+        .filter(h => ids.has(h.house.id) && h.facts.some(f => people.has(f.personId)));
+    if (!rows.length) return '';
+    const body = rows.map(h => `<tr><td>${houseLinkHtml(r, h.house.id, esc(houseTitle(h.house)))}</td>`
+        + `<td>${h.period ? (h.period.from === h.period.to ? h.period.from : `${h.period.from}–${h.period.to}`) : ''}</td>`
+        + `<td>${h.generations}</td></tr>`).join('');
+    return `<section class="sp-block sp-houses"><h2 class="sp-h2">${esc(I.sectionTitle)} <span class="sp-houses-note">${esc(I.sectionNote)}</span></h2>`
+        + `<table class="sp-houses-t"><thead><tr><th>${esc(I.colHouse)}</th><th>${esc(I.colPeriod)}</th><th>${esc(I.colGens)}</th></tr></thead>`
+        + `<tbody>${body}</tbody></table></section>`;
+}
+
+/** The index of houses (spec 030 §13): the houses with a page in the set by town — house | period | generations. */
+function housesIndexHtml(r: Render): string {
+    const I = r.S.houses.integration;
+    const lang = r.set.options.lang;
+    const rows = protectedHouseOutputs(r.set.protectedTree, r.set.options.now).houses.filter(h => r.set.houseSlug?.has(h.house.id));
+    if (!rows.length) return emptyIndex(r);
+    const towns = new Map<string, typeof rows>();
+    for (const h of [...rows].sort((a, b) => a.house.ref.town.localeCompare(b.house.ref.town, lang))) {
+        const list = towns.get(h.house.ref.town) ?? towns.set(h.house.ref.town, []).get(h.house.ref.town)!;
+        list.push(h);
+    }
+    return [...towns].map(([town, list]) => `<div class="sp-ix-group"><h2 class="sp-ix-letter">${esc(town)}</h2><ul class="sp-ix-list">`
+        + list.map(h => `<li class="sp-ix-row">${houseLinkHtml(r, h.house.id, esc(houseLabel(h.house.text)), `${town} ${h.house.text}`)}`
+            + `${h.period ? ` <span class="sp-ix-y">${h.period.from === h.period.to ? h.period.from : `${h.period.from}–${h.period.to}`}</span>` : ''}`
+            + ` <span class="sp-ix-t">${esc(r.S.houses.integration.colGens)} ${h.generations}</span></li>`).join('')
+        + '</ul></div>').join('');
+}
+
 /** A tab's label holding the width of its bold cut (the one selection indicator, src/ui/sel-css.ts). */
 function selLabel(text: string): string {
     return `<span class="sel-l" data-label="${esc(text)}">${esc(text)}</span>`;
@@ -221,7 +337,7 @@ function drawnSlug(r: Render, slug: string): string {
 /** "Index of this line" (§1.7): People · Families · Surnames · Places · Map of places. */
 function teaserHtml(r: Render, branch: boolean): string {
     const F = r.S.familyPages;
-    const links = (['persons', 'families', 'surnames', 'places'] as const)
+    const links = (['persons', 'families', 'surnames', 'places', 'houses'] as const)
         .map(k => [drawnSlug(r, r.set.indexSlug[k]), F.idxTabs[k]] as const)
         .concat([[drawnSlug(r, r.set.mapSlug), F.map] as const])
         .filter(([slug]) => !!slug)
@@ -234,7 +350,7 @@ function teaserHtml(r: Render, branch: boolean): string {
 function rodPageHtml(r: Render, page: SetPage, ctx: BookCtx): string {
     const rod = rodOf(r, page.id);
     if (!rod) return '';
-    return `${rodOverviewHtml(rod, ctx, { title: page.title })}${rodLineageHtml(rod, ctx)}${teaserHtml(r, false)}`;
+    return `${rodOverviewHtml(rod, ctx, { title: page.title })}${rodLineageHtml(rod, ctx)}${housesSectionHtml(r, rod)}${teaserHtml(r, false)}`;
 }
 
 function branchPageHtml(r: Render, page: SetPage, ctx: BookCtx): string {
@@ -682,7 +798,7 @@ function treeHubHtml(r: Render, page: SetPage, ctx: BookCtx): string {
     }
 
     // The indexes (§1.6).
-    const links = (['persons', 'families', 'surnames', 'places'] as const)
+    const links = (['persons', 'families', 'surnames', 'places', 'houses'] as const)
         .map(k => [drawnSlug(r, set.indexSlug[k]), F.idxTabs[k]] as const)
         .concat([[map, F.map] as const])
         .filter(([slug]) => !!slug)
@@ -855,10 +971,14 @@ function parentUnionOf(tree: StromData, p: Person): Partnership | undefined {
     return undefined;
 }
 
-/** A person's unions with both partners recorded, by date (undated last, as recorded). */
+/**
+ * A person's unions with both partners recorded, in the valid order of the
+ * marriages (marriageOrder, spec 152: set by hand, else by dates): "2nd
+ * marriage" is the place in it.
+ */
 function datedUnions(tree: StromData, p: Person): Partnership[] {
-    const list = p.partnerships.map(id => tree.partnerships[id]).filter((u): u is Partnership => !!u && coupleOf(tree, u).length === 2);
-    return list.map((u, i) => ({ u, i, y: yearOf(u.startDate) ?? Infinity })).sort((a, b) => a.y - b.y || a.i - b.i).map(x => x.u);
+    return marriageOrder(tree, p.id).map(id => tree.partnerships[id])
+        .filter((u): u is Partnership => !!u && coupleOf(tree, u).length === 2);
 }
 
 function dateAndPlace(r: Render, date: string | undefined, place: string | undefined): string {
@@ -997,7 +1117,10 @@ function marriageHtml(r: Render, ctx: BookCtx, u: Partnership, slug: string): st
     const fact = (k: string, v: string): void => { if (v) facts.push(`<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`); };
     if (isWedding(u)) {
         fact(P.date, u.startDate ? formatFlexDate(u.startDate, r.set.options.lang) : '');
-        fact(P.place, [u.startPlace?.trim(), u.address?.trim()].filter(Boolean).join(', '));
+        const place = [u.startPlace?.trim(), u.address?.trim()].filter(Boolean).join(', ');
+        // The address of a house with a page in the set leads to it (spec 030 §13).
+        const house = setHouseOf(r, u.startPlace, u.address);
+        if (place) facts.push(`<dt>${esc(P.place)}</dt><dd>${house ? houseLinkHtml(r, house, esc(place)) : esc(place)}</dd>`);
         const witnesses = (u.participants ?? []).filter(x => x.role === 'witness').map(x => {
             const linked = x.personId ? realIn(tree, x.personId) : undefined;
             const who = linked ? shownNameOrEmpty(linked) : (x.name ?? '').trim();
@@ -1039,10 +1162,12 @@ function residenceHtml(r: Render, u: Partnership): string {
     const rows = sortCoupleEvents(u.events ?? []).filter(e => e.type === 'residence').map(e => {
         const where = [e.place?.trim(), e.address?.trim()].filter(Boolean).join(' ');
         const when = e.date ? formatFlexDate(e.date, r.set.options.lang) : '';
-        return [where, when].filter(Boolean).join(' · ');
+        // The address of a house with a page in the set leads to it (spec 030 §13).
+        const house = where ? setHouseOf(r, e.place, e.address) : null;
+        return [where ? (house ? houseLinkHtml(r, house, esc(where)) : esc(where)) : '', esc(when)].filter(Boolean).join(' · ');
     }).filter(Boolean);
     if (!rows.length) return '';
-    return `<section class="sp-block"><h2 class="sp-h2">${esc(r.S.familyPages.fam.residence)}</h2>${rows.map(x => `<p class="sp-res">${esc(x)}</p>`).join('')}</section>`;
+    return `<section class="sp-block"><h2 class="sp-h2">${esc(r.S.familyPages.fam.residence)}</h2>${rows.map(x => `<p class="sp-res">${x}</p>`).join('')}</section>`;
 }
 
 function childCardHtml(r: Render, ctx: BookCtx, c: Person): string {
@@ -1168,7 +1293,7 @@ function barHtml(r: Render, page: SetPage | null): string {
     const home = intro ? pageLink(r, intro.slug, esc(intro.title), 'sp-fbar-home') : '';
     const menuItems: [string, string][] = [
         [set.introSlug, F.start],
-        ...(['persons', 'families', 'surnames', 'places'] as const).map(k => [drawnSlug(r, set.indexSlug[k]), F.idxTabs[k]] as [string, string]),
+        ...(['persons', 'families', 'surnames', 'places', 'houses'] as const).map(k => [drawnSlug(r, set.indexSlug[k]), F.idxTabs[k]] as [string, string]),
         [map, F.map],
     ];
     const menu = menuItems.filter(([slug]) => !!slug)
@@ -1499,7 +1624,7 @@ function personsLetterHtml(r: Render, page: SetPage, items: { id: PersonId; e: {
 function indexPageHtml(r: Render, page: SetPage): string {
     const F = r.S.familyPages;
     const kind = page.id as PageSetIndexKind;
-    const tabs = (['persons', 'families', 'surnames', 'places'] as const).map(k => {
+    const tabs = (['persons', 'families', 'surnames', 'places', 'houses'] as const).map(k => {
         const slug = drawnSlug(r, r.set.indexSlug[k]);
         if (!slug) return '';
         // The selection indicator's tab (src/ui/sel-css.ts), its label holding the bold cut's width.
@@ -1511,6 +1636,7 @@ function indexPageHtml(r: Render, page: SetPage): string {
     if (kind === 'persons') body = personsIndexHtml(r, page);
     else if (kind === 'families') body = familiesIndexHtml(r, page);
     else if (kind === 'surnames') body = surnamesIndexHtml(r);
+    else if (kind === 'houses') body = housesIndexHtml(r);
     else body = placesIndexHtml(r, page);
     // A page of a split index carries its letter in the heading (1102 §7.4).
     return `<header class="sp-head"><h1 class="sp-h1">${esc(page.letter !== undefined ? page.title : F.index)}</h1></header>`
@@ -1626,6 +1752,17 @@ function tlRowHtml(r: Render, ctx: BookCtx, e: RodTimelineEvent): string {
             + `<div class="sp-tl-b"><span class="sp-tl-k">${historyKindSvg(h.kind, 12)}${esc(F.tlHist(kind))}</span><span class="sp-tl-t"><span${lang}>${esc(h.text)}</span>${esc(years)}${where}</span></div></li>`;
     }
     const who = e.personId ? personLinkHtml(r, ctx, e.personId) : '';
+    if (e.kind === 'house' && e.house) {
+        // A house's event (spec 030 §13): one sentence, the person and the house linked.
+        const h = e.house;
+        const I = r.S.houses.integration;
+        const text = h.kind === 'marriedIn' ? I.marriedIn('\u0000', '\u0001', h.sex)
+            : h.kind === 'left' ? I.left('\u0000', '\u0001', h.to ?? '', h.sex) : I.last('\u0000', '\u0001', h.sex);
+        const sentence = esc(text).replace('\u0000', () => who || '?')
+            .replace('\u0001', () => houseLinkHtml(r, h.houseId, esc(houseLabel(h.house)), `${h.town} ${h.house}`));
+        return `<li class="sp-tl-row sp-tl-row--house" data-k="${chip}"><span class="sp-tl-y">${e.year}</span>`
+            + `<div class="sp-tl-b"><span class="sp-tl-k">${esc(F.tlEv.house)}</span><span class="sp-tl-t">${sentence}</span></div></li>`;
+    }
     const parts: string[] = [];
     if (e.kind === 'marriage') {
         let t = `${ROD_TIMELINE_SYMBOLS.marriage} ${e.partnerId ? personLinkHtml(r, ctx, e.partnerId) : '?'}`;
@@ -1657,7 +1794,7 @@ function rodTimelinePageHtml(r: Render, page: SetPage, ctx: BookCtx): string {
     if (!rod) return '';
     const tl = buildRodTimeline({
         prot: set.protectedTree, rodId: rod.id, lang: set.options.lang, now: set.options.now,
-        history: set.history, historyOn: set.options.groups.history,
+        history: set.history, historyOn: set.options.groups.history, houses: set.options.houses !== 'none',
     });
     if (!tl) return '';
     const hist = tl.events.filter(e => e.kind === 'history' && e.history);
@@ -1675,7 +1812,7 @@ function rodTimelinePageHtml(r: Render, page: SetPage, ctx: BookCtx): string {
             + `<button type="button" role="radio" data-tl-c="" aria-checked="true">${esc(F.tlAll)}</button>`
             + tl.centuries.map(c => `<button type="button" role="radio" data-tl-c="${c.c}" aria-checked="false">${esc(F.tlCenturyShort(c.c))}</button>`).join('')
             + `</div>` : '';
-    const kinds = ROD_TIMELINE_CHIPS.filter(k => k !== 'hist' || tl.history);
+    const kinds = ROD_TIMELINE_CHIPS.filter(k => (k !== 'hist' || tl.history) && (k !== 'houses' || tl.events.some(e => e.kind === 'house')));
     const chips = `<div class="sp-tl-chips" role="group" aria-label="${esc(F.tlKindsLabel)}">`
         + kinds.map(k => {
             // The kind's symbol (history: the symbol of "other"); decorative, the chip's name is its text.
@@ -1767,9 +1904,13 @@ function personPageOpts(r: Render, page: SetPage): PersonPageOptions {
             ...(r.opts.groups ?? {}),
         },
         privacy: set.options.privacy, toggles: { history: true, childEvents: true }, research: false,
+        ...(set.options.houses === 'none' ? { noHouses: true } : {}),
+        // Under a person's story, the houses whose page here shows their story (spec 145 T4).
+        ...(setStoryHouses(set).size ? { houseStory: (id: string) => setStoryHouses(set).has(id) } : {}),
         now: set.options.now, toc: false,
         links: {
             mode: 'set', personSlug: set.personSlug, familySlug: set.familySlug, rodSlug: set.rodSlug,
+            ...(set.houseSlug?.size ? { houseSlug: set.houseSlug } : {}),
             // The whole tree: a small line's row leads to its block on "Other families" (spec 026 P3 §2.2).
             ...(set.otherAnchor.size && drawnSlug(r, set.otherSlug) ? { rodAnchor: set.otherAnchor, rodAnchorLabel: r.S.familyPages.otherRow } : {}),
         },
@@ -1782,6 +1923,7 @@ function personPageOpts(r: Render, page: SetPage): PersonPageOptions {
 /** One page's content inside its section (the breadcrumbs, the blocks, the footer). */
 function pageInnerHtml(r: Render, page: SetPage): string {
     const crumbs = crumbsHtml(r, page);
+    if (page.kind === 'house') return `${crumbs}${housePageHtml(r, page)}`;
     if (page.kind === 'person') {
         const o = personPageOpts(r, page);
         const ctx = { ...(r.opts.personContext?.(o.personId) ?? {}), protected: r.set.protectedTree };
@@ -1825,6 +1967,7 @@ function fileTocHtml(r: Render, pages: readonly SetPage[]): string {
     row(F.tocRods, pages.filter(p => (p.kind === 'rod' || p.kind === 'other' || p.kind === 'rodTimeline') && p.slug !== r.set.introSlug));
     row(F.tocFams, pages.filter(p => p.kind === 'family'));
     row(F.tocPers, pages.filter(p => p.kind === 'person'));
+    row(r.S.houses.integration.index, pages.filter(p => p.kind === 'house'));
     row(F.tocIdx, pages.filter(p => p.kind === 'index' || p.kind === 'map'));
     return `<nav class="sp-toc-file" aria-label="${esc(F.tocTitle)}"><h2 class="sp-toc-h">${esc(F.tocTitle)}</h2>${rows.join('')}</nav>`;
 }
@@ -1832,6 +1975,11 @@ function fileTocHtml(r: Render, pages: readonly SetPage[]): string {
 /** The search index for the file's script (§0.7): JSON that never closes its <script> early. */
 function searchIndexJson(set: PageSet): string {
     return jsonForScript(set.searchIndex);
+}
+
+/** The set's rules: the house page's too when it has a house page (spec 030 §13). */
+function setCss(set: PageSet): string {
+    return set.houseSlug?.size ? FAMILY_PAGES_CSS + HOUSE_PAGE_FILE_TOKENS + HOUSE_PAGE_CSS : FAMILY_PAGES_CSS;
 }
 
 function assemble(r: Render, pages: readonly SetPage[], sections: readonly string[]): string {
@@ -1843,7 +1991,7 @@ function assemble(r: Render, pages: readonly SetPage[], sections: readonly strin
         + `<div class="sp-results" id="sp-results" aria-live="polite" hidden></div>${sections.join('')}`
         + `<p class="sp-print-foot">${esc(r.S.familyPages.printFoot(fileName))}</p>`;
     return personPageDocumentShell(set.options.lang, intro?.title ?? fileName, body, r.opts.fontCss ?? '', '', {
-        css: FAMILY_PAGES_CSS,
+        css: setCss(set),
         mainClass: 'pp-file sp-file',
         beforeMain: barHtml(r, null),
         afterMain: `<script type="application/json" id="sp-index">${searchIndexJson(set)}</script>`
@@ -1918,6 +2066,11 @@ export function renderPage(set: PageSet, slug: string): string {
     return html;
 }
 
+/** Draw a page of the window again at its next opening (a house's research came, spec 145 T6). */
+export function forgetRenderedPage(set: PageSet, slug: string): void {
+    windowPages.get(set)?.html.delete(slug);
+}
+
 /** The window's bar of a page (the window's renderer). */
 export function renderPageBar(set: PageSet, slug: string): string {
     return barHtml(windowRender(set).r, set.bySlug.get(slug) ?? null);
@@ -1987,6 +2140,8 @@ export async function buildPageSetFilesAsync(set: PageSet, opts: PageSetHtmlOpti
     pause?: () => Promise<void>;
     progress?: (done: number, total: number) => void;
     emit?: (entry: ZipEntry) => void | Promise<void>;
+    /** An image's bytes for its file (default: the data URL decoded); the gift package reads a stand-in's from the pool. */
+    imageBytes?: (src: string) => Promise<{ mime: string; bytes: Uint8Array } | null>;
 } = {}): Promise<ZipEntry[]> {
     const r = makeRender(set, 'file', opts);
     r.zip = true;
@@ -2012,14 +2167,14 @@ export async function buildPageSetFilesAsync(set: PageSet, opts: PageSetHtmlOpti
     // Last: every image of every page is in the registry by now.
     const files = new Map<number, string>();
     for (const e of set.images.entries()) {
-        const img = dataUrlBytes(e.src);
+        const img = opts.imageBytes ? await opts.imageBytes(e.src) : dataUrlBytes(e.src);
         if (!img) continue;
         const path = `${folders.images}/img-${e.n}.${IMAGE_EXT[img.mime] ?? 'bin'}`;
         files.set(e.n, path);
         await emit({ path, data: img.bytes });
     }
     // The styles live in the files' folder: an image is one folder up.
-    const css = `${personPageFileCss(opts.fontCss ?? '', FAMILY_PAGES_CSS)}\n`
+    const css = `${personPageFileCss(opts.fontCss ?? '', setCss(set))}\n`
         + set.images.css(n => files.has(n) ? `../${files.get(n)}` : '');
     await emit({ path: `${folders.files}/styl.css`, data: css });
     await emit({ path: `${folders.files}/skript.js`, data: [PERSON_PAGE_SCRIPT, PERSON_PAGE_STORY_SCRIPT, PLACES_MAP_SCRIPT, fanZoomInlineScript(), PAGE_SET_SCRIPT].join(';\n') });

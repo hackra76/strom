@@ -7,6 +7,7 @@
 // tests that run the code. Runtime values and helpers of the model are in
 // src/ids.ts, src/model-values.ts, src/layout-config.ts and src/version.ts
 // (STROM_DATA_VERSION with its history, APP_VERSION).
+import type { HealthReport } from './tree-health.js';
 import type { LAST_FOCUSED, PARTNERSHIP_CITATION_FIELDS, PERSON_CITATION_FIELDS } from './model-values.js';
 
 // Kept for readers outside the app that take the data version of a checkout
@@ -207,7 +208,8 @@ export interface PortraitCrop {
     /**
      * The frame (a square in pixels) in fractions of the image after the
      * mirror and the quarter turns, from the top left: w × width = h × height.
-     * w, h ≤ 1; the frame may reach past the image's edge (x < 0, x + w > 1…)
+     * The frame's side is at most the image's longer side (min(w, h) ≤ 1; the
+     * whole photo in the frame below 100 %); it may reach past the image's edge (x < 0, x + w > 1…)
      * as long as its centre lies on the image — the part off the image is
      * PORTRAIT_EMPTY_FILL in the portrait.
      */
@@ -594,7 +596,19 @@ export interface Person {
     dismissedMarriedSuggestion?: string;
     gender: Gender;
     isPlaceholder: boolean;
+    /**
+     * The person's unions. With `marriageOrderManual` their order here is the
+     * order of the marriages set by hand; otherwise only a tie-break of the
+     * order by dates (marriageOrder, src/marriage-order.ts).
+     */
     partnerships: PartnershipId[];
+    /**
+     * The order of the person's marriages was set by hand (spec 152, data
+     * v28): `partnerships` holds it. Absent = by dates. Belongs to the person,
+     * not to a union (the partner has the same union in an order of their
+     * own). True or absent, nothing else.
+     */
+    marriageOrderManual?: true;
     parentIds: PersonId[];
     childIds: PersonId[];
     // Extended info
@@ -1737,7 +1751,8 @@ export type RuleCondName =
     | 'family' | 'ancestors' | 'descendants' | 'rod' | 'line' | 'list'
     | 'born' | 'died' | 'married' | 'livedIn' | 'deathAge' | 'alive'
     | 'near' | 'gender' | 'occupation' | 'has' | 'count' | 'text'
-    | 'added' | 'changed' | 'tableFilter';
+    | 'added' | 'changed' | 'tableFilter' | 'livedInHouse'
+    | 'hasHouse' | 'livedInHistoryHouse' | 'marriedIntoHouse';
 
 /** A year period of a condition; at least one end is set. Both ends are included. */
 export interface RuleYears { from?: number; to?: number }
@@ -1795,6 +1810,14 @@ export interface RuleParamsMap {
     deathAge: RuleYears;
     alive: { value: 'living' | 'deceased' };
     near: { placeKey: string; placeName: string; events: RuleNearEvent[]; km: number; below?: true };
+    /** A birth, marriage, census, residence or death at a house of the tree (spec 030 §15), in the years when given. */
+    livedInHouse: { house: HouseId; houseName: string; years?: RuleYears };
+    /** A birth, marriage, census, residence or death at any house of the tree (spec 145 T9 §4). */
+    hasHouse: Record<string, never>;
+    /** The same at a house with history (over the threshold: 2 generations or 30 years), in the years when given (spec 145 T9 §4). */
+    livedInHistoryHouse: { years?: RuleYears };
+    /** Came into the house by marriage (an empty house = any house), the wedding in the years when given (spec 145 T9 §4). */
+    marriedIntoHouse: { house: HouseId | ''; houseName: string; years?: RuleYears };
     gender: { value: 'male' | 'female' | 'unknown' };
     occupation: { values: string[]; labels: string[] };
     has: { have: boolean; what: RuleHasWhat };
@@ -1991,6 +2014,12 @@ export interface PlanSource {
     research?: true;
     /** Persons of the source, its "?" stand-ins aside (buildPlan counts them). */
     persons: number;
+    /**
+     * A protected file (spec 151 §13): the source's people living by the rule,
+     * whose details the file leaves out. A joined one never writes its names
+     * and dates over the tree's person; an added one comes as protected.
+     */
+    protectedIds?: PersonId[];
 }
 
 export interface PlanCounts {
@@ -2030,6 +2059,33 @@ export interface MergeEdit {
     key: string;
     before?: unknown;
     after?: unknown;
+}
+
+/**
+ * A house of the tree (spec 030 K1.1a): the town as `placeKey` reads it and
+ * the house as `houseKey` reads it, `<town>|<house>` ("belokamen|16"). The
+ * research sends the same key (it ports both algorithms; shared cases in
+ * test/fixtures/streets/cases.json, section `house`).
+ */
+export type HouseId = string;
+
+/** What a person said about one house (StromData.houses, data version 27). */
+export interface HouseUserData {
+    /** The house's name after the farm ("U Prouzalů", the Czech "jméno po chalupě"). */
+    name?: string;
+    /** Houses that are this one under another number (joined by hand): their facts count here. */
+    merged?: HouseId[];
+    /** Houses that are NOT this one (told apart by hand): never joined with it, whoever proposes it. */
+    split?: HouseId[];
+    /** Where the house stands, placed or confirmed by a person. */
+    location?: { lat: number; lng: number; how: 'manual' | 'confirmed' };
+    /** Events of the 20th century revealed for outputs (§10), by the research's item ids. */
+    revealInOutputs?: string[];
+    /**
+     * The location left out of outputs by hand (spec 145 T3): the book and the HTML give the town only, even for a
+     * house whose location they would show. Wins over the rule of the last ~100 years.
+     */
+    hideLocation?: true;
 }
 
 /**
@@ -2145,6 +2201,12 @@ export interface StromData {
     qualityDismissed?: QualityDismissal[];
 
     /**
+     * The tree check's last report and the one before it (spec 091 D2, the
+     * built-in part; the research keeps its own). Into backups and JSON, not GED.
+     */
+    healthReports?: HealthReport[];
+
+    /**
      * Manual corrections of the lineages (data version 14): founders set by
      * hand and lines split off. Absent or empty = the lineages as computed.
      */
@@ -2191,6 +2253,16 @@ export interface StromData {
      * or empty = none.
      */
     merges?: MergeRecord[];
+
+    /**
+     * What a person said about houses of the tree (data version 27, spec 030):
+     * a house's name after the farm, houses joined as one or told apart, a
+     * point placed by hand, events of the 20th century revealed for outputs.
+     * By HouseId (`<placeKey of the town>|<houseKey of the house>`, src/houses.ts).
+     * The houses themselves are worked out from the facts, never stored.
+     * Absent or empty = nothing said.
+     */
+    houses?: Record<HouseId, HouseUserData>;
 
     // Last focused state (used when defaultPersonId === LAST_FOCUSED)
     lastFocusPersonId?: PersonId;
@@ -2368,6 +2440,7 @@ export type AuditAction =
     | 'tableView.save'
     | 'tableView.rename'
     | 'tableView.delete'
+    | 'house.edit'
     | 'personList.save'
     | 'personList.delete'
     | 'undo'
@@ -2414,6 +2487,22 @@ export interface EmbeddedDataEnvelope {
     senderName?: string;
     /** exportId of the ORIGINAL export this file replies to (lineage). */
     replyToExportId?: string;
+    /**
+     * The protection of the living the file was written with (spec 151 §3):
+     * kept with the recipient's baseline, so the changes sent back are
+     * protected the same way. Absent in a file of an older version.
+     */
+    privacy?: import('./privacy.js').PrivacyMode;
+    /**
+     * The card type the file opens with (a gift package's app, spec 093 K5.7),
+     * taken only when the reader never chose one; `cardFields` with 'custom'.
+     */
+    view?: { cardDensity: CardDensity; cardFields?: import('./card-fields.js').CardFieldSettings };
+    /**
+     * The file opens in view mode (spec 153 §7): always in a gift's app,
+     * by choice in an HTML export. Absent (older files): as before.
+     */
+    viewMode?: true;
 }
 
 /** Reference to encrypted data type (actual type in crypto.ts) */
@@ -2501,7 +2590,7 @@ export interface AppSettings {
     cardDensity?: CardDensity;  // default: 'normal' - how much detail a card shows
     /** Settings → Person card → Photo on the card (spec 096); absent = small + circle (the card as before). This device only. */
     cardPhoto?: { size?: CardPhotoSize; shape?: CardPhotoShape };
-    exportScope?: 'tree' | 'view' | 'list';  // default: 'tree' - the export dialog's whole tree / current view / list of people switch
+    exportScope?: 'tree' | 'view' | 'list' | 'person';  // default: 'tree' - the export dialog's whole tree / current view / list of people / person's family tree switch
     exportListId?: string;  // the list of the export dialog's list scope (spec 084 §12)
     treeSpacing?: TreeSpacing;  // default: 'normal' - gaps between cards and generations in the tree view
     posterSpacing?: TreeSpacing;  // default: 'normal' - the same for an exported image, poster or PDF
@@ -2525,6 +2614,9 @@ export interface AppSettings {
     whatsNew30Shown?: boolean;       // the one-time "What's new in 3.0" card was shown
     fileCopyReminders?: boolean;     // default: true - notice when edits are only in a storage the browser may clear
     importImages?: boolean;          // default: true - imports bring photos, attachments and source excerpts
+    outputWebPhotos?: boolean | 'embed'; // default (undefined, 'embed'): saved outputs (house page file, book, family pages, gift) put the houses' and towns' web pictures in the file (1129); true: they load from the web when opened (spec 145 T8); false: link only
+    outputHouseLocation?: boolean;   // default: true - outputs (house page file, book, family pages, gift, HTML export) show the houses' locations and maps (spec 145 T10); false: left out
+    outputPrivacy?: import('./privacy.js').PrivacyMode; // default: 'initials' - the protection of the living the outputs leaving the tree start with (spec 151 K1.3)
     recentSourceIds?: Record<string, string[]>;  // per tree id: last cited sources, newest first (source picker)
     mergeRules?: Record<string, SavedMergeRule>;  // per program (mergeRuleKey): the import guide's saved scope and rule (spec 134 K10.4)
     /**
@@ -2557,6 +2649,20 @@ export interface SavedMergeRule {
 /** Branded type for Tree IDs */
 export type TreeId = string & { readonly __brand: 'TreeId' };
 
+/** The language of a showcase's data (its places, captions, research texts); never the UI's. */
+export type SampleLang = 'cs' | 'en' | 'de' | 'pl';
+
+/** What a showcase tree keeps of its file's header (TreeMetadata.sample, spec 143). */
+export interface TreeSampleMark {
+    /** The showcase's fixed id ("showcase-cs"), the same across its versions. */
+    exportId: string;
+    lang: SampleLang;
+    /** The showcase's version ("3.33.0"): a newer file offers an update. */
+    sampleVersion: string;
+    /** ISO time the showcase's data is as of ("as of 1 Nov 2026"). */
+    asOf: string;
+}
+
 /** Metadata for a tree (lightweight, always in memory) */
 export interface TreeMetadata {
     id: TreeId;
@@ -2580,6 +2686,19 @@ export interface TreeMetadata {
      * opened (demo-sample.ts looksLikeSampleTree).
      */
     demo?: true;
+    /**
+     * The showcase tree (spec 143): opened from a `strom-showcase` file
+     * (src/showcase-format.ts), from the web or a file. Its research is for
+     * viewing only. The mark, not the name, gives it the "Sample" tag, and its
+     * `exportId` finds it again: a second opening only switches to it.
+     */
+    sample?: TreeSampleMark;
+    /**
+     * View mode (spec 153): the tree opens for reading only — no editing,
+     * checks or research actions — until Edit turns it off. A choice of the
+     * person's, kept per tree; never in the undo history.
+     */
+    viewMode?: true;
     /**
      * The data version of the stored record (written with every save, put
      * right at every read). Above STROM_DATA_VERSION: a newer app saved the

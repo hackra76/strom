@@ -11,6 +11,7 @@ import { renderMergeRulesSetting } from './merge-rules-settings.js';
 import { initClosedPopups } from './closed-popups.js';
 import { initSheetSlide } from './sheet-slide.js';
 import { initKeyboardAccess } from './keyboard-access.js';
+import { startAboutCoffee, stopAboutCoffee } from './about-coffee-anim.js';
 import { syncTreeLegendLift } from './legend-lift.js';
 import { syncBranchLegend, syncBranchMarkerSetting } from './branch-marker-ui.js';
 import { DataManager, auditPersonName } from '../data.js';
@@ -73,6 +74,7 @@ import { addLender, cancelWaiting, removeLender, watchToasts, whenFree } from '.
 import { defaultFocusKey, focusDefaultPerson, isDefaultFocusContext, updateDefaultFocusButtons } from './default-focus.js';
 import { syncMergeHold } from '../merge/research-hold.js';
 import { inDeviceMode } from './device-mode-ui.js';
+import { guardEdit } from './browse-mode-ui.js';
 
 
 
@@ -149,6 +151,8 @@ export const miscMethods = uiModule({
         this.updateAboutStats();
 
         modal.classList.add('active');
+        // A small surprise on the coffee button, a moment after opening.
+        startAboutCoffee();
     },
 
     updateAboutStats(): void {
@@ -294,6 +298,7 @@ export const miscMethods = uiModule({
     },
 
     closeAboutDialog(): void {
+        stopAboutCoffee();
         document.getElementById('about-modal')?.classList.remove('active');
     },
 
@@ -313,12 +318,14 @@ export const miscMethods = uiModule({
 
     // ---- SETTINGS DIALOG ----
     /** Settings; `section` 'fan': scrolled to the fan's group (the Appearance panel's link, spec 118 §10). */
-    showSettingsDialog(section?: 'fan'): void {
+    showSettingsDialog(section?: 'fan' | 'privacy'): void {
         const modal = document.getElementById('settings-modal');
         if (!modal) return;
         // A fresh opening (not a redraw while open, as on a language change): no
         // notice of a preset taken over as Custom is left from the last time.
         if (!modal.classList.contains('active')) forgetCardTypeCopy();
+        // View mode for the open tree (spec 153 §8): its state and the tree's name.
+        this.syncBrowseSettingRow();
 
         // Set current theme selection
         const currentTheme = SettingsManager.getTheme();
@@ -417,6 +424,17 @@ export const miscMethods = uiModule({
 
         const importImagesToggle = document.getElementById('import-images-toggle') as HTMLInputElement | null;
         if (importImagesToggle) importImagesToggle.checked = SettingsManager.isImportImages();
+        const webPhotos = SettingsManager.getOutputWebPhotos();
+        document.querySelectorAll<HTMLInputElement>('input[name="output-web-photos"]').forEach(r => { r.checked = r.value === webPhotos; });
+        const houseLocation = SettingsManager.isOutputHouseLocation() ? 'show' : 'hide';
+        document.querySelectorAll<HTMLInputElement>('input[name="output-house-location"]').forEach(r => { r.checked = r.value === houseLocation; });
+        const outputPrivacy = SettingsManager.getOutputPrivacy();
+        document.querySelectorAll<HTMLInputElement>('input[name="output-privacy"]').forEach(r => { r.checked = r.value === outputPrivacy; });
+        // The help mark of the row (spec 151 §10): made once, named again in the language of the day.
+        const privacyHead = document.querySelector<HTMLElement>('#output-privacy-setting .pv-h');
+        const privacyMark = privacyHead?.querySelector<HTMLButtonElement>(':scope > .help-mark');
+        if (privacyMark) setHelpMarkTopic(privacyMark, 'privacy');
+        else privacyHead?.append(helpMark('privacy'));
         renderMergeRulesSetting();
         const advancedToggle = document.getElementById('advanced-fields-toggle') as HTMLInputElement | null;
         if (advancedToggle) advancedToggle.checked = SettingsManager.isAdvancedFields();
@@ -429,6 +447,12 @@ export const miscMethods = uiModule({
         modal.classList.add('active');
         this.fitSurnameDisplaySetting();
         if (section === 'fan') document.getElementById('settings-group-fan')?.scrollIntoView({ block: 'start' });
+        // From the block of an output (spec 151 §1): the row of the protection of the living, its checked mode focused.
+        if (section === 'privacy') {
+            const row = document.getElementById('output-privacy-setting');
+            row?.scrollIntoView({ block: 'center' });
+            row?.querySelector<HTMLInputElement>('input[type="radio"]:checked')?.focus({ preventScroll: true });
+        }
     },
 
     /**
@@ -924,9 +948,20 @@ export const miscMethods = uiModule({
                 }
                 // The Places dialog's menu, preview and selection close one at a time first.
                 if (this.topActiveOverlay()?.id === 'places-modal' && this.placesEscape()) return;
+                // The Houses window: its menu, its glossary and its small dialogs close one at a time first.
+                if (this.housesEscape(this.topActiveOverlay()?.id)) return;
+                // The house page: its ⋯ menu, the name being written, then the page (back to the dialog under it).
+                if (this.housePageEscape(this.topActiveOverlay()?.id)) return;
                 // Change structure…: one screen back, from its options back to the dialog it was opened from.
                 if (this.topActiveOverlay()?.id === 'structure-modal' && this.isStructureDialogOpen()) {
                     this.structureEscape();
+                    return;
+                }
+                // Give a family tree: the cover page's window over it closes first.
+                if (this.topActiveOverlay()?.id === 'gift-cover-modal' && this.giftCloseCover()) return;
+                // Give a family tree: its person choice first, then the guide (nothing made, the settings remembered).
+                if (this.topActiveOverlay()?.id === 'gift-modal' && this.isGiftTreeOpen() && !this.bottomSheet) {
+                    this.giftEscape();
                     return;
                 }
                 // New list / Save as list: its person choice, then the dialog (over Lists of people).
@@ -1156,6 +1191,16 @@ export const miscMethods = uiModule({
                         this.dismissTreeStats();
                         return;
                     }
+                    if (currentDialog === 'tree-health-modal') {
+                        if (this.closeTreeHealthPop()) return;
+                        this.closeTreeHealthReport();
+                        return;
+                    }
+                    if (currentDialog === 'tree-health-dlg') {
+                        if (this.closeTreeHealthPop()) return;
+                        this.closeTreeHealthDialog();
+                        return;
+                    }
                     if (currentDialog === 'tree-overview-modal') {
                         if (this.closeTreeOverviewPopover()) return;
                         this.dismissTreeOverview();
@@ -1192,6 +1237,11 @@ export const miscMethods = uiModule({
                         return;
                     }
                     // The person page: Esc closes the whole window, never a step back (spec 025).
+                    // "Order of marriages…" over the page (spec 152 §2): Esc = Cancel.
+                    if (currentDialog === 'marriage-order-modal') {
+                        this.closeMarriageOrderDialog();
+                        return;
+                    }
                     if (currentDialog === 'person-page-export-modal') {
                         this.closePersonPageExport();
                         return;
@@ -1290,6 +1340,10 @@ export const miscMethods = uiModule({
                     }
                     if (currentDialog === 'places-modal') {
                         this.closePlacesManager();
+                        return;
+                    }
+                    if (currentDialog === 'house-request-modal') {
+                        this.closeHouseRequest();
                         return;
                     }
                     if (currentDialog === 'history-place-modal') {
@@ -1435,7 +1489,8 @@ export const miscMethods = uiModule({
                 this.hideContextMenu();
                 this.closeGedcomResultDialog();
                 this.closeSaveCurrentDialog();
-                this.closeValidationDialog();
+                this.closeFileCheckDialog();
+                this.closeTreeHealthReport(false);
                 this.closePendingMergeDialog();
                 this.closeNewTreeMenu();
                 this.closeExportAllDialog();
@@ -1544,8 +1599,11 @@ export const miscMethods = uiModule({
                 // Only where the focused card is on screen and editable: not in
                 // the read-only view mode or with locked data, not in the fan/map/timeline views
                 // (the focus person is not even visible there).
-                if (DataManager.isReadOnly()) return;
                 const viewMode = TreeRenderer.getViewMode();
+                const onCard = (viewMode === 'family' || viewMode === 'descendants') && !!TreeRenderer.getFocusPersonId();
+                // View mode (spec 153 §11): nothing is deleted, the notice says why.
+                if (onCard && DataManager.isBrowse()) { guardEdit(); return; }
+                if (DataManager.isReadOnly()) return;
                 if (viewMode !== 'family' && viewMode !== 'descendants') return;
                 const focusId = TreeRenderer.getFocusPersonId();
                 if (focusId && !DataManager.isPersonLocked(focusId)) {
@@ -1649,18 +1707,19 @@ export const miscMethods = uiModule({
         this.dialogStack = [];
     },
 
-    // ---- VALIDATION DIALOG ----
+    // ---- FILE CHECK DIALOG ----
     /**
-     * Show validation errors/warnings dialog
-     */
-    /**
+     * A JSON file's own errors or warnings before its import (spec 091 D1):
+     * with errors "The file cannot be imported" (the list, Close), with
+     * warnings "File import" (the warnings, the images' checkbox, Cancel /
+     * Continue). The tree check of the data follows the import.
      * @param imageBytes when the file carries images: offer to leave them out
      *   (checkbox pre-set from the setting); onContinue gets the choice.
      */
-    showValidationDialog(result: ValidationResult, onContinue?: (includeImages: boolean) => void, imageBytes?: number): void {
-        const modal = document.getElementById('validation-modal');
-        const content = document.getElementById('validation-content');
-        const continueBtn = document.getElementById('validation-continue-btn');
+    showFileCheckDialog(result: ValidationResult, onContinue?: (includeImages: boolean) => void, imageBytes?: number): void {
+        const modal = document.getElementById('file-check-modal');
+        const content = document.getElementById('file-check-content');
+        const continueBtn = document.getElementById('file-check-continue-btn');
 
         if (!modal || !content || !continueBtn) return;
 
@@ -1699,7 +1758,7 @@ export const miscMethods = uiModule({
             html += `
                 <div class="import-images-row">
                     <label class="import-images-check">
-                        <input type="checkbox" id="validation-import-images"${SettingsManager.isImportImages() ? ' checked' : ''}>
+                        <input type="checkbox" id="file-check-images"${SettingsManager.isImportImages() ? ' checked' : ''}>
                         <span>${this.escapeHtml(strings.importImages.label)}</span>
                         <span class="import-images-size">${this.escapeHtml(strings.importImages.size((imageBytes / (1024 * 1024)).toFixed(1)))}</span>
                     </label>
@@ -1714,9 +1773,9 @@ export const miscMethods = uiModule({
             continueBtn.style.display = 'block';
             continueBtn.onclick = () => {
                 const include = offerImages
-                    ? (document.getElementById('validation-import-images') as HTMLInputElement | null)?.checked ?? true
+                    ? (document.getElementById('file-check-images') as HTMLInputElement | null)?.checked ?? true
                     : SettingsManager.isImportImages();
-                this.closeValidationDialog();
+                this.closeFileCheckDialog();
                 onContinue(include);
             };
         } else {
@@ -1724,15 +1783,17 @@ export const miscMethods = uiModule({
         }
         // Only errors: nothing to go on with, so "Close"; with Continue it cancels.
         const canContinue = continueBtn.style.display !== 'none';
-        const dismiss = document.getElementById('validation-dismiss');
+        const dismiss = document.getElementById('file-check-dismiss');
         if (dismiss) dismiss.textContent = canContinue ? strings.buttons.cancel : strings.buttons.close;
         modal.querySelector('.modal')?.setAttribute('data-dialog-kind', canContinue ? 'choice' : 'info');
+        const title = document.getElementById('file-check-title');
+        if (title) title.textContent = result.errors.length > 0 ? strings.validation.validationFailed : strings.validation.importFileTitle;
 
         modal.classList.add('active');
     },
 
-    closeValidationDialog(): void {
-        document.getElementById('validation-modal')?.classList.remove('active');
+    closeFileCheckDialog(): void {
+        document.getElementById('file-check-modal')?.classList.remove('active');
     },
 
     formatValidationMessage(code: string): string {
@@ -2065,6 +2126,8 @@ export const miscMethods = uiModule({
      */
     performUndo(): void {
         this.dismissUndoToast();
+        // View mode (spec 153 §11): no step back, the notice with Edit (keys, the sheet, a satellite's forwarded step).
+        if (!guardEdit()) return;
         // A locked tree is read-only: say why nothing happens (review S21); a list's step
         // while following a research goes (N2).
         if (DataManager.undoLocked('undo') && !DataManager.isViewMode() && DataManager.canUndo()) {
@@ -2080,6 +2143,7 @@ export const miscMethods = uiModule({
         this.refreshUndoRedoToolbar();  // R3
         this.materialsTreeChanged();    // attachments brought back or gone again
         this.placesManagerTreeChanged();
+        this.housesWindowTreeChanged();
         this.sourceSplitTreeChanged();  // the Sources manager's lines, an open split dialog
         this.citationsTreeChanged();    // an open source viewer's citation bar (spec 095 R9)
         this.showToast(strings.undo.undone(result.description), 3000, { kind: 'undo-result' });
@@ -2088,6 +2152,7 @@ export const miscMethods = uiModule({
     /** Replay the last undone mutation. Symmetric to performUndo(). */
     performRedo(): void {
         this.dismissUndoToast();
+        if (!guardEdit()) return;
         if (DataManager.undoLocked('redo') && !DataManager.isViewMode() && DataManager.canRedo()) {
             this.showToast(strings.storageSafety.treeLocked);
             return;
@@ -2100,6 +2165,7 @@ export const miscMethods = uiModule({
         this.refreshUndoRedoToolbar();  // R3
         this.materialsTreeChanged();
         this.placesManagerTreeChanged();
+        this.housesWindowTreeChanged();
         this.sourceSplitTreeChanged();  // the Sources manager's lines, an open split dialog
         this.citationsTreeChanged();
         this.showToast(strings.undo.redone(result.description), 3000, { kind: 'undo-result' });

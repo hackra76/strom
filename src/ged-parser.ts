@@ -77,6 +77,7 @@ import { localAge } from './recorded-age';
 import { isGedcomDateFormOf } from './gedcom-date-form';
 import { placeKey } from './places';
 import { isPlaceRecordId, sanitizePlaceRecord, PLACE_TEXT_LIMITS } from './place-records';
+import { openHouseRecord, readHouseRecordLine, housesFromRecords, type RawHouseRecord } from './ged-houses.js';
 import { convertLegacyCensusEvents, coupleEventTypeOfTag, eventValueIsOnTag } from './events';
 import {
     applyShareMark, convertGedShares, isHouseholdShareRole, type PendingCoupleShars, type PendingPersonShars, type RawRoleAt,
@@ -84,7 +85,8 @@ import {
 } from './ged-shares';
 import { cleanEventShares } from './shared-events';
 import { strings, getStringsForLang } from './strings';
-import { SURNAME_GROUPS_MARKER, SURNAME_REJECTIONS_MARKER, SURNAME_GROUP_SEP, formatGedcomDate } from './ged-exporter';
+import { SURNAME_GROUPS_MARKER, SURNAME_REJECTIONS_MARKER, SURNAME_GROUP_SEP, formatGedcomDate, STROM_PRIVACY_TAG, STROM_LIVING_TAG } from './ged-exporter';
+import { privacyMarkOf, type PrivacyMark } from './privacy';
 
 /** The groups of a surname marker's lines: spellings split on '|' and trimmed, two or more each. */
 function surnameNoteGroups(noteLines: readonly string[] | null): string[][] {
@@ -1681,6 +1683,8 @@ interface GedcomIndividual {
     sex: string;
     /** `1 _STROM_LINE`: the person's lineage correction. */
     stromLine?: 'FOUNDER' | 'NOCARRY';
+    /** `1 _STROM_FAMS_ORDER MANUAL` (Strom's own files only): the FAMS lines are an order of the marriages set by hand (spec 152). */
+    famsOrderManual?: boolean;
     birthDate: string;
     birthPlace: string;
     deathDate: string;
@@ -1887,6 +1891,8 @@ export interface ParsedGedcom {
     placeRecords?: Map<string, PlaceRecord>;
     /** Which record a place is (`2 PLAC` > `3 _STROM_PLACE @L0012@`), keyed by placeKey(). */
     placeRefs?: Map<string, string>;
+    /** What a person said about houses (`0 @Hn@ _HOUSE`, spec 030 U4b), as written: see src/ged-houses.ts. */
+    houseRecords?: RawHouseRecord[];
     /** Surname-variant groups read from the header NOTE (see exporter marker). */
     surnameGroups: string[][];
     /** Rejected spelling suggestions read from their header NOTE (SURNAME_REJECTIONS_MARKER). */
@@ -1908,6 +1914,8 @@ export interface ParsedGedcom {
     marriedLast?: boolean;
     /** Header `1 SOUR STROM_RESEARCH`: written by Strom Research. */
     stromResearch?: boolean;
+    /** Header `1 _STROM_PRIVACY <mode>` + `2 _LIVING <n>`: a protected file (spec 151 §13), by the app or the research. */
+    privacy?: PrivacyMark;
     /** Header `1 _STROM_ASOF`: when the research wrote it (as written). */
     researchAsOf?: string;
     /** Header `1 _STROM_DIRECTIONS`, `_STROM_DIRECTION`, `_STROM_BRANCH`: the research's lines (research files only). */
@@ -1997,6 +2005,8 @@ export interface ExternalMediaRef {
 
 export interface GedcomConversionResult {
     data: StromData;
+    /** The file is protected (header `_STROM_PRIVACY`, spec 151 §13): its mode and the living it leaves out. */
+    privacy?: PrivacyMark;
     /** The import record made for this file (a file another program wrote, with importOrigin). */
     importId?: string;
     /**
@@ -2713,7 +2723,7 @@ const MEDIA_CUTOUT_TAG = /^_(?:[A-Z0-9]+_)*CUTOUT(?:_[A-Z0-9]+)*$|^_(?:[A-Z0-9]+
 export const GEDCOM_READ_UNDERSCORE_TAGS: ReadonlySet<string> = new Set([
     '_ACCESS', '_AGAINST', '_AT', '_BASIS', '_BOOK', '_BRANCH', '_BY', '_CHOSEN', '_CONF', '_CONFLICT', '_COST', '_COUNT', '_COVERED', '_DATE',
     '_DIRECTION', '_DRAFT', '_DUP', '_END', '_EST', '_EXPORTED_FROM_SITE_ID', '_FAM', '_FOCUS', '_FREL', '_FSFTID', '_GEN',
-    '_GROUP', '_HELD', '_HYPO', '_INTREE', '_ISLAND', '_JOIN', '_KEY', '_LAST', '_LEFT', '_LEVEL', '_LINK', '_MARNM', '_MILI',
+    '_GROUP', '_HELD', '_HOUSE', '_HYPO', '_INTREE', '_ISLAND', '_JOIN', '_KEY', '_LAST', '_LEFT', '_LEVEL', '_LINK', '_MARNM', '_MILI',
     '_MILT', '_MODE', '_MREL', '_NEAREST', '_NEXT', '_NORECORDS', '_ON', '_PAR', '_PART', '_PARTIAL', '_PEOPLE', '_PERS',
     '_PERSONALPHOTO', '_PICK', '_POS', '_PREV', '_PRIM', '_PRIMARY', '_PRIO', '_PROJECT_GUID', '_PROP', '_QUESTION', '_READERS',
     '_RECORDS', '_REF', '_RELATIONSHIP_STATUS', '_REOPEN', '_RESEARCH', '_ROLE', '_SCOPE', '_SEARCHES', '_SENT', '_SESSIONS',
@@ -3404,6 +3414,9 @@ export function* parseGedcomSteps(content: string): Generator<GedcomStep, Parsed
     const placeRecords = new Map<string, PlaceRecord>();
     const placeRefs = new Map<string, string>();
     let openPlaceRecord: OpenPlaceRecord | null = null;
+    /** What a person said about houses (`0 @Hn@ _HOUSE`), and the record being read. */
+    const houseRecords: RawHouseRecord[] = [];
+    let houseRecord: RawHouseRecord | null = null;
     const closePlaceRecord = (): void => {
         if (!openPlaceRecord) return;
         const done = finishPlaceRecord(openPlaceRecord);
@@ -3418,6 +3431,10 @@ export function* parseGedcomSteps(content: string): Generator<GedcomStep, Parsed
     const surnameNoteLines: { groups: string[] | null; rejections: string[] | null } = { groups: null, rejections: null };
     /** Header `1 SOUR STROM_RESEARCH` / `1 _STROM_ASOF`. */
     let stromResearch = false;
+    /** Header `1 _STROM_PRIVACY` (its mode as written) and `2 _LIVING` under it. */
+    let privacyMode: string | null = null;
+    let privacyLiving: string | null = null;
+    let inPrivacy = false;
     /** Written by the Strom app itself (HEAD > SOUR STROM). */
     let stromApp = false;
     /**
@@ -3757,6 +3774,16 @@ export function* parseGedcomSteps(content: string): Generator<GedcomStep, Parsed
         }
         if (level === 0 && /^@L\d{1,7}@$/.test(tag) && value.trim() === '_STROM_PLACE') {
             openPlaceRecord = { id: tag.slice(1, -1), names: [], jurisdictions: [], sub: null };
+        }
+        // A house's record (spec 030 U4b): its lines are read here alone.
+        if (level === 0) houseRecord = null;
+        if (houseRecord && level > 0) {
+            readHouseRecordLine(houseRecord, level, tag, value);
+            continue;
+        }
+        if (level === 0 && GED_POINTER.test(tag) && value.trim() === '_HOUSE' && houseRecords.length < 50000) {
+            houseRecord = openHouseRecord(tag);
+            houseRecords.push(houseRecord);
         }
 
         // Citation DATA > DATE (the entry recording date) may sit under a
@@ -4173,7 +4200,7 @@ export function* parseGedcomSteps(content: string): Generator<GedcomStep, Parsed
                 currentRecord = null;
                 currentType = null;
                 currentSource = null;
-                if (!KNOWN_RECORD_TYPES.has(recordType) && recordType && !openPlaceRecord) drop(recordType);
+                if (!KNOWN_RECORD_TYPES.has(recordType) && recordType && !openPlaceRecord && !houseRecord) drop(recordType);
             }
             currentSubTag = null;
             currentEvent = null;
@@ -4227,6 +4254,8 @@ export function* parseGedcomSteps(content: string): Generator<GedcomStep, Parsed
                 // Strom Research's own lines: who wrote the file, and when
                 // its knowledge about people was current.
                 inStromSour = tag === 'SOUR' && value.trim() === 'STROM';
+                inPrivacy = tag === STROM_PRIVACY_TAG;
+                if (inPrivacy) privacyMode = value;
                 if (tag === 'SOUR' && value.trim() === 'STROM_RESEARCH') stromResearch = true;
                 else if (inStromSour) stromApp = true;
                 else if (tag === '_STROM_ASOF') researchAsOf = value.trim();
@@ -4240,6 +4269,8 @@ export function* parseGedcomSteps(content: string): Generator<GedcomStep, Parsed
                 }
             } else if (openHeadDirection && level >= 2) {
                 openHeadDirection.lines.push({ level, tag, value });
+            } else if (level === 2 && inPrivacy && tag === STROM_LIVING_TAG) {
+                privacyLiving = value;
             } else if (level === 2 && inStromSour && tag === 'VERS') {
                 stromAppVersion = value.trim();
             } else if (inSurnameNote && level === 2 && tag === 'CONT') {
@@ -4478,6 +4509,11 @@ export function* parseGedcomSteps(content: string): Generator<GedcomStep, Parsed
                         }
                         case 'FAMS':
                             indi.fams.push(value);
+                            break;
+                        case '_STROM_FAMS_ORDER':
+                            // The order of the marriages set by hand (spec 152), Strom's own files only.
+                            if (stromResearch || stromApp) { if (value.trim().toUpperCase() === 'MANUAL') indi.famsOrderManual = true; }
+                            else drop(tag);
                             break;
                         case 'FAMC':
                             indi.famcLinks.push({ famId: value, pedi: '' });
@@ -5617,6 +5653,7 @@ export function* parseGedcomSteps(content: string): Generator<GedcomStep, Parsed
         individuals, families, sources, repositories, droppedTags, droppedTagExamples, places, surnameGroups,
         ...(placeRecords.size > 0 ? { placeRecords } : {}),
         ...(placeRefs.size > 0 ? { placeRefs } : {}),
+        ...(houseRecords.length > 0 ? { houseRecords } : {}),
         ...(surnameRejections.length > 0 ? { surnameRejections } : {}),
         ...(surnameMarkers.groups || surnameMarkers.rejections ? { surnameMarkers } : {}),
         ...(lineageMarker ? { lineageMarker } : {}),
@@ -5628,6 +5665,7 @@ export function* parseGedcomSteps(content: string): Generator<GedcomStep, Parsed
                 ? { researchDirections: researchDirectionsFromHead(headDirectionsComplete, headDirectionBlocks) } : {}),
         } : {}),
         ...(stromApp ? { stromApp } : {}),
+        ...(privacyMarkOf(privacyMode, privacyLiving) ? { privacy: privacyMarkOf(privacyMode, privacyLiving)! } : {}),
         head: {
             ...((headSourName || headSourValue) ? { program: headSourName || headSourValue } : {}),
             ...(head.version ? { version: head.version } : {}),
@@ -7018,6 +7056,24 @@ export function* convertToStromSteps(gedcom: ParsedGedcom, options: GedcomConver
         return { id: generateParticipantId(), role: r, personId, ...(note ? { note } : {}) };
     });
 
+    // The order of each person's unions is the order of the person's FAMS
+    // lines (spec 152 K3.1), not of the FAM records: a union the lines do not
+    // name keeps its place after them. Set by hand only where Strom's own
+    // file says so (`1 _STROM_FAMS_ORDER MANUAL`); a file of another program
+    // keeps the order by dates (its FAMS order breaks the ties).
+    for (const [gedId, indi] of validIndividuals) {
+        const pid = personIdMap.get(gedId);
+        const person = pid ? persons[pid] : undefined;
+        if (!person) continue;
+        const named: PartnershipId[] = [];
+        for (const famId of indi.fams) {
+            const uid = famPartnership.get(famId)?.id;
+            if (uid && person.partnerships.includes(uid) && !named.includes(uid)) named.push(uid);
+        }
+        if (named.length > 0) person.partnerships = [...named, ...person.partnerships.filter(uid => !named.includes(uid))];
+        if (indi.famsOrderManual && person.partnerships.length >= 2) person.marriageOrderManual = true;
+    }
+
     // A parent alone with children (Strom's own _STROM_NO_COUPLE families): the "?" family the app keeps.
     normalizeSingleParents({ persons, partnerships } as StromData);
 
@@ -7033,6 +7089,7 @@ export function* convertToStromSteps(gedcom: ParsedGedcom, options: GedcomConver
         ? { ...(lineFounders.length ? { founders: lineFounders } : {}), ...(lineNotCarriers.length ? { notCarriers: lineNotCarriers } : {}) }
         : null;
 
+    const gedcomHouses = gedcom.houseRecords ? housesFromRecords(gedcom.houseRecords) : undefined;
     const data: StromData = {
             persons,
             partnerships,
@@ -7042,6 +7099,8 @@ export function* convertToStromSteps(gedcom: ParsedGedcom, options: GedcomConver
             // Strom Research's place records (spec 034): the research's, read as they come.
             ...(gedcom.placeRecords?.size ? { placeRecords: Object.fromEntries(gedcom.placeRecords) } : {}),
             ...(gedcom.placeRecords?.size && gedcom.placeRefs?.size ? { placeRefs: Object.fromEntries(gedcom.placeRefs) } : {}),
+            // What a person said about houses (spec 030 U4b): names and houses joined.
+            ...(gedcomHouses ? { houses: gedcomHouses } : {}),
             // A marker with nothing under it (the research's "none") is an
             // empty list, no marker no list: carryOverTreeDecisions tells the
             // two apart when a research version is loaded; migrateData drops
@@ -7049,7 +7108,7 @@ export function* convertToStromSteps(gedcom: ParsedGedcom, options: GedcomConver
             ...(gedcom.surnameGroups.length > 0 || gedcom.surnameMarkers?.groups ? { surnameVariants: gedcom.surnameGroups } : {}),
             ...(gedcom.surnameRejections?.length || gedcom.surnameMarkers?.rejections
                 ? { surnameRejections: (gedcom.surnameRejections ?? []).map(forms => ({ forms })) } : {}),
-            ...(gedcom.stromResearch && gedcom.researchAsOf && researchIsoDate(gedcom.researchAsOf)
+            ...(gedcom.stromResearch && !gedcom.privacy && gedcom.researchAsOf && researchIsoDate(gedcom.researchAsOf)
                 ? { researchAsOf: researchIsoDate(gedcom.researchAsOf) } : {}),
             ...(gedcom.stromResearch && gedcom.researchDirections ? { researchDirections: gedcom.researchDirections } : {}),
             // Like the surname markers: with the header mark the file's list
@@ -7396,6 +7455,8 @@ export function* convertToStromSteps(gedcom: ParsedGedcom, options: GedcomConver
         externalMedia,
         data,
         ...(importId ? { importId } : {}),
+        // A protected file (spec 151 §13): said at the import, never a source of changes.
+        ...(gedcom.privacy ? { privacy: gedcom.privacy } : {}),
         stats: {
             otherFamilyLinks,
             joinedFamilies,

@@ -213,6 +213,33 @@ export async function createFirstPerson(
     await fillPerson(page, firstName, lastName, opts);
 }
 
+/**
+ * Import `data` as a new tree in the page and wait until it is in. The import
+ * is started by one call and its end read by short calls that return at once:
+ * a page.evaluate that awaits a promise (the import's IndexedDB work) is
+ * sometimes answered "Promise was collected" by the DevTools protocol on a
+ * loaded runner, typically while the start's first render still runs, and
+ * Playwright reports that as "Execution context was destroyed, most likely
+ * because of a navigation", although nothing navigated and the import
+ * finishes (the only address change of that moment is the start's own
+ * `?tree=`, a history.replaceState).
+ */
+export async function importAsNewTree(page: Page, data: unknown, name: string): Promise<void> {
+    await page.evaluate(({ data, name }) => {
+        const w = window as unknown as { __e2eImport?: { done: boolean; error?: string } };
+        const state: { done: boolean; error?: string } = { done: false };
+        w.__e2eImport = state;
+        window.Strom.DataManager.importAsNewTree(data as never, name).then(
+            () => { state.done = true; },
+            (err: unknown) => { state.done = true; state.error = String(err); },
+        );
+    }, { data, name });
+    await expect.poll(() => page.evaluate(() => {
+        const state = (window as unknown as { __e2eImport?: { done: boolean; error?: string } }).__e2eImport;
+        return state?.done ? state.error ?? 'imported' : 'importing';
+    })).toBe('imported');
+}
+
 /** A person for seedTree: parents and partners by key; any other field goes on the person as it is. */
 export interface SeedPerson {
     firstName: string;
@@ -247,10 +274,8 @@ export async function seedTree(page: Page, people: Record<string, SeedPerson>, n
         }
     }
     const focusId = focus ?? Object.keys(people)[0];
-    await page.evaluate(async ({ persons, partnerships, name, focusId }) => {
-        await window.Strom.DataManager.importAsNewTree({ persons, partnerships } as never, name);
-        await window.Strom.TreeRenderer.setFocus(focusId as never);
-    }, { persons, partnerships, name, focusId });
+    await importAsNewTree(page, { persons, partnerships }, name);
+    await page.evaluate(async (focusId) => { await window.Strom.TreeRenderer.setFocus(focusId as never); }, focusId);
     await expect(card(page, people[focusId].firstName)).toBeVisible();
 }
 
@@ -400,6 +425,34 @@ export async function addRelation(
  * Export the active tree as JSON (no encryption) and return the download's
  * local file path. `privacy` picks the living-person privacy mode.
  */
+/**
+ * Pick the protection of the living in the export dialog (spec 151 §2: one radio
+ * block). An output without living people has no choice (one sentence): nothing to do.
+ */
+export async function chooseExportPrivacy(
+    pwd: Locator,
+    mode: 'full' | 'initials' | 'minimal' | 'anonymous' | string
+): Promise<void> {
+    // Another tree's block is drawn again once that tree is read.
+    await expect(pwd.locator('#export-privacy-section[data-pending]')).toHaveCount(0);
+    const radio = pwd.locator(`#export-privacy-section input[type="radio"][value="${mode}"]`);
+    if (await radio.count() > 0) await radio.check();
+}
+
+/**
+ * Pick the protection of the living in an output's block (spec 151 §3, §4:
+ * the share dialog's `#share-privacy-section`, the poster's
+ * `#poster-privacy-section`). Without living people there is no choice.
+ */
+export async function choosePrivacyIn(
+    root: Locator, host: string,
+    mode: 'full' | 'initials' | 'minimal' | 'anonymous' | string
+): Promise<void> {
+    const radio = root.locator(`${host} input[type="radio"][value="${mode}"]`);
+    await expect(root.locator(host)).toBeAttached();
+    if (await radio.count() > 0) await radio.check();
+}
+
 export async function exportTreeJson(
     page: Page,
     privacy: 'full' | 'initials' | 'minimal' | 'anonymous' = 'full'
@@ -408,7 +461,7 @@ export async function exportTreeJson(
     await page.evaluate(() => window.Strom.UI.exportTargetTreeJSON());
     const pwd = page.locator('#export-password-modal');
     await expect(pwd).toBeVisible();
-    await pwd.locator('#export-privacy-mode').selectOption(privacy);
+    await chooseExportPrivacy(pwd, privacy);
     const [download] = await Promise.all([
         page.waitForEvent('download'),
         pwd.locator('#export-submit-btn').click(),
@@ -439,7 +492,7 @@ export async function importJsonAsNewTree(page: Page, filePath: string, treeName
  */
 export async function controlCardComesBack(page: Page): Promise<void> {
     await openApp(page);
-    await page.getByRole('button', { name: 'Try a sample tree' }).click();
+    await page.getByRole('button', { name: 'Try the small sample' }).click();
     // WebKit on a loaded machine (the whole suite in parallel) takes longer than 5 s to draw the sample tree.
     await expect(card(page, 'Johan')).toBeVisible({ timeout: 15000 });
     const block = page.locator('.control-block');

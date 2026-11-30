@@ -29,7 +29,8 @@ import {
 } from '../types.js';
 import { LAST_FOCUSED } from '../model-values.js';
 import { strings, getCurrentLanguage } from '../strings.js';
-import { PrivacyMode, ContentOptions, ContentPreset, CONTENT_PRESETS, matchContentPreset, applyContentOptions, applyLivingPrivacy } from '../privacy.js';
+import { PrivacyMode, ContentOptions, ContentPreset, CONTENT_PRESETS, matchContentPreset, applyContentOptions, applyLivingPrivacy, countLivingPersons, inferBirthUpperBounds, isLivingPerson } from '../privacy.js';
+import { privacyBlockHtml, bindPrivacyBlock, privacyBlockMode, type PrivacyOrigin } from './privacy-block.js';
 import { totalPhotoBytes } from '../photo.js';
 import { totalAttachmentBytes, totalExcerptBytes } from '../attachments.js';
 import { parseGedcom, convertToStrom, GedcomConversionResult } from '../ged-parser.js';
@@ -75,9 +76,47 @@ let exportTreeIdFor: TreeId | null = null;
  * of another tree): the estimate and the privacy note are its own, read from
  * storage. `data` stays null until it is read; null id: the open tree.
  */
-let exportOtherTree: { id: TreeId; data: StromData | null } | null = null;
+let exportOtherTree: { id: TreeId; data: StromData | null; read?: boolean } | null = null;
 /** The encryption block while taken out of the dialog (GEDCOM, CSV). */
 let detachedEncryptBlock: HTMLElement | null = null;
+/**
+ * The protection of the living the dialog shows (spec 151 §2): preset by the
+ * format (JSON Full data, an output that leaves the tree the Settings' mode)
+ * until it is changed by hand (`exportPrivacyTouched`); then a switch of the
+ * format leaves it as chosen.
+ */
+let exportPrivacyMode: PrivacyMode = 'full';
+let exportPrivacyTouched = false;
+/** The exported people (a view, a person's family tree, a list); null: the whole tree. */
+let exportScopeIds: ReadonlySet<string> | null = null;
+
+/** JSON (a backup, a view, a person, a list, every tree): an output for oneself (spec 151 B1). */
+function isSelfFormat(format: ExportFormat): boolean {
+    return format === 'json' || format === 'all';
+}
+
+/** The mode a format starts with (spec 151 §2): JSON Full data, the rest the Settings' default. */
+export function exportPresetPrivacy(format: ExportFormat): { mode: PrivacyMode; origin: PrivacyOrigin } {
+    return isSelfFormat(format) ? { mode: 'full', origin: null } : { mode: SettingsManager.getOutputPrivacy(), origin: 'settings' };
+}
+
+/**
+ * The living people of what the dialog exports (B2), counted once per opening:
+ * the tree, or the people of the scope; null while unknown (every tree, or
+ * another tree not read yet) — the block is shown then.
+ */
+export function exportLivingCount(data: StromData | null, allTrees: boolean, scope: ReadonlySet<string> | null): number | null {
+    if (allTrees || !data) return null;
+    if (!scope) return countLivingPersons(data);
+    const year = new Date().getFullYear();
+    const bounds = inferBirthUpperBounds(data);
+    let n = 0;
+    for (const id of scope) {
+        const p = data.persons[id as PersonId];
+        if (p && !p.isPlaceholder && isLivingPerson(p, year, bounds)) n++;
+    }
+    return n;
+}
 
 /** The tree holds anything a privacy mode leaves out of an export: sources, citations, attachments. */
 function hasSourcesOrAttachments(data: StromData): boolean {
@@ -769,14 +808,63 @@ export const encryptionUiMethods = uiModule({
      * @param callback Called with password (or null for no password) when user confirms
      * @param includeAuditLogOption Show audit log checkbox (only for full backup / Export All)
      */
-    /** Current value of the export dialog's privacy-mode selector. */
+    /** The protection of the living the export dialog has (its block's choice, spec 151 §2). */
     readExportPrivacyMode(): PrivacyMode {
         // GEDCOM "Back to {prog}": everyone's full data.
         const override = this.exportGedcomPrivacyOverride();
         if (override) return override;
-        const sel = document.getElementById('export-privacy-mode') as HTMLSelectElement | null;
-        const v = sel?.value;
-        return (v === 'initials' || v === 'anonymous' || v === 'minimal') ? v : 'full';
+        const host = document.getElementById('export-privacy-section');
+        // No living people (the block is one sentence): the preset stays, nothing is filtered anyway.
+        return (host ? privacyBlockMode(host) : null) ?? exportPrivacyMode;
+    },
+
+    /**
+     * Draw the block "Protecting living people" of the export dialog (spec 151
+     * §2): the format's preset, where it came from, the sentence; JSON at Full
+     * data says it is an output for oneself (K3.1). Without living people one
+     * sentence (B2), and no K3.1 either.
+     */
+    renderExportPrivacyBlock(): void {
+        const host = document.getElementById('export-privacy-section');
+        if (!host) return;
+        const living = exportLivingCount(this.exportMeasuredData(), exportAllTrees, exportScopeIds);
+        const preset = exportPresetPrivacy(exportFormat);
+        const origin: PrivacyOrigin = exportPrivacyTouched ? null : preset.origin;
+        host.innerHTML = privacyBlockHtml({
+            name: 'export-privacy', mode: exportPrivacyMode, origin, heading: 'field', living: living ?? 1,
+        });
+        // Another tree not read yet: drawn again once its living people are known.
+        host.toggleAttribute('data-pending', !!exportOtherTree && !exportOtherTree.read);
+        this.syncExportSelfLine();
+        bindPrivacyBlock(host, (mode) => {
+            exportPrivacyMode = mode;
+            exportPrivacyTouched = true;
+            // Chosen by hand: no longer "default from Settings".
+            host.querySelector('.pv-origin')?.remove();
+            this.syncExportSelfLine();
+            this.syncExportPrivacyEffects();
+        });
+    },
+
+    /** JSON at Full data: the block's sentence is the one of an output for oneself (spec 151 §11, K3.1). */
+    syncExportSelfLine(): void {
+        const desc = document.querySelector<HTMLElement>('#export-privacy-section .pv-desc');
+        if (!desc) return;
+        const self = isSelfFormat(exportFormat) && this.readExportPrivacyMode() === 'full';
+        desc.classList.toggle('pv-self', self);
+        if (self) desc.textContent = strings.privacy.selfOnly;
+    },
+
+    /**
+     * Another format in the open dialog (spec 151 §2): the preset follows it
+     * (JSON Full data, out the Settings' mode) unless the mode was chosen by
+     * hand.
+     */
+    switchExportPrivacyFormat(format: ExportFormat): void {
+        exportFormat = format;
+        if (!exportPrivacyTouched) exportPrivacyMode = exportPresetPrivacy(format).mode;
+        this.renderExportPrivacyBlock();
+        this.syncExportPrivacyEffects();
     },
 
     /** The four export-content checkboxes as a ContentOptions object. */
@@ -792,7 +880,59 @@ export const encryptionUiMethods = uiModule({
             sources: on('export-content-sources'),
             // Source images, when the tree has images from its research (chosen apart from attachments).
             ...this.exportSourceImagesOption(exportQuick),
+            // The HTML: the houses' locations (spec 145 T10); one hidden by hand never goes out.
+            ...(exportFormat === 'html' && !exportQuick ? { houseLocations: this.exportHouseLocationOn() } : {}),
         };
+    },
+
+    /** The export's switch "House locations and maps" (spec 145 T10): on unless switched off (from Settings). */
+    exportHouseLocationOn(): boolean {
+        const b = document.querySelector<HTMLElement>('#export-house-location .osw');
+        return b ? b.getAttribute('aria-checked') !== 'false' : SettingsManager.isOutputHouseLocation();
+    },
+
+    /** Flip the export's switch "House locations and maps". */
+    toggleExportHouseLocation(): void {
+        const b = document.querySelector<HTMLElement>('#export-house-location .osw');
+        if (b) b.setAttribute('aria-checked', String(b.getAttribute('aria-checked') === 'false'));
+    },
+
+    /**
+     * The switch at the dialog's opening (spec 145 T10): for the HTML only, from Settings → Data; shown for a tree
+     * with a house whose location may go out (all trees or another tree: shown, not read here).
+     */
+    setupExportHouseLocation(format: ExportFormat, treeId: string | null, quick: boolean): void {
+        const row = document.getElementById('export-house-location');
+        if (!row) return;
+        const active = !treeId || treeId === TreeManager.getActiveTreeId();
+        const has = exportAllTrees || !active
+            || Object.values(DataManager.getData().houses ?? {}).some(h => !!h.location && !h.hideLocation);
+        row.hidden = quick || format !== 'html' || !has;
+        row.querySelector('.osw')?.setAttribute('aria-checked', String(SettingsManager.isOutputHouseLocation()));
+    },
+
+    /**
+     * Export → HTML's switch "Open in View mode" (spec 153 §7, K2.3): for the HTML only (not a quick save),
+     * off at every opening — a choice of this one file, never remembered.
+     */
+    setupExportViewMode(format: ExportFormat, quick: boolean): void {
+        const row = document.getElementById('export-view-mode');
+        if (!row) return;
+        row.hidden = quick || format !== 'html';
+        row.querySelector('.osw')?.setAttribute('aria-checked', 'false');
+    },
+
+    /** Flip the export's switch "Open in View mode". */
+    toggleExportViewMode(): void {
+        const b = document.querySelector<HTMLElement>('#export-view-mode .osw');
+        if (b) b.setAttribute('aria-checked', String(b.getAttribute('aria-checked') !== 'true'));
+    },
+
+    /** The HTML file opens in View mode: the switch shown and on. */
+    readExportViewMode(): boolean {
+        if (exportFormat !== 'html' || exportQuick) return false;
+        const row = document.getElementById('export-view-mode');
+        return !!row && !row.hidden && row.querySelector('.osw')?.getAttribute('aria-checked') === 'true';
     },
 
     /** UTF-8 byte length of a string (data URLs are ASCII, notes may not be). */
@@ -849,8 +989,8 @@ export const encryptionUiMethods = uiModule({
         if (!sizes || !el) return;
         const opts = this.readExportContentOptions();
         // Source images offered apart: attachments count without the file's excerpts, the choice adds its own.
-        // A privacy mode drops the sources, and their images with them (GEDCOM: the living's only).
-        const images = this.readExportPrivacyMode() === 'full' || exportFormat === 'gedcom' ? this.exportSourceImagesBytes() : null;
+        // A privacy mode drops the living's sources only: the deceased keep theirs and their images (spec 151 §12).
+        const images = this.exportSourceImagesBytes();
         const total = sizes.base
             + (opts.photos ? sizes.photos : 0)
             + (opts.attachments ? sizes.attachments - (images ? sizes.excerpts : 0) : 0)
@@ -905,13 +1045,10 @@ export const encryptionUiMethods = uiModule({
     },
 
     /**
-     * The privacy choice changed (or the dialog opened). Any mode but Full data
-     * drops the source catalog, every citation and every attachment, for the
-     * deceased too (applyLivingPrivacy). When the tree has any, say so under
-     * the choice and in Content, dim the two checkboxes (and source images)
-     * they would otherwise light, and size the estimate on the filtered tree.
-     * GEDCOM keeps the deceased's sources (spec 066 §4): only the living lose
-     * them, said under the choice; the checkboxes stay.
+     * The privacy choice changed (or the dialog opened): the estimate on what
+     * remains. Every mode keeps the deceased's sources, citations and
+     * attachments (spec 151 §12, K1.4), so the content's choices stay as they
+     * are; the block's sentence says the deceased stay whole.
      */
     syncExportPrivacyEffects(): void {
         const mode = this.readExportPrivacyMode();
@@ -919,35 +1056,10 @@ export const encryptionUiMethods = uiModule({
         const data = this.exportMeasuredData();
         const section = document.getElementById('export-content-section');
         const showContent = !!section && section.style.display !== 'none';
-        const gedcom = exportFormat === 'gedcom';
-        const affected = mode !== 'full' && showContent && (exportAllTrees || (!!data && hasSourcesOrAttachments(data)));
-        const drops = affected && !gedcom;
-        const p = strings.privacy;
-        const privacyNote = document.getElementById('export-privacy-drops');
-        if (privacyNote) {
-            privacyNote.textContent = drops ? p.dropsSources(p.modeFull) : affected ? p.dropsLivingOnly : '';
-            privacyNote.hidden = !affected;
-        }
-        const contentNote = document.getElementById('export-content-privacy-note');
-        if (contentNote) {
-            contentNote.textContent = drops ? p.dropsSourcesContent : '';
-            contentNote.hidden = !drops;
-        }
-        for (const id of ['export-content-attachments', 'export-content-sources']) {
-            const input = document.getElementById(id) as HTMLInputElement | null;
-            if (!input) continue;
-            // The ticks stay as chosen: Full data takes them again.
-            input.disabled = drops;
-            if (drops) input.setAttribute('aria-describedby', 'export-content-privacy-note');
-            else input.removeAttribute('aria-describedby');
-            input.closest('.content-check')?.classList.toggle('is-inert', drops);
-        }
-        const images = document.getElementById('export-source-images') as HTMLFieldSetElement | null;
-        if (images) images.disabled = drops;
         if (showContent && data) {
             // Per-category sizes computed here (open, privacy change); toggling never re-stringifies.
             this.readExportContentSizes(mode === 'full' ? data
-                : applyLivingPrivacy(data, mode, undefined, { keepDeceasedSources: gedcom }));
+                : applyLivingPrivacy(data, mode, undefined, { keepDeceasedSources: true }));
             this.updateExportSizeEstimate();
         } else if (showContent) {
             // Another tree not read yet: no estimate rather than the open tree's.
@@ -966,13 +1078,17 @@ export const encryptionUiMethods = uiModule({
      */
     async setExportMeasuredTree(treeId: TreeId | null): Promise<void> {
         const other = treeId && treeId !== DataManager.getCurrentTreeId() ? treeId : null;
-        const target = other ? { id: other, data: null as StromData | null } : null;
+        const target: typeof exportOtherTree = other ? { id: other, data: null } : null;
         exportOtherTree = target;
         if (!target) return;
         const data = await storedTreeForExport(target.id).catch(() => null);
         // A dialog opened meanwhile for another tree keeps its own.
         if (exportOtherTree !== target) return;
         target.data = data;
+        target.read = true;
+        // Its living people known now (B2): the block drawn again, the choice kept.
+        exportPrivacyMode = this.readExportPrivacyMode();
+        this.renderExportPrivacyBlock();
         this.syncExportPrivacyEffects();
     },
 
@@ -987,7 +1103,12 @@ export const encryptionUiMethods = uiModule({
         callback: (password: string | null) => void,
         includeAuditLogOption = false,
         options: {
-            defaultPrivacy?: PrivacyMode; passwordless?: boolean; content?: boolean;
+            passwordless?: boolean; content?: boolean;
+            /**
+             * The people exported when not the whole tree (a view, a person's
+             * family tree, a list): the living among them decide the block (B2).
+             */
+            scopeIds?: Iterable<string>;
             /** Which export: sets the title and the lead sentence. */
             format?: ExportFormat;
             /**
@@ -1024,9 +1145,11 @@ export const encryptionUiMethods = uiModule({
         const privacySection = document.getElementById('export-privacy-section');
         if (privacySection) privacySection.style.display = quick ? 'none' : '';
 
-        // Privacy mode selector: default per caller (share exports -> initials).
-        const privacySelect = document.getElementById('export-privacy-mode') as HTMLSelectElement | null;
-        if (privacySelect) privacySelect.value = options.defaultPrivacy ?? 'full';
+        // Protecting living people (spec 151 §2): JSON Full data for oneself, an output that
+        // leaves the tree the Settings' mode; the block is drawn once the measured tree is set below.
+        exportPrivacyTouched = false;
+        exportPrivacyMode = exportPresetPrivacy(format).mode;
+        exportScopeIds = options.scopeIds ? new Set(options.scopeIds) : null;
 
         // Encryption is an option, off by default; formats that cannot be
         // encrypted (GEDCOM, CSV) do not render it at all.
@@ -1061,6 +1184,9 @@ export const encryptionUiMethods = uiModule({
         this.setupExportSourceImages(showContent ? options.treeId ?? null : null);
         // What the chosen privacy leaves out, and the estimate on what remains: the exported tree's.
         void this.setExportMeasuredTree(exportAllTrees ? null : options.treeId ?? null);
+        this.setupExportHouseLocation(format, options.treeId ?? null, !!quick);
+        this.setupExportViewMode(format, !!quick);
+        this.renderExportPrivacyBlock();
         // GEDCOM: what the file is for (spec 066 §4); "Back" hides privacy and content.
         this.setupExportGedcomPurpose(format === 'gedcom' && !quick, options.gedcomPurpose ?? 'share');
         this.syncExportPrivacyEffects();
@@ -1148,8 +1274,11 @@ export const encryptionUiMethods = uiModule({
      */
     exportEncryptBlock(present: boolean): HTMLElement {
         const block = document.getElementById('export-encrypt-block') ?? detachedEncryptBlock!;
-        const buttons = document.querySelector('#export-password-modal .export-buttons');
-        if (present && !block.isConnected && buttons) buttons.before(block);
+        // Back to its place in the markup: before the images progress, inside the
+        // dialog's padded body (the buttons sit in the footer outside it).
+        const anchor = document.getElementById('export-images-progress')
+            ?? document.querySelector('#export-password-modal .export-buttons');
+        if (present && !block.isConnected && anchor) anchor.before(block);
         if (!present && block.isConnected) {
             block.remove();
             detachedEncryptBlock = block;

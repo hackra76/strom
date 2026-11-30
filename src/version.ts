@@ -194,8 +194,27 @@
  *   of its own. Only the betas 3.32.0-beta.1 to beta.3 read
  *   v26 without knowing them and drop them on a re-save. Were they released
  *   later than v26, they would need a bump of their own.
+ * - v27: what a person said about the houses of the tree (spec 030 K1.1,
+ *   StromData.houses, by HouseId `<placeKey of the town>|<houseKey of the
+ *   house>`: a house's name, houses joined as one under another number or
+ *   told apart, a point placed by hand, events revealed for outputs). The
+ *   houses themselves are worked out from the facts and never stored.
+ *   Additive and optional: absent = nothing said, an older app keeps the
+ *   tree and drops the field on a re-save (no backup needed, the generic
+ *   pre-migration backup applies). A location hidden from outputs by hand
+ *   (HouseUserData.hideLocation, spec 145 T3) is an additive field of v27,
+ *   out in the same release (3.33.0): only the betas 3.33.0-beta.2 to
+ *   beta.4 read v27 without knowing it and drop it on a re-save (the book
+ *   and the HTML then show the location again where the rule of the last
+ *   ~100 years allows it). Were they released later than v27, it would
+ *   need a bump of its own.
+ * - v28: the order of a person's marriages set by hand (spec 152,
+ *   Person.marriageOrderManual: the person's `partnerships` list holds the
+ *   order). Additive: absent = by dates, nothing is rewritten when a tree of
+ *   v27 is read. An older app ignores the mark and keeps the list as it is,
+ *   so it shows the marriages by dates (the list's order only breaks ties).
  */
-export const STROM_DATA_VERSION = 26;
+export const STROM_DATA_VERSION = 28;
 
 /**
  * Current app version, shown in the About dialog and stamped into exports.
@@ -204,4 +223,4 @@ export const STROM_DATA_VERSION = 26;
  * should be kept in sync with package.json.
  */
 declare const __APP_VERSION__: string | undefined;
-export const APP_VERSION = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '3.32.0';
+export const APP_VERSION = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '3.33.0';

@@ -2,7 +2,7 @@ import { test, expect, Page } from '@playwright/test';
 import { readFileSync } from 'fs';
 import {
     openApp, createFirstPerson, card, cardAction, addRelation, fillPerson,
-    exportTreeJson, importJsonAsNewTree, openTreeActions, runStructure, mergeCreateNewTree } from './helpers.js';
+    exportTreeJson, importJsonAsNewTree, openTreeActions, runStructure, mergeCreateNewTree, chooseExportPrivacy } from './helpers.js';
 
 /** Build a small couple-with-child tree: Jan + Marie, child Petr. */
 async function buildFamily(page: Page): Promise<void> {
@@ -90,7 +90,7 @@ test('GEDCOM export and re-import through the UI preserves names and relations',
     const pwd = page.locator('#export-password-modal');
     await expect(pwd).toBeVisible();
     // Keep full names (persons without a birth date default to "living").
-    await pwd.locator('#export-privacy-mode').selectOption('full');
+    await chooseExportPrivacy(pwd, 'full');
     const [gedDownload] = await Promise.all([
         page.waitForEvent('download'),
         pwd.locator('#export-submit-btn').click(),
@@ -126,7 +126,7 @@ test('focus export writes only the focused branch, not other families', async ({
     await page.evaluate(() => window.Strom.UI.exportFocusedJSON());
     const pwd = page.locator('#export-password-modal');
     await expect(pwd).toBeVisible();
-    await pwd.locator('#export-privacy-mode').selectOption('full');
+    await chooseExportPrivacy(pwd, 'full');
     const [download] = await Promise.all([
         page.waitForEvent('download'),
         pwd.locator('#export-submit-btn').click(),
@@ -147,7 +147,7 @@ test('invalid JSON import shows a readable error and keeps existing data', async
     const toast = page.locator('.toast:not(.toast--progress)');
     await expect(toast).toContainText('The file cannot be read: it is neither GEDCOM nor a Strom backup.');
     await expect(toast.getByRole('button', { name: 'Choose another file' })).toBeVisible();
-    await expect(page.locator('#validation-modal')).toBeHidden();
+    await expect(page.locator('#file-check-modal')).toBeHidden();
     // The app did not crash and the original person is still present.
     await expect(card(page, 'Jan')).toBeVisible();
     expect(await personCount(page)).toBe(1);
@@ -168,7 +168,7 @@ test('garbage GEDCOM import does not crash the app', async ({ page }) => {
 
 test('demo tree can be exported and re-imported with the same person count', async ({ page }) => {
     await openApp(page);
-    await page.getByRole('button', { name: 'Try a sample tree' }).click();
+    await page.getByRole('button', { name: 'Try the small sample' }).click();
     await expect(page.locator('#empty-state')).toBeHidden();
     const demoCount = await personCount(page);
     expect(demoCount).toBeGreaterThan(3);
@@ -228,7 +228,7 @@ test('CSV export downloads a localized person table', async ({ page }) => {
     await page.evaluate(() => window.Strom.UI.exportTargetTreeCsv());
     const pwd = page.locator('#export-password-modal');
     await expect(pwd).toBeVisible();
-    await pwd.locator('#export-privacy-mode').selectOption('full');
+    await chooseExportPrivacy(pwd, 'full');
     const [download] = await Promise.all([
         page.waitForEvent('download'),
         pwd.locator('#export-submit-btn').click(),
@@ -339,7 +339,7 @@ test('plain GEDCOM import clears stale manager intent: the guide offers the open
 
 test('make a tree from the current view creates a separate tree of the shown people', async ({ page }) => {
     await openApp(page);
-    await page.getByRole('button', { name: 'Try a sample tree' }).click();
+    await page.getByRole('button', { name: 'Try the small sample' }).click();
     await expect(card(page, 'Johan')).toBeVisible();
     const treesBefore = await page.evaluate(() => window.Strom.TreeManager.getTrees().length);
     const shown = await page.evaluate(() => window.Strom.TreeRenderer.getVisiblePersonIds().size);
@@ -369,7 +369,7 @@ test('make a tree from the current view creates a separate tree of the shown peo
     expect(count).toBeLessThanOrEqual(shown + 2);   // + possible glue partners
 });
 
-test('post-import health check offers a review when the data has issues (M6)', async ({ page }) => {
+test('after an import with data issues the tree check opens on them (M6)', async ({ page }) => {
     await openApp(page);
     await createFirstPerson(page, 'Seed', 'Person');
     const bad = {
@@ -391,10 +391,8 @@ test('post-import health check offers a review when the data has issues (M6)', a
     await expect(importDialog).toBeVisible();
     await importDialog.getByRole('button', { name: 'Import' }).click();
 
-    const confirm = page.locator('#confirmation-modal');
-    await expect(confirm).toBeVisible();
-    await expect(confirm).toContainText(/checked the imported data|zkontrolovali/i);
-    await confirm.locator('#confirm-ok-btn').click();
-    await expect(page.locator('#tree-validation-modal')).toBeVisible();
-    await expect(page.locator('#tree-validation-modal')).toContainText(/Death date is before birth|before birth/i);
+    // The tree check's report opens on its data issues, no question first (091 D1).
+    await expect(page.locator('#tree-health-modal')).toBeVisible();
+    await expect(page.locator('#confirmation-modal')).not.toHaveClass(/active/);
+    await expect(page.locator('#tree-health-modal')).toContainText(/Death date is before birth|before birth/i);
 });

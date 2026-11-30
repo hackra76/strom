@@ -12,7 +12,7 @@
  */
 
 import { personMedia, personMediaCount } from './media.js';
-import { Partnership, PartnershipId, Person, PersonId, StromData } from './types.js';
+import { HouseId, Partnership, PartnershipId, Person, PersonId, StromData } from './types.js';
 import { personSourceIds } from './model-values.js';
 import { PrivacyMode } from './privacy.js';
 import { getStringsForLang, Language } from './strings.js';
@@ -20,6 +20,7 @@ import { yearOf } from './dates.js';
 import { letterAtStart } from './index-letter.js';
 import { placeAliasMap, variantGroupKey } from './place-groups.js';
 import { placeKey } from './places.js';
+import { findHouse, houseNamedTitle } from './houses.js';
 import { shownNameOrEmpty, shownNameParts } from './person-name.js';
 import { feminineForm, isGapOnlyName } from './surnames.js';
 export { isGapOnlyName };
@@ -30,14 +31,19 @@ import {
 } from './lineage.js';
 import { BookSelectionSpec, lineageSpec } from './book-model.js';
 import { sortRods } from './rods-overview.js';
-import { PERSON_PAGE_DEFAULT_PRIVACY, ProtectedPersonPageTree, dataUrlImageSize, personPageFileName, protectPersonPageTree, type PersonPageOptions } from './person-page.js';
+import { PERSON_PAGE_DEFAULT_PRIVACY, ProtectedPersonPageTree, dataUrlImageSize, personPageFileName, protectPersonPageTree, protectedHouseOutputs, type PersonPageOptions } from './person-page.js';
+import { housePageTitle } from './house-page.js';
 import { ImageChoice, ImageRegistry, RegistryImageKind, SHRINK_CLIP_PX, SHRINK_PHOTO_PX } from './image-registry.js';
+import { poolIdOf, standInOf } from './image-ref.js';
+import { imageMetaOf } from './image-meta.js';
 import type { HistoryPayload, PersonHistoryEnv } from './history.js';
+import type { HouseResearch } from './house-bridge.js';
+import type { HouseMapShots } from './house-map-shot.js';
 
-export type PageKind = 'hub' | 'rod' | 'branch' | 'family' | 'person' | 'index' | 'map' | 'tree' | 'other' | 'persons' | 'ancestors' | 'rodTimeline';
+export type PageKind = 'hub' | 'rod' | 'branch' | 'family' | 'person' | 'index' | 'map' | 'tree' | 'other' | 'persons' | 'ancestors' | 'rodTimeline' | 'house';
 
-/** The four indexes (spec 026 §3.5). */
-export type PageSetIndexKind = 'persons' | 'families' | 'surnames' | 'places';
+/** The indexes (spec 026 §3.5), the houses' after the places (spec 030 §13, only in a set with a house page). */
+export type PageSetIndexKind = 'persons' | 'families' | 'surnames' | 'places' | 'houses';
 
 export interface PageCrumb { slug: string; label: string }
 
@@ -45,7 +51,7 @@ export interface SetPage {
     slug: string;
     kind: PageKind;
     /**
-     * What the page is about: a lineage's id ('rod', 'rodTimeline'), a union's ('family'), a
+     * What the page is about: a lineage's id ('rod', 'rodTimeline'), a union's ('family'), a house's ('house'), a
      * person's ('person', 'branch' and 'ancestors': the starting person), the index's kind
      * ('index'); none for the hub, the tree and the map.
      */
@@ -118,7 +124,25 @@ export interface PageSetOptions {
     now?: Date;
     /** The app's window while the tree's images come (spec 116 §5, PersonPageOptions.imageWait); never a file. */
     imageWait?: PersonPageOptions['imageWait'];
+    /**
+     * The houses (spec 145 T6): pages of their own linked with the people
+     * (default), only a mention of the house without its pages, or none at all.
+     */
+    houses?: PageSetHouses;
+    /** The research's results of the houses, read before the set is built (the house pages show them as a saved file does). */
+    houseResearch?: ReadonlyMap<HouseId, HouseResearch>;
+    /** The cuts of the map of the houses, made before the set is built (spec 145 T3): pictures in the pages, never live tiles. */
+    houseMapShots?: ReadonlyMap<HouseId, HouseMapShots>;
+    /** The pictures of the houses and their towns from the web (spec 145 T8, "Web photos in outputs"; default true). */
+    webPhotos?: boolean;
+    /** The stories of houses in which a living person appears (spec 145 T8; default true): false leaves them out. */
+    houseStoriesLiving?: boolean;
+    /** The houses' locations and maps (spec 145 T10, "House location and map"; default true): false gives the town only. */
+    houseLocations?: boolean;
 }
+
+/** The option Houses of a set (spec 145 T6). */
+export type PageSetHouses = 'pages' | 'mention' | 'none';
 
 /** The groups of the person pages a set carries (1102 §4.4); stories and sources also on the family pages. */
 export interface PageSetGroups {
@@ -143,7 +167,7 @@ export interface PageSetContext {
 
 export interface PageSet {
     spec: BookSelectionSpec;
-    options: Required<Pick<PageSetOptions, 'lang' | 'privacy' | 'families' | 'clips' | 'photos' | 'map' | 'sources' | 'stories' | 'timelines' | 'minimal'>> & { now: Date; groups: PageSetGroups }
+    options: Required<Pick<PageSetOptions, 'lang' | 'privacy' | 'families' | 'clips' | 'photos' | 'map' | 'sources' | 'stories' | 'timelines' | 'minimal' | 'houses'>> & { now: Date; groups: PageSetGroups }
         & Pick<PageSetOptions, 'imageWait'>;
     /** The research's history for the timelines (null: none). */
     history: { payload: HistoryPayload; env?: PersonHistoryEnv } | null;
@@ -160,6 +184,24 @@ export interface PageSet {
     rodSlug: Map<RodId, string>;
     /** The lines' timeline pages (1102 §5). */
     rodTimelineSlug: Map<RodId, string>;
+    /** The pages of the houses with history (spec 030 §13); none: a set built before houses or without one. */
+    houseSlug?: Map<HouseId, string>;
+    /**
+     * The houses with history the set's people lived at, whatever the option
+     * Houses (the dialog offers it by them; spec 145 T6); under 'pages' each
+     * has its page.
+     */
+    houseIds?: ReadonlySet<HouseId>;
+    /** The research's results of the houses (spec 145 T6): read at each house page's drawing (the window adds them as they come). */
+    houseResearch?: ReadonlyMap<HouseId, HouseResearch>;
+    /** The cuts of the map of the houses (spec 145 T3), made before the set. */
+    houseMapShots?: ReadonlyMap<HouseId, HouseMapShots>;
+    /** The house pages show the pictures from the web (spec 145 T8); false: their captions with the links only. */
+    webPhotos?: boolean;
+    /** False: a house page leaves out its story when a living person appears in it (spec 145 T8). */
+    houseStoriesLiving?: boolean;
+    /** False: the house pages give the town only, no location, coordinates or map (spec 145 T10). */
+    houseLocations?: boolean;
     /** Slugs of the indexes and of the map ('' for a page the set does not have). */
     indexSlug: Record<PageSetIndexKind, string>;
     /** The indexes split by letters (1102 §7.4), their letters in order; [] for an index on one page. */
@@ -194,7 +236,7 @@ export const PAGE_SET_ANCESTOR_GENERATIONS = 4;
 /** Fixed slugs (§0.6): the same in every language, stable between saves. */
 export const PAGE_SET_HUB_SLUG = 'uvod';
 export const PAGE_SET_INDEX_SLUGS: Record<PageSetIndexKind, string> = {
-    persons: 'rejstrik-osoby', families: 'rejstrik-rodiny', surnames: 'rejstrik-prijmeni', places: 'rejstrik-obce',
+    persons: 'rejstrik-osoby', families: 'rejstrik-rodiny', surnames: 'rejstrik-prijmeni', places: 'rejstrik-obce', houses: 'rejstrik-domy',
 };
 export const PAGE_SET_MAP_SLUG = 'mapa-obci';
 export const PAGE_SET_OTHER_SLUG = 'dalsi-rodiny';
@@ -372,6 +414,12 @@ function nameOf(tree: StromData, id: PersonId): string {
     return p ? shownNameOrEmpty(p) || '?' : '?';
 }
 
+/** A house's title in the (protected) tree: "Bělokamen čp. 16 · U Prouzalů" (spec 030 §8). */
+function autoHouseTitle(tree: StromData, spec: { place: string; house: string }): string {
+    const house = findHouse(tree, spec.place, spec.house);
+    return house ? houseNamedTitle(house) : `${spec.place} ${spec.house}`.trim();
+}
+
 /** "Fíšek Josef": a person's sort key in the search and the index of people (plain text). */
 export function surnameFirst(p: Person): string {
     const parts = shownNameParts(p);
@@ -477,7 +525,8 @@ export function buildPageSet(data: StromData, spec: BookSelectionSpec, opts: Pag
     const options: PageSet['options'] = {
         lang, privacy: opts.privacy ?? PERSON_PAGE_DEFAULT_PRIVACY, families: opts.families ?? 'pages',
         clips: opts.clips ?? 'full', photos: opts.photos ?? 'full', map: opts.map ?? true,
-        sources, stories, groups, timelines: opts.timelines ?? false, minimal: opts.minimal ?? false, now: opts.now ?? new Date(),
+        sources, stories, groups, timelines: opts.timelines ?? false, minimal: opts.minimal ?? false, houses: opts.houses ?? 'pages',
+        now: opts.now ?? new Date(),
         ...(opts.imageWait ? { imageWait: opts.imageWait } : {}),
     };
     // Ancestors without a depth: the dialog's default (§4.1).
@@ -496,7 +545,7 @@ export function buildPageSet(data: StromData, spec: BookSelectionSpec, opts: Pag
     }
     const tree = prot.tree;
     const index = prot.lineages;
-    const sel = selection(index, lineageSpec(spec));
+    const sel = selection(index, lineageSpec(spec, index));
     const rods = setRods(prot, spec, lang);
     const rodIds = rods.map(r => r.id);
     const whole = spec.kind === 'tree';
@@ -524,9 +573,12 @@ export function buildPageSet(data: StromData, spec: BookSelectionSpec, opts: Pag
     } else if (spec.kind === 'descendants') {
         const name = nameOf(tree, spec.person);
         intro = { slug: uniqueSlug(`potomci-${asciiSlug(name)}`, used), kind: 'branch', id: spec.person, title: S.book.titleDescendants(name), crumbs: [] };
-    } else if (spec.kind === 'persons') {
-        // Chosen people (1102 §4.2): their introduction groups them by line.
-        intro = { slug: uniqueSlug(PAGE_SET_HUB_SLUG, used), kind: 'persons', title: F.selPersons, crumbs: [] };
+    } else if (spec.kind === 'persons' || spec.kind === 'gift' || spec.kind === 'house') {
+        // Chosen people (1102 §4.2): their introduction groups them by line; a person's family tree (spec 093 §10) the same, named after the person;
+        // a house's family (spec 030 §8, the book's pages) after the house.
+        const title = spec.kind === 'gift' ? S.book.titleGift(nameOf(tree, spec.personId))
+            : spec.kind === 'house' ? autoHouseTitle(tree, spec) : F.selPersons;
+        intro = { slug: uniqueSlug(PAGE_SET_HUB_SLUG, used), kind: 'persons', title, crumbs: [] };
     } else if (whole) {
         intro = { slug: uniqueSlug(PAGE_SET_HUB_SLUG, used), kind: 'tree', title: ctx.treeName?.trim() || S.book.title, crumbs: [] };
     } else {
@@ -671,13 +723,31 @@ export function buildPageSet(data: StromData, spec: BookSelectionSpec, opts: Pag
         pages.push({ slug, kind: 'person', id, title: nameOf(tree, id), crumbs, ...(under ? { under } : {}) });
     }
 
-    // The indexes and the map.
-    const indexSlug = {} as Record<PageSetIndexKind, string>;
+    // The houses with history the set's people lived at (spec 030 §13), as outputs show them (houseOutputFilter).
     const startCrumb: PageCrumb = whole ? introCrumb : { slug: intro.slug, label: F.start };
-    const indexLetters: Record<PageSetIndexKind, PageSetIndexLetter[]> = { persons: [], families: [], surnames: [], places: [] };
+    const houseSlug = new Map<HouseId, string>();
+    const houseIds = new Set<HouseId>();
+    const housePages: SetPage[] = [];
+    for (const { house, facts } of protectedHouseOutputs(prot, options.now).houses) {
+        if (!facts.some(f => personSlug.has(f.personId))) continue;
+        houseIds.add(house.id);
+        // Only a mention or no houses (spec 145 T6): no page and no index of houses.
+        if (options.houses !== 'pages') continue;
+        const slug = uniqueSlug(['dum', asciiSlug(house.ref.town), asciiSlug(house.text)].filter(Boolean).join('-'), used);
+        houseSlug.set(house.id, slug);
+        const title = housePageTitle(tree, house, lang);
+        const page: SetPage = { slug, kind: 'house', id: house.id, title, crumbs: [startCrumb, { slug, label: title }] };
+        housePages.push(page);
+        pages.push(page);
+    }
+
+    // The indexes and the map.
+    const indexSlug = { houses: '' } as Record<PageSetIndexKind, string>;
+    const indexLetters: Record<PageSetIndexKind, PageSetIndexLetter[]> = { persons: [], families: [], surnames: [], places: [], houses: [] };
     const letterKeys = indexLetterKeys({ protectedTree: prot, selection: sel, personSlug, familySlug, options });
-    for (const k of ['persons', 'families', 'surnames', 'places'] as const) {
-        const keys = k === 'surnames' ? null : letterKeys[k];
+    for (const k of ['persons', 'families', 'surnames', 'places', 'houses'] as const) {
+        if (k === 'houses' && !housePages.length) continue;
+        const keys = k === 'surnames' || k === 'houses' ? null : letterKeys[k];
         if (!keys) {
             const slug = uniqueSlug(PAGE_SET_INDEX_SLUGS[k], used);
             indexSlug[k] = slug;
@@ -694,6 +764,8 @@ export function buildPageSet(data: StromData, spec: BookSelectionSpec, opts: Pag
         }
         indexSlug[k] = indexLetters[k][0].slug;
     }
+    // A house page stands under the index of houses.
+    for (const p of housePages) p.crumbs.splice(1, 0, { slug: indexSlug.houses, label: F.indexTitle.houses });
     let mapSlug = '';
     if (options.map) {
         mapSlug = uniqueSlug(PAGE_SET_MAP_SLUG, used);
@@ -708,7 +780,12 @@ export function buildPageSet(data: StromData, spec: BookSelectionSpec, opts: Pag
 
     const out: PageSet = {
         spec, options, history: opts.history ?? null, selection: sel, protectedTree: prot, rodIds, rodLabels: labels,
-        pages, bySlug: new Map(pages.map(p => [p.slug, p])), personSlug, familySlug, rodSlug, rodTimelineSlug, indexSlug, indexLetters, minimalIds, mapSlug,
+        pages, bySlug: new Map(pages.map(p => [p.slug, p])), personSlug, familySlug, rodSlug, rodTimelineSlug, houseSlug, houseIds,
+        ...(opts.houseResearch ? { houseResearch: opts.houseResearch } : {}),
+        ...(opts.houseMapShots ? { houseMapShots: opts.houseMapShots } : {}),
+        ...(opts.webPhotos === false ? { webPhotos: false } : {}),
+        ...(opts.houseLocations === false ? { houseLocations: false } : {}),
+        ...(opts.houseStoriesLiving === false ? { houseStoriesLiving: false } : {}), indexSlug, indexLetters, minimalIds, mapSlug,
         introSlug: intro.slug, otherSlug, otherRodIds: small.map(r => r.id), otherAnchor, otherPersonIds, images, searchIndex: [], treeName: ctx.treeName?.trim() ?? '',
     };
     out.searchIndex = buildSearchIndex(out, rods);
@@ -848,7 +925,12 @@ export function pageSetFileName(set: PageSet): string {
             stem = set.protectedTree.living.has(set.spec.person) ? F.fileStem[set.spec.kind] : fileWords(intro?.title ?? '');
             break;
         case 'persons':
+        case 'house':
             stem = F.fileStem.persons;
+            break;
+        case 'gift':
+            // A person's family tree (spec 093 §10): named after the person, unless they are protected.
+            stem = set.protectedTree.living.has(set.spec.personId) ? F.fileStem.persons : fileWords(intro?.title ?? '');
             break;
         case 'tree':
             stem = fileWords(intro?.title ?? '') || F.fileStem.tree;
@@ -888,18 +970,29 @@ const SMALL_BYTES_PER_PX = 0.34;
 /** A reduced copy without a known size: a fraction of the original. */
 const SMALL_UNKNOWN_RATIO = 0.35;
 
-export interface PageSetImage { dataUrl: string; kind: RegistryImageKind; w?: number; h?: number }
+/** `chars`: the image's data URL characters (a pooled image's from the catalog). */
+export interface PageSetImage { dataUrl: string; kind: RegistryImageKind; w?: number; h?: number; chars?: number }
 
-/** The images the set's pages show, each once: portraits and image attachments (photos), excerpts of the cited sources (clips). */
+/**
+ * The images the set's pages show, each once: portraits and image attachments (photos), excerpts of the cited sources (clips).
+ * A pooled image (its reference, or its stand-in) by its catalog entry: its volume and size, not the reference's few
+ * characters (1127: a tree with its photos in the pool was estimated without them).
+ */
 export function pageSetImages(set: PageSet): PageSetImage[] {
     const tree = set.protectedTree.tree;
     const seen = new Set<string>();
     const out: PageSetImage[] = [];
     const add = (dataUrl: string | undefined, kind: RegistryImageKind, w?: number, h?: number): void => {
-        const key = dataUrl?.replace(/\s+/g, '');
-        if (!key || !key.startsWith('data:image/') || seen.has(key)) return;
+        const ref = poolIdOf(dataUrl);
+        const pooled = ref ?? standInOf(dataUrl)?.id;
+        const key = ref ? dataUrl : dataUrl?.replace(/\s+/g, '');
+        if (!key || seen.has(key)) return;
+        const meta = pooled ? imageMetaOf(pooled) : undefined;
+        // A reference says nothing of its type: an image unless the catalog says otherwise.
+        if (!(ref ? !meta || meta.head.startsWith('data:image/') : key.startsWith('data:image/'))) return;
         seen.add(key);
-        out.push({ dataUrl: key, kind, ...(w && h ? { w, h } : {}) });
+        if (meta && !(w && h) && meta.w && meta.h) { w = meta.w; h = meta.h; }
+        out.push({ dataUrl: key, kind, ...(w && h ? { w, h } : {}), ...(pooled ? { chars: meta?.len ?? 0 } : {}) });
     };
     const sources = new Set<string>();
     for (const id of set.personSlug.keys()) {
@@ -920,7 +1013,7 @@ export function pageSetImages(set: PageSet): PageSetImage[] {
 /** Bytes of one image in the file under a choice. */
 function imageBytes(img: PageSetImage, choice: ImageChoice): number {
     if (choice === 'none') return 0;
-    const full = img.dataUrl.length;
+    const full = img.chars ?? img.dataUrl.length;
     if (choice === 'full') return full;
     const max = img.kind === 'clip' ? SHRINK_CLIP_PX : SHRINK_PHOTO_PX;
     if (!img.w || !img.h) return Math.round(full * SMALL_UNKNOWN_RATIO);
@@ -964,7 +1057,7 @@ export function estimatePageSetSize(set: PageSet, opts: { clips?: ImageChoice; p
     let text = SHELL_BYTES + set.searchIndex.length * SEARCH_ENTRY_BYTES;
     for (const page of set.pages) {
         switch (page.kind) {
-            case 'person': text += PERSON_PAGE_BYTES; break;
+            case 'person': case 'house': text += PERSON_PAGE_BYTES; break;
             case 'family': text += FAMILY_PAGE_BYTES; break;
             case 'rod': case 'branch': case 'hub': case 'tree': case 'persons': case 'ancestors': {
                 const rod = page.kind === 'rod' && page.id ? set.protectedTree.lineages.rods.get(page.id as RodId) : undefined;
@@ -1099,6 +1192,7 @@ export interface PageSetFolders {
     families: string;
     persons: string;
     timelines: string;
+    houses: string;
     index: string;
     images: string;
     files: string;
@@ -1106,10 +1200,10 @@ export interface PageSetFolders {
 
 /** The folders of a set of files, in the file's language. */
 export const PAGE_SET_FOLDERS: Record<Language, PageSetFolders> = {
-    cs: { rods: 'rody', families: 'rodiny', persons: 'osoby', timelines: 'casove-osy', index: 'rejstrik', images: 'obrazky', files: '_soubory' },
-    en: { rods: 'lines', families: 'families', persons: 'people', timelines: 'timelines', index: 'index', images: 'images', files: '_files' },
-    de: { rods: 'stammlinien', families: 'familien', persons: 'personen', timelines: 'zeitleisten', index: 'register', images: 'bilder', files: '_dateien' },
-    pl: { rods: 'rody', families: 'rodziny', persons: 'osoby', timelines: 'osie-czasu', index: 'indeks', images: 'obrazy', files: '_pliki' },
+    cs: { rods: 'rody', families: 'rodiny', persons: 'osoby', timelines: 'casove-osy', houses: 'domy', index: 'rejstrik', images: 'obrazky', files: '_soubory' },
+    en: { rods: 'lines', families: 'families', persons: 'people', timelines: 'timelines', houses: 'houses', index: 'index', images: 'images', files: '_files' },
+    de: { rods: 'stammlinien', families: 'familien', persons: 'personen', timelines: 'zeitleisten', houses: 'haeuser', index: 'register', images: 'bilder', files: '_dateien' },
+    pl: { rods: 'rody', families: 'rodziny', persons: 'osoby', timelines: 'osie-czasu', houses: 'domy', index: 'indeks', images: 'obrazy', files: '_pliki' },
 };
 
 export function pageSetFolders(set: Pick<PageSet, 'options'>): PageSetFolders {
@@ -1132,6 +1226,7 @@ export function pageSetPath(set: Pick<PageSet, 'introSlug' | 'bySlug' | 'rodSlug
         case 'rodTimeline': return `${f.timelines}/${(page.id && set.rodSlug.get(page.id as RodId)) || slug}.html`;
         case 'index': return `${f.index}/${slug.replace(/^rejstrik-/, '')}.html`;
         case 'map': return `${f.index}/${slug}.html`;
+        case 'house': return `${f.houses}/${slug}.html`;
         default: return `${f.rods}/${slug}.html`;
     }
 }

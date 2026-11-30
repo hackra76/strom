@@ -20,6 +20,7 @@ import { LAST_FOCUSED } from '../model-values.js';
 import { TreeManager } from '../tree-manager.js';
 import { AuditLogManager } from '../audit-log.js';
 import { DataManager } from '../data.js';
+import { hasNumberedHouse } from '../houses.js';
 import { countFamilies } from '../ged-exporter.js';
 import { strings, getCurrentLanguage } from '../strings.js';
 import { formatFileSize, formatRelativeDateTime } from '../format.js';
@@ -72,7 +73,7 @@ export interface TreeActionRow {
     next?: boolean;
 }
 
-export type TreeActionGroupKey = 'overview' | 'research' | 'settings' | 'structure' | 'manage' | 'delete' | 'trees';
+export type TreeActionGroupKey = 'sample' | 'overview' | 'research' | 'settings' | 'structure' | 'manage' | 'delete' | 'trees';
 
 export interface TreeActionGroup {
     key: TreeActionGroupKey;
@@ -176,7 +177,16 @@ export const treeActionsMethods = uiModule({
         const exportRows: TreeActionRow[] = by.export
             ? [{ key: 'export', label: s.export, run: () => this.showExportDialogFromManager(id) }] : [];
 
+        // Houses… only for a tree with a numbered house (spec 030 §1); a read-only tree has it too (followed live,
+        // locked, a preview: the window shows read-only, 1127), the only row of its Settings group then.
+        const housesRows: TreeActionRow[] = isActive && hasNumberedHouse(DataManager.getData())
+            ? [{ key: 'houses', label: strings.houses.menu, run: () => this.showHousesWindow({ parent }) }] : [];
+
+        // A newer version of a sample tree known here (spec 143 §2): its update first, in Manage trees only.
+        const newerSample = source === 'manager' && editable && tree.sample ? this.showcaseNewerVersion(id) : null;
         const groups: TreeActionGroup[] = [
+            ...(newerSample ? [{ key: 'sample' as const, rows: [{ key: 'sampleUpdate', label: strings.sample.updateMenu(newerSample), editOnly: true,
+                run: () => void this.updateShowcase(id) }] }] : []),
             ...(by.structureFirst ? [{ key: 'structure' as const, rows: [...structureRows, ...exportRows] }] : []),
             { key: 'overview', rows: [
                 { key: 'overview', label: strings.treeOverview.menu, run: () => void this.showTreeOverview(id, { parent }) },
@@ -212,9 +222,10 @@ export const treeActionsMethods = uiModule({
                 { key: 'lifeline', label: s.lifelineDefaults, value: lifelineDefaultsSummary(id), editOnly: true, run: () => this.showLifelineDefaultsDialog(id, parent) },
                 ...(isActive ? [
                     { key: 'places', label: strings.map.placesMenu, editOnly: true, run: () => this.showPlacesManager(undefined, parent) },
+                    ...housesRows,
                     { key: 'surnames', label: strings.surnames.menu, editOnly: true, run: () => this.showSurnamesDialog(parent) },
                 ] : []),
-            ] : [] },
+            ] : housesRows },
             ...(by.structureFirst ? [] : [{ key: 'structure' as const, rows: structureRows }]),
             { key: 'manage', rows: editable ? [
                 { key: 'visibility', label: tree.isHidden ? s.showTree : s.hideTree, editOnly: true, run: () => void this.toggleTreeVisibility(id) },

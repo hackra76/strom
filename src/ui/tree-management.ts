@@ -30,6 +30,8 @@ import { strings, getCurrentLanguage } from '../strings.js';
 import { formatRelativeDateTime, formatTreeSize } from '../format.js';
 import { pendingMergeHasTarget, pendingMergeSourceName, pendingMergeTreeId } from '../tree-row.js';
 import { treeOrigin } from './tree-origin.js';
+import { sampleTagHtml, sampleTagElement } from './sample-tag.js';
+import { formatFlexDate } from '../dates.js';
 import { parseGedcom, convertToStrom, GedcomConversionResult } from '../ged-parser.js';
 import {
     validateJsonImport,
@@ -65,6 +67,7 @@ import { forgetTreeMaterials } from './materials-ui.js';
 import { updateDefaultFocusButtons } from './default-focus.js';
 import { inDeviceMode, deviceTreesNotHere } from './device-mode-ui.js';
 import { deviceTreeTextHtml } from './device-start-ui.js';
+import { showcaseTryDesc } from './showcase-open-ui.js';
 
 /** Room (px) a row menu needs beside ⋯ to show a useful part of its rows. */
 const TREE_MENU_MIN_ROOM = 240;
@@ -189,6 +192,26 @@ export const treeManagementMethods = uiModule({
         }
     },
 
+    /** The toolbar's "Sample" tag after the open tree's name (spec 143 §1); none for another tree. */
+    setCurrentTreeTag(tree: TreeMetadata | null | undefined): void {
+        const tagEl = document.getElementById('current-tree-tag');
+        if (!tagEl) return;
+        const html = sampleTagHtml(tree);
+        if (tagEl.innerHTML !== html) tagEl.innerHTML = html;
+        tagEl.hidden = !html;
+    },
+
+    /** The switcher's list is wide (340 px): research marks, or a sample's tag beside a name. */
+    treeSwitcherWide(): boolean {
+        return this.treeSwitcherMarksShown() || TreeManager.getVisibleTrees().some(t => !!TreeManager.sampleKindOf(t.id));
+    },
+
+    /** A showcase's date as a date of the UI's language ("1. 11. 2026", "1 Nov 2026"); the ISO day when unreadable. */
+    sampleAsOfText(asOf: string): string {
+        const day = /^\d{4}-\d{2}-\d{2}/.exec(asOf)?.[0] ?? asOf;
+        return formatFlexDate(day) || day;
+    },
+
     /**
      * Update tree switcher display
      */
@@ -210,6 +233,7 @@ export const treeManagementMethods = uiModule({
             if (nameEl) {
                 nameEl.textContent = currentName || '…';
             }
+            this.setCurrentTreeTag(null);
 
             if (dropdown) {
                 let html = '';
@@ -259,6 +283,8 @@ export const treeManagementMethods = uiModule({
             // A phone's Research screen names its own tree (the tree under it may be another, or none yet).
             nameEl.textContent = this.phoneResearchTreeName() || activeTree?.name || '…';
         }
+        // A sample tree's tag after its name (spec 143 §1); not when a phone's Research screen names another tree.
+        this.setCurrentTreeTag(this.phoneResearchTreeName() ? null : activeTree);
         // A merge not sent to the tree's research yet, quietly beside the switcher (spec 134 11b).
         this.listenForMergeHold();
         const holdEl = document.getElementById('tree-switcher-hold');
@@ -302,14 +328,17 @@ export const treeManagementMethods = uiModule({
                     <span class="tree-item-check">${isActive ? iconSvg('check') : ''}</span>
                     <span class="tree-item-name" title="${this.escapeHtml(title ? `${tree.name}\n${title}` : tree.name)}">${this.escapeHtml(tree.name)}</span>
                     ${this.treeSwitcherKindHtml(tree)}
+                    ${sampleTagHtml(tree)}
                     ${this.treeHoldText(tree) ? `<span class="tree-item-hold">${this.escapeHtml(this.treeHoldText(tree))}</span>` : ''}
                     ${this.treeSwitcherMarksHtml(tree)}
                 </div>
             `;
         }
         // The browser keeps the page from the research programs: said once, above Manage trees.
-        if (this.otherResearchEnabled()) html += this.treeSwitcherBlockedHtml();
-        dropdown.classList.toggle('with-research', this.treeSwitcherMarksShown());
+        // View mode (spec 153 §6): the trees only — no import, new tree or Manage trees.
+        const browse = DataManager.isBrowse();
+        if (this.otherResearchEnabled() && !browse) html += this.treeSwitcherBlockedHtml();
+        dropdown.classList.toggle('with-research', this.treeSwitcherWide());
 
         // The switcher is trees only: view/tree actions live in the ⋯ actions
         // menu (desktop) and the mobile "More" sheet (≤1024px). Import… makes a
@@ -321,7 +350,7 @@ export const treeManagementMethods = uiModule({
             ${this.phoneResearchActive() ? `<div class="tree-switcher-quiet" id="tree-switcher-no-load">${this.escapeHtml(strings.deviceResearch.switchNoLoad)}</div>` : ''}
             <div class="tree-switcher-quiet" id="tree-switcher-not-here">${this.escapeHtml(deviceTreesNotHere())}</div>
         `;
-        else html += `
+        else if (!browse) html += `
             <div class="tree-switcher-divider"></div>
             <div class="tree-switcher-action edit-only" id="tree-switcher-import" role="menuitem" tabindex="0" onclick="window.Strom.UI.treeSwitcherImport()">
                 ${strings.treeSwitcher.import}
@@ -345,6 +374,24 @@ export const treeManagementMethods = uiModule({
         this.refreshTreeSwitcherDot();
     },
 
+    /**
+     * ⋯ in view mode (spec 153 §6): Anniversaries · Lists of people · Materials · Sources, then the outputs,
+     * the overview, help and Settings (the hiding in CSS, body.browse-mode); under the View mode row the
+     * quiet note "The tree follows the research." while it does (§5). Back in editing, today's order.
+     */
+    syncBrowseActionsMenu(): void {
+        const browse = DataManager.isBrowse();
+        const note = document.getElementById('actions-browse-follow');
+        if (note) note.hidden = !(browse && DataManager.isLiveFollowing());
+        const ann = document.getElementById('actions-ann-row');
+        const sources = document.getElementById('actions-sources-row');
+        const materials = document.getElementById('actions-materials-row');
+        const lists = document.getElementById('actions-lists-row');
+        if (!ann || !sources || !materials || !lists) return;
+        // Editing: Anniversaries · Sources · Materials · Lists; view mode: Anniversaries · Lists · Materials · Sources.
+        if (browse) { ann.after(lists); lists.after(materials); materials.after(sources); }
+        else { ann.after(sources); sources.after(materials); materials.after(lists); }
+    },
     /**
      * Refresh the anniversaries signal on whichever action trigger is visible:
      * a dot on the desktop ⋯ button and the mobile bottom-bar "More" tab, plus
@@ -399,18 +446,25 @@ export const treeManagementMethods = uiModule({
             }
         }
         const sourcesRow = document.getElementById('actions-sources-row');
-        if (sourcesRow) sourcesRow.style.display = this.isSourcesMenuOffered() ? '' : 'none';
+        if (sourcesRow) {
+            const offered = this.isSourcesMenuOffered();
+            sourcesRow.style.display = offered ? '' : 'none';
+            // A file in View mode hides the ⋯ rows wholesale (body.view-mode): this one comes back to read.
+            sourcesRow.classList.toggle('vw-file-row', offered && DataManager.isBrowseFromFile());
+        }
         // Materials with their count: a tree without a research that lists them (spec 102 §1).
         const materialsRow = document.getElementById('actions-materials-row');
         if (materialsRow) {
             const on = this.isMaterialsMenuOffered();
             materialsRow.style.display = on ? '' : 'none';
-            const n = on ? this.materialsAppCount() : 0;
+            const n = on ? this.materialsMenuCount() : 0;
             const val = document.getElementById('actions-materials-count');
             if (val) val.textContent = on ? n.toLocaleString(getCurrentLanguage()) : '';
             if (on) materialsRow.setAttribute('aria-label', `${strings.materials.menu} ${n.toLocaleString(getCurrentLanguage())}`);
             else materialsRow.removeAttribute('aria-label');
         }
+        // View mode (spec 153 §6): its own set of rows and "The tree follows the research.".
+        this.syncBrowseActionsMenu();
         // Strom Research "New" label on its menu row.
         this.refreshResearchNewMarker();
         this.refreshUndoRedoToolbar();
@@ -503,7 +557,6 @@ export const treeManagementMethods = uiModule({
      */
     closeActionsMenu(): void {
         this.closeActionsSubmenu();
-        this.closeResearchTrialNote();
         const dropdown = document.getElementById('actions-menu-dropdown');
         if (dropdown?.classList.contains('active')) this.exportReminderClosed();
         dropdown?.classList.remove('active');
@@ -698,6 +751,8 @@ export const treeManagementMethods = uiModule({
      * without a way to manage sources they already have.
      */
     isSourcesMenuOffered(): boolean {
+        // View mode (spec 153 §6), of the own app or of a file: the catalog to read, when the tree has a source.
+        if (DataManager.isBrowse()) return Object.keys(DataManager.getData().sources ?? {}).length > 0;
         if (DataManager.isReadOnly()) return false;
         const any = Object.keys(DataManager.getData().sources ?? {}).length > 0;
         // A followed tree: read-only, with deleting through its research (spec 117 §1), when that is offered.
@@ -710,7 +765,14 @@ export const treeManagementMethods = uiModule({
     },
     /** The Actions menu's Materials (a tree without a research that lists them; spec 102 §1). */
     isMaterialsMenuOffered(): boolean {
+        // View mode (spec 153 §6): here also beside a research (its menu is not offered), when there are any.
+        if (DataManager.isBrowse()) return this.materialsWindowOn() && this.materialsMenuCount() > 0;
         return this.materialsWindowOn() && !this.materialsListOn();
+    },
+    /** The number on ⋯ › Materials: the tree's files, in view mode the research's listed ones beside a research. */
+    materialsMenuCount(): number {
+        if (DataManager.isBrowse() && this.materialsListOn()) return this.materialsTotalCount() ?? 0;
+        return this.materialsAppCount();
     },
     /** ⋯ › Materials: the tree's own files (spec 102 §1). */
     treeActionMaterials(): void {
@@ -788,19 +850,22 @@ export const treeManagementMethods = uiModule({
             { rows: trees.map(tree => {
                 const marks = this.treeSheetMarks(tree);
                 const sub = [this.treeKindLabel(tree), this.treeHoldText(tree)].filter(Boolean).join(' \u00b7 ');
+                const tag = sampleTagElement(tree);
                 return {
                     label: tree.name,
                     ...(sub ? { sub } : {}),
+                    ...(tag ? { tag } : {}),
                     active: tree.id === activeId,
                     treeId: tree.id,
                     extra: marks?.extra,
                     run: () => { if (tree.id !== activeId) void this.switchToTree(tree.id); },
                 };
             }) },
-            { divider: true, lead: blocked, rows: [
+            // View mode (spec 153 §6): the trees only.
+            ...(DataManager.isBrowse() ? [] : [{ divider: true, lead: blocked, rows: [
                 ...(DataManager.isReadOnly() ? [] : [{ label: strings.treeSwitcher.import, id: 'tree-sheet-import', run: () => this.showImportDialog() }]),
                 { label: strings.treeManager.manageTreesTitle, value: '\u203a', run: () => this.showTreeManagerDialog() },
-            ] },
+            ] }]),
         ]);
         // The other trees' research state: asked now unless fresh.
         this.kickOtherResearch();
@@ -1014,6 +1079,7 @@ export const treeManagementMethods = uiModule({
             // Status as text chips; the open tree's row also has the selection's fill and line (Linka).
             const badges =
                 (isActive ? `<span class="tree-badge active-badge">${esc(s.opened)}</span>` : '') +
+                (TreeManager.sampleKindOf(tree.id) ? `<span class="tree-badge tree-badge--sample" title="${esc(strings.sample.tagTitle)}">${esc(strings.sample.tag)}</span>` : '') +
                 (tree.isLocked ? `<span class="tree-badge">${esc(s.lockedBadge)}</span>` : '') +
                 (tree.isHidden ? `<span class="tree-badge">${esc(s.hiddenBadge)}</span>` : '');
             // Every tree the same facts, all from the tree index (spec 139 §7.2): no tree's data is read here.
@@ -1023,6 +1089,8 @@ export const treeManagementMethods = uiModule({
                 esc(st.couples(tree.partnershipCount)),
                 `<span class="tree-manager-item-size">${esc(formatTreeSize(tree.sizeBytes, lang))}</span>`,
                 ...(Number.isFinite(edited) ? [esc(strings.treeActions.edited(formatRelativeDateTime(edited, lang)))] : []),
+                // The showcase's data is as of its snapshot ("as of 1 Nov 2026").
+                ...(tree.sample ? [esc(strings.sample.asOf(this.sampleAsOfText(tree.sample.asOf)))] : []),
             ].join(' · ');
             const pending = (underTree.get(tree.id) ?? []).map(session => `
                 <div class="tree-manager-item-pending" data-session-id="${esc(session.id)}">
@@ -1490,6 +1558,8 @@ export const treeManagementMethods = uiModule({
         if (introEl) {
             introEl.style.display = showIntro ? 'block' : 'none';
         }
+        const showcaseDesc = document.getElementById('new-tree-showcase-desc');
+        if (showcaseDesc) showcaseDesc.textContent = showcaseTryDesc(this.appMode === 'embedded');
 
         document.getElementById('new-tree-menu-modal')?.classList.add('active');
     },

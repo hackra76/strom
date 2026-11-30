@@ -9,7 +9,7 @@ import { StorageManager } from '../storage.js';
 import { expandImageText } from '../image-expand.js';
 import {
     buildFanModel, buildFanSvg, buildFanPosterSvg, fanPosterGeometry, FanModel, FOCUS_R, RING_W, ancestorRingRadii,
-    fanPortraitPeople, fanPrintPortraitMinPx, FAN_PORTRAIT_MIN_PX, FAN_PORTRAIT_MIN_MM,
+    fanPortraitPeople, fanPrintPortraitMinPx, FAN_PORTRAIT_MIN_PX, FAN_PORTRAIT_MIN_MM, FAN_SVG_TEXT_FLOOR_PX,
 } from '../fan-chart.js';
 import { FAN_PALETTES, fanLineColor, fanPalette } from '../fan-colors.js';
 import { estimateFanMeasure as estimate, fanScreenSizes } from '../fan-labels.js';
@@ -251,6 +251,50 @@ describe('buildFanPosterSvg', () => {
     });
 });
 
+describe('fan poster under "Hide others" (098 §11b, 1128)', () => {
+    // The father's side hidden: its names must not reach the poster (sectors, titles, legend, counts).
+    const fam = () => data([
+        person('me', 'male', ['f', 'm'], { firstName: 'Teodor', lastName: 'Pětikvět' }),
+        person('f', 'male', ['ff', 'fm'], { firstName: 'Kvirin', lastName: 'Pastvinář', birthDate: '1901', deathDate: '1971' }),
+        person('m', 'female', ['mf', 'mm'], { firstName: 'Rozálie', lastName: 'Pětikvětová', birthDate: '1906', deathDate: '1982' }),
+        person('ff', 'male', [], { firstName: 'Bonifác', lastName: 'Pastvinář' }),
+        person('fm', 'female', [], { firstName: 'Ludmila', lastName: 'Bodláčková' }),
+        person('mf', 'male', [], { firstName: 'Vendelín', lastName: 'Pětikvět' }),
+        person('mm', 'female', [], { firstName: 'Apolena', lastName: 'Šuplátková' }),
+    ]);
+    const hidden = ['Kvirin', 'Bonifác', 'Ludmila', 'Pastvinář', 'Bodláčková', '1901'];
+    const keepOnly = new Set(['m', 'mf', 'mm'] as PersonId[]);
+
+    for (const colorMode of ['gender', 'line', 'rod'] as const) {
+        it(`${colorMode}: no name of a hidden person anywhere, their sectors outlines; without it every name`, () => {
+            const model = buildFanModel(fam(), 'me' as PersonId, 3)!;
+            const opts = { ...svgOpts, editable: false, measure: estimate, colorMode, mmPerPx: 0.1 };
+            const all = buildFanPosterSvg(model, opts, { viewLabel: 'Fan' });
+            const kept = buildFanPosterSvg(model, { ...opts, keepOnly }, { viewLabel: 'Fan' });
+            for (const name of ['Kvirin', 'Bonifác', 'Ludmila', 'Rozálie', 'Vendelín', 'Apolena']) expect(all).toContain(name);
+            for (const name of hidden) expect(kept).not.toContain(name);
+            for (const name of ['Rozálie', 'Vendelín', 'Apolena', 'Teodor']) expect(kept).toContain(name);
+            const off = [...kept.matchAll(/data-fan-off="(a\d+)"/g)].map(m => m[1]).sort();
+            expect(off).toEqual(['a2', 'a4', 'a5'].sort());
+            expect(all).not.toContain('data-fan-off');
+            // The poster's size follows the text it carries.
+            const g = fanPosterGeometry(model, { viewLabel: 'Fan' }, { colorMode, measure: estimate, keepOnly });
+            expect(kept).toContain(`width="${g.width.toFixed(2)}" height="${g.height.toFixed(2)}"`);
+        });
+    }
+
+    it('rod: the counts of the legend count the drawn people only', () => {
+        const model = buildFanModel(fam(), 'me' as PersonId, 3)!;
+        const opts = { ...svgOpts, editable: false, measure: estimate, colorMode: 'rod' as const };
+        const legend = (svg: string) => /<g class="fan-poster-legend"[\s\S]*?<\/g>/.exec(svg)?.[0] ?? '';
+        const kept = legend(buildFanPosterSvg(model, { ...opts, keepOnly }, {}));
+        expect(kept).not.toMatch(/Pastvin/);
+        const counts = [...kept.matchAll(/· (\d+)×/g)].reduce((n, m) => n + Number(m[1]), 0);
+        // The focus and the three kept people.
+        expect(counts).toBe(4);
+    });
+});
+
 describe('fanPosterGeometry (tile skipping)', () => {
     const model = () => buildFanModel(data([
         person('me', 'male', ['f']), person('f', 'male'),
@@ -457,6 +501,54 @@ describe('ten rings', () => {
         console.log(`[fan perf] 10 rings full: ${best.toFixed(1)} ms normalized (${measured.toFixed(1)} ms, machine ×${machineFactor(cal, REFERENCE_MS).toFixed(2)})`);
         expect(best).toBeLessThan(BUDGET_MS);
     }, 30_000);
+});
+
+describe('the poster as an SVG file names every ancestor (1129)', () => {
+    /** The label part of each ancestor sector (before its title), by Kekulé number. */
+    function sectorTexts(svg: string): Map<number, string> {
+        const out = new Map<number, string>();
+        for (const g of svg.split('<g class="fan-sector').slice(1)) {
+            const a = Number(/data-fan-ahnentafel="(\d+)"/.exec(g)?.[1]);
+            if (a) out.set(a, g.split('<title>')[0]);
+        }
+        return out;
+    }
+    const opts = { esc, editable: false, addParentLabel: '', measure: estimate, mmPerPx: 0.26 };
+
+    it('ten rings of a half fan: the file names rings 9 and 10 too, print leaves them to the title; the rest as in print', () => {
+        const m = buildFanModel(pedigree(10), 'a1' as PersonId, { generations: 10, shape: 'half' })!;
+        const print = sectorTexts(buildFanPosterSvg(m, opts, {}));
+        const fileSvg = buildFanPosterSvg(m, { ...opts, textFloor: FAN_SVG_TEXT_FLOOR_PX }, {});
+        const file = sectorTexts(fileSvg);
+        expect(file.size).toBe(2046);
+        for (const [a, body] of file) {
+            expect(body, `a${a}`).toContain('<text');
+            const g = Math.floor(Math.log2(a));
+            if (g <= 8) expect(print.get(a), `a${a}`).toBe(body);
+            else expect(print.get(a), `a${a}`).not.toContain('<text');
+        }
+        // The outer ring's names: whole names, at least a pixel of the poster (font sizes in fan units = px / 3).
+        const outer = [...file].filter(([a]) => a >= 1024).map(([, b]) => b);
+        for (const b of outer) {
+            for (const [, fs] of b.matchAll(/font-size="([\d.]+)"/g)) expect(Number(fs) * 3).toBeGreaterThanOrEqual(FAN_SVG_TEXT_FLOOR_PX - 0.02);
+        }
+        expect(outer.filter(b => /Bohumil|Anna/.test(b)).length).toBe(1024);
+    });
+
+    it('the arc names of rings 1–3 on their rails by href and xlink:href (viewers of SVG 1.1)', () => {
+        const m = buildFanModel(pedigree(3), 'a1' as PersonId, { generations: 3, shape: 'half' })!;
+        const svg = buildFanPosterSvg(m, { ...opts, textFloor: FAN_SVG_TEXT_FLOOR_PX }, {});
+        expect(svg).toContain('xmlns:xlink="http://www.w3.org/1999/xlink"');
+        const paths = [...svg.matchAll(/<textPath ([^>]*)>([^<]*)</g)];
+        expect(paths.length).toBeGreaterThan(0);
+        for (const [, attrs, text] of paths) {
+            const href = /\bhref="(#[^"]+)"/.exec(attrs)![1];
+            expect(attrs).toContain(`xlink:href="${href}"`);
+            expect(svg).toContain(`<path id="${href.slice(1)}"`);
+            expect(text.trim()).not.toBe('');
+        }
+        for (const a of [2, 3, 4, 5, 6, 7]) expect(sectorTexts(svg).get(a), `a${a}`).toMatch(/<text/);
+    });
 });
 
 describe('pedigree collapse (spec 029 §7)', () => {

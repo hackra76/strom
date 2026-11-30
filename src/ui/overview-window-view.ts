@@ -11,14 +11,14 @@
  */
 
 import type { PersonId, ResearchHypothesis } from '../types.js';
-import type { LiveDirection, LiveWaiting } from '../research-link.js';
+import type { LiveDirection, LiveStatus, LiveWaiting } from '../research-link.js';
 import { researchSchemeUrl, researchTaskRef, RESEARCH_LINK_ACTIONS, type ResearchLinkAction, type ResearchLinkParams } from '../research-link.js';
 import { announcedResearchScheme } from '../research-device.js';
 import type { DirectionMove } from '../research-directions.js';
 import type { DirectionStateDo, TaskOrderDo } from '../research-directions-write.js';
 import type { FollowView } from '../live-follow-prefs.js';
 import { PLACES_ANSWER_FEATURE, PLACES_UNDO_FEATURE } from '../places-bridge.js';
-import { todoWaiting } from '../research-waiting.js';
+import { sameWaitingScope, todoWaiting, type WaitingScope } from '../research-waiting.js';
 import { replacePendingHypotheses, type PendingHypothesis } from '../research-hypothesis-wait.js';
 import { setAcceptBatch, type AcceptBatch } from '../research-hypothesis-waiting.js';
 import { moveQueueItemFirst, noteQueueRev, placeQueueItemInLists, onQueueListsChange, readQueuePage, resetQueueLists, setQueueRemote } from '../research-queue-pages.js';
@@ -32,10 +32,15 @@ import { setOverviewOwnWindow } from './research-overview-ui.js';
 import { openResearchBusy, type OpenBusyResult } from './research-open-busy.js';
 import { askMainWindow, followLiveFromWindow } from './overview-window-follow.js';
 import { activatedElement } from './busy.js';
+import { setMirroredResearchStatus } from './research-sync-ui.js';
 import type { ResearchLinkKind } from './research-ui.js';
 import { auditRefusalOf, auditResearchUnavailable, setWaitingAuditState } from './waiting-task-ui.js';
 import { asAuditPreview } from '../research-audit.js';
 import { readAsideOutcome, type AsideDo, type AsideOutcome } from '../research-aside.js';
+import {
+    readImportAskOutcome, readImportAskWritten, sanitizeImportAskPreview,
+    type ImportAskDo, type ImportAskOutcome, type ImportAskPreview, type ImportAskWritten,
+} from '../research-import-ask.js';
 import type { GroupRetryResult, WaitingAuditPreviewResult, WaitingAuditResult, WaitingFileResult, WaitingRetryResult } from '../research-waiting-write.js';
 import { itemKey } from './waiting-images-ui.js';
 import { SECTION_PREFS_EVENT, sectionPrefs, watchSectionPrefsStorage } from './live-section-prefs.js';
@@ -49,7 +54,7 @@ import type { RowNote } from './waiting-row-notes.js';
 import type { RowBusyView } from './row-busy.js';
 import { taskOrderOutcomeOf, type TaskOrderOutcome, type TaskOrderWrite } from './research-offline-ui.js';
 import {
-    OVERVIEW_ACTIONS_TO_MAIN, emptyOverviewExtras, overviewSessionFromData, readOverviewState,
+    OVERVIEW_ACTIONS_TO_MAIN, emptyOverviewExtras, overviewSessionFromData, overviewStatusFrom, readOverviewState,
     type OverviewAction, type OverviewActionId, type OverviewResearchState,
 } from '../windows/overview-window.js';
 
@@ -127,6 +132,11 @@ export function overviewWindowDrawn(state: OverviewResearchState, prev: LiveSess
         const rec = s as unknown as Record<string, unknown>;
         const old = prev as unknown as Record<string, unknown>;
         for (const k of VIEW_FIELDS) rec[k] = old[k];
+        // A new scope of Awaiting action (spec 150): the section shown, its place groups unfolded.
+        if (s.waitingScope && !sameWaitingScope(prev.waitingScope, s.waitingScope)) {
+            s.overviewShown.add('waiting');
+            for (const key of [...s.waitingView.open.keys()]) if (key.startsWith('group:')) s.waitingView.open.delete(key);
+        }
         fresh = s.waiting.filter(w => !s.seenWaiting.has(w.id));
         for (const w of fresh) s.seenWaiting.add(w.id);
     }
@@ -202,6 +212,11 @@ export function overviewWindowOverrides(port: OverviewWindowPort, read: () => Ov
         },
         // The tree's "Verifying" as the main window's snapshot says it: Stop asked there, the bulk dialog opened there.
         treeVerifyNow() { return extras().verify ?? null; },
+        // The houses of What the research knows (spec 145 T9 §7) as the main window read them; a house's page there.
+        knowsHousesNow() { return extras().houses ?? []; },
+        openHouse(id: string, _parent?: string, opts: { section?: string } = {}): void {
+            run('open-house', { houseId: id, ...(opts.section === 'unknown' ? { section: 'unknown' as const } : {}) });
+        },
         /**
          * Stop written by the main window (its bridge): the button here says the work until its outcome (§11.2);
          * nothing heard of the main window for 10 s: "The main Strom window does not respond."
@@ -268,6 +283,7 @@ export function overviewWindowOverrides(port: OverviewWindowPort, read: () => Ov
         setLiveFollowView(view: FollowView): void { run('follow-view', { view }); },
         setFollowedRun(id: string | null): void { if (id) run('follow-run', { run: id }); },
         async toggleResearchLive(): Promise<void> { run('turn-on'); },
+        async startResearchLive(): Promise<void> { run('turn-on'); },
         overviewShowPerson(id: PersonId): void { run('show-person', { personId: id }); },
         startPersonHighlight(_kind: string, label: string, ids: PersonId[], _recount?: unknown, opts?: { quiet?: boolean }): void {
             const args = { title: label, personIds: [...ids] };
@@ -363,6 +379,17 @@ export function overviewWindowOverrides(port: OverviewWindowPort, read: () => Ov
             if (out.ok || out.gone) s.waiting = s.waiting.filter(x => x.id !== w.id);
             return out;
         },
+        // "Did this come from a family tree?" (1127): read and written by the main window (its toast, its tree loaded again).
+        async readImportAskItem(_s: LiveSession, w: LiveWaiting): Promise<ImportAskOutcome<ImportAskPreview>> {
+            const r = await port.ask('waiting-import', { itemId: w.id, do: 'preview' }, OVERVIEW_ANSWER_WAIT_MS);
+            return readImportAskOutcome(r, sanitizeImportAskPreview) ?? { ok: false, text: strings.busy.mainWindowSilent, retry: true, tone: 'danger' };
+        },
+        async writeImportAskAnswer(this: UIClass, s: LiveSession, w: LiveWaiting, what: ImportAskDo): Promise<ImportAskOutcome<ImportAskWritten>> {
+            const r = await port.ask('waiting-import', { itemId: w.id, do: what }, OVERVIEW_ANSWER_WAIT_MS);
+            const out = readImportAskOutcome(r, readImportAskWritten) ?? { ok: false, text: strings.busy.mainWindowSilent, retry: true, tone: 'danger' };
+            if (out.ok || out.gone) s.waiting = s.waiting.filter(x => x.id !== w.id);
+            return out;
+        },
         // "Retry with the agent" (spec 089 §1.3): written by the main window (its toast); taken, the item goes here at once.
         async retryWaitingItem(this: UIClass, s: LiveSession, w: LiveWaiting): Promise<WaitingRetryResult | null> {
             const r = await port.ask('waiting-agent-retry', { itemId: w.id }, OVERVIEW_ANSWER_WAIT_MS) as WaitingRetryResult | null;
@@ -383,9 +410,16 @@ export function overviewWindowOverrides(port: OverviewWindowPort, read: () => Ov
             }
             return r;
         },
-        async markWaitingSent(_s: LiveSession, w: LiveWaiting): Promise<void> { run('waiting-sent', { itemId: w.id }); },
+        async markWaitingSent(_s: LiveSession, w: LiveWaiting, day?: string): Promise<void> { run('waiting-sent', { itemId: w.id, ...(day ? { day } : {}) }); },
+        async changeWaitingSentDay(_s: LiveSession, w: LiveWaiting, day: string): Promise<undefined> {
+            run('waiting-sent', { itemId: w.id, day, change: true });
+            return undefined;
+        },
         async markWaitingUnsent(_s: LiveSession, id: string): Promise<undefined> { run('waiting-unsent', { itemId: id }); return undefined; },
-        async markWaitingGroupSent(_s: LiveSession, key: string): Promise<void> { run('waiting-group-sent', { group: key }); },
+        async markWaitingGroupSent(_s: LiveSession, key: string, day?: string): Promise<void> { run('waiting-group-sent', { group: key, ...(day ? { day } : {}) }); },
+        // The scope of Awaiting action is the main window's (spec 150): it sets it, its next snapshot draws it here.
+        openWaitingScope(scope: WaitingScope): void { run('waiting-scope', { scope }); },
+        clearWaitingScope(): void { run('waiting-scope', { scope: null }); },
         // A row's own write (§7) as the main window has it: "saving", or refused with its sentence; Try again asks it.
         waitingRowNote(_s: LiveSession, id: string): RowNote | null {
             const ww = extras().waitingWrite;
@@ -538,9 +572,25 @@ export function startOverviewWindowView(ui: UIClass, mainPort: OverviewWindowPor
         drawnNow = null;
         setOverviewWindowDrawn(null);
         resetQueueLists();
+        mirrorStatus(null, null);
     };
     /** The main window's status said locked when last drawn (its snapshot may come before or after it). */
     let statusLocked = false;
+    /** The research whose status this window reads as the main window's (it goes with another research or none). */
+    let mirroredId: string | null = null;
+    /**
+     * The research's status as the main window has it, read here as there (its features: Accept proposals, a
+     * hypothesis decided in place, a device's sends); none for a locked tree, a tree without research or none said.
+     */
+    const mirrorStatus = (next: OverviewResearchState | null, session: LiveSession | null): void => {
+        const rid = next && !next.locked ? next.researchId : null;
+        const st = next && rid ? overviewStatusFrom(next, session) : null;
+        if (mirroredId && mirroredId !== rid) setMirroredResearchStatus(mirroredId, null);
+        mirroredId = rid;
+        if (!rid) return;
+        if (st) setMirroredResearchStatus(rid, st.status as unknown as LiveStatus, st.up);
+        else setMirroredResearchStatus(rid, null);
+    };
     const port = gatedOverviewPort(mainPort, () => host?.connection() === 'main-closed');
     Object.assign(ui, overviewWindowOverrides(port, () => state));
     setOverviewOwnWindow({
@@ -590,6 +640,7 @@ export function startOverviewWindowView(ui: UIClass, mainPort: OverviewWindowPor
             // A locked tree's: nothing of it is taken in.
             if (next.locked) {
                 state = next;
+                mirrorStatus(null, null);
                 render();
                 return true;
             }
@@ -600,6 +651,7 @@ export function startOverviewWindowView(ui: UIClass, mainPort: OverviewWindowPor
             drawnNow = { live: d.live, viewing: d.viewing };
             setOverviewWindowDrawn(drawnNow);
             const s = d.live ?? d.viewing?.session ?? null;
+            mirrorStatus(next, s);
             // What only the main window knows: the lines' writes, the hypotheses waited for, the queue's pages.
             applyDirectionsWindowState(next.extras.lines, s, (id) => port.send('line-retry', { directionId: id }));
             if (next.researchId) {
@@ -628,6 +680,7 @@ export function startOverviewWindowView(ui: UIClass, mainPort: OverviewWindowPor
             setOverviewWindowDrawn(null);
             onQueueListsChange(null);
             setQueueRemote(null);
+            mirrorStatus(null, null);
             drawnNow = null;
         },
     };

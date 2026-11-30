@@ -157,7 +157,7 @@ export const coupleEventsMethods = uiModule({
     /** Open the event editor to add an event to a couple (Banns first: the common case). */
     showAddCoupleEventModal(partnershipId: PartnershipId): void {
         const partnership = DataManager.getPartnership(partnershipId);
-        if (!partnership || DataManager.isTreeLocked()) return;
+        if (!partnership || DataManager.isTreeLocked() || DataManager.isReadOnly()) return;
         this.coupleEventPartnershipId = partnershipId;
         this.editingEventId = null;
         this.eventParticipants = [];
@@ -170,11 +170,11 @@ export const coupleEventsMethods = uiModule({
         this.openEventEditor(strings.partnerEvents.addTitle);
     },
 
-    /** Open the event editor on one of a couple's events. */
+    /** Open the event editor on one of a couple's events (never in view mode: it reads only). */
     showEditCoupleEventModal(partnershipId: PartnershipId, eventId: string): void {
         const partnership = DataManager.getPartnership(partnershipId);
         const ev = DataManager.getCoupleEvent(partnershipId, eventId);
-        if (!partnership || !ev) return;
+        if (!partnership || !ev || DataManager.isReadOnly()) return;
         this.coupleEventPartnershipId = partnershipId;
         this.editingEventId = eventId;
         this.eventParticipants = (ev.participants ?? []).map(p => ({ ...p }));

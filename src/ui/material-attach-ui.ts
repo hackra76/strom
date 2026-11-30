@@ -17,7 +17,10 @@ import { isPendingImageUrl } from '../research-image-refs.js';
 import { DataManager, LIVE_FOLLOW_EVENT } from '../data.js';
 import { Attachment, MediaPlace, PartnershipId, Person, PersonId, Source } from '../types.js';
 import { strings } from '../strings.js';
-import { MATERIAL_TIMEOUT_MS, MaterialError, MaterialItem, directPersons, fileUrl, materialErrorOf, materialRecordNote } from '../materials.js';
+import {
+    MATERIAL_TIMEOUT_MS, MaterialError, MaterialFile, MaterialItem, directPersons, fetchMaterial, fileUrl, materialErrorOf, materialFileItem,
+    materialFilesQueries, materialRecordNote, mergeIntoCache, researchPersonsOf, type AssignRequest,
+} from '../materials.js';
 import { mediaAt, mediaPersonIds, placePersonId } from '../media.js';
 import { mediaPlaceLabel, mediaUseLabel, mediaUses } from '../media-uses.js';
 import { MultiPersonPicker, PersonPicker } from '../person-picker.js';
@@ -32,9 +35,16 @@ import { type MaterialsContext, materialItemSha } from './materials-ui.js';
 import { uiModule } from './module.js';
 import { isBusy } from './busy.js';
 import { materialScopeSource } from './search-scope-ui.js';
+import { collectHouses, houseNamedTitle, houseTitle, type TreeHouse } from '../houses.js';
+import { houseMatches } from '../houses-view.js';
+import { houseFeature, sendHouseMaterial } from '../house-bridge.js';
+import { houseMaterialError } from './house-material-ui.js';
+import type { HouseId } from '../types.js';
 
-type Target = 'person' | 'event' | 'couple' | 'source';
+type Target = 'person' | 'event' | 'couple' | 'source' | 'house';
 const TARGETS: Target[] = ['person', 'event', 'couple', 'source'];
+/** A material of the research (I…): what a house takes (`POST /houses/material`, 1128). */
+const RESEARCH_FILE = /^I\d{1,9}$/;
 const PICKER_ID = 'mdlg-attach-picker';
 const ONE_PICKER_ID = 'mdlg-attach-one';
 const MAX_PEOPLE = 50;
@@ -104,6 +114,25 @@ export function attachFixedPeople(files: MaterialItem[], persons: Person[], reco
         const p = known.get(id);
         return !!p && !p.isPlaceholder && files.every(i => has(i, p));
     });
+}
+
+/**
+ * What "Link to…" writes to the research besides the tree (spec 147 K3): the
+ * people of the places chosen (a person, or their fact or event) by REFN, to
+ * the research's files among the items that lack one of them. null: nothing
+ * (no research file, no person the research knows).
+ */
+export function attachResearchAssign(files: readonly MaterialItem[], places: readonly MediaPlace[],
+    refnOf: (id: PersonId) => string | null = id => researchPersonRef(DataManager.getPerson(id)?.refn)): AssignRequest | null {
+    const add: string[] = [];
+    for (const p of places) {
+        if (!('personId' in p)) continue;
+        const refn = refnOf(p.personId);
+        if (refn && !add.includes(refn)) add.push(refn);
+    }
+    if (!add.length) return null;
+    const ids = files.filter(i => !!i.file && !i.tree && add.some(r => !researchPersonsOf(i).includes(r))).map(i => i.file!.id);
+    return ids.length ? { files: [...new Set(ids)], add } : null;
 }
 
 function placeKeyOf(p: MediaPlace): string {
@@ -197,10 +226,10 @@ export const materialAttachMethods = uiModule({
         const note = h('p', 'mdlg-note');
         note.hidden = true;
         dialog.body.append(seg, pane, note);
-        if (outside.length) {
-            dialog.body.appendChild(h('p', 'mdlg-text mdlg-attach-arch', one ? (mc?.agent ? m.archiveOnlyResearch : m.archiveOnly)
-                : (mc?.agent ? m.attachArchNResearch : m.attachArchN)(outside.length)));
-        }
+        // "Linking brings the file into the tree": not for a house (the research's write alone, the tree unchanged).
+        const archNote = outside.length ? h('p', 'mdlg-text mdlg-attach-arch', one ? (mc?.agent ? m.archiveOnlyResearch : m.archiveOnly)
+            : (mc?.agent ? m.attachArchNResearch : m.attachArchN)(outside.length)) : null;
+        if (archNote) dialog.body.appendChild(archNote);
         const off = outside.length > 0 && !bridgeUp;
         if (off) dialog.body.appendChild(h('p', 'mdlg-text mdlg-attach-off', m.actionsWhenRunning));
         // A tree followed live is read-only (1122 F): said at once with the way out, the choice kept meanwhile.
@@ -224,6 +253,11 @@ export const materialAttachMethods = uiModule({
         let target: Target = 'person';
         let chosenPeople: PersonId[] = [];
         let chosenPlace: MediaPlace | null = null;
+        let chosenHouse: TreeHouse | null = null;
+        // A house of the tree (1128): only while the bridge takes material of houses and every file is the research's.
+        const houseBridge = this.houseResearchBridge();
+        const houseOn = !!houseBridge && houseFeature(houseBridge.features, 'house.material') && files.every(i => !!i.file && RESEARCH_FILE.test(i.file.id));
+        const targets: Target[] = houseOn ? [...TARGETS, 'house'] : TARGETS;
         let multi: MultiPersonPicker | null = null;
         let single: PersonPicker | null = null;
         const cleanup = () => { multi?.destroy(); multi = null; single?.destroy(); single = null; };
@@ -234,16 +268,19 @@ export const materialAttachMethods = uiModule({
         dialog.close = () => { window.removeEventListener(LIVE_FOLLOW_EVENT, onFollow); cleanup(); close(); };
 
         const refresh = () => {
-            const n = target === 'person' ? chosenPeople.length : chosenPlace ? 1 : 0;
+            const n = target === 'person' ? chosenPeople.length : target === 'house' ? (chosenHouse ? 1 : 0) : chosenPlace ? 1 : 0;
             const followed = DataManager.isLiveFollowing();
             followedNote.hidden = !followed;
+            if (archNote) archNote.hidden = target === 'house';
             confirm.textContent = target === 'person' && n ? m.attachN(n) : m.attachBtn;
-            confirm.disabled = off || followed || n === 0;
+            // A house is the research's write alone: the bridge running is enough, no working copy is read.
+            confirm.disabled = (target === 'house' ? !bridgeUp : off) || followed || n === 0;
             let text = '';
             if (target === 'person' && mc?.caps.list && chosenPeople.some(id => !researchPersonRef(DataManager.getPerson(id)?.refn))) {
                 text = mc.agent ? m.noRefnTreeResearch : m.noRefnTree;
             } else if (target === 'couple') text = m.coupleNote;
             else if (target === 'source') text = m.sourceDocNote;
+            else if (target === 'house') text = m.houseAttachNote;
             note.textContent = text;
             note.hidden = !text;
         };
@@ -308,6 +345,7 @@ export const materialAttachMethods = uiModule({
             cleanup();
             chosenPlace = null;
             chosenPeople = [];
+            chosenHouse = null;
             pane.replaceChildren();
             seg.querySelectorAll<HTMLButtonElement>('.sel-opt').forEach(b => {
                 const on = b.dataset.target === next;
@@ -357,6 +395,34 @@ export const materialAttachMethods = uiModule({
                     pane.appendChild(places.length ? radioList(places, null) : h('p', 'mdlg-text', m.attachNoCouples));
                     pane.querySelector<HTMLInputElement>('input:not(:disabled)')?.focus();
                 });
+            } else if (next === 'house') {
+                const input = h('input', 'mdlg-attach-search');
+                input.type = 'search';
+                input.placeholder = m.attachHousePh;
+                input.setAttribute('aria-label', m.attachHousePh);
+                const host = h('div', 'mdlg-attach-houses');
+                const all = collectHouses(DataManager.getData());
+                const draw = () => {
+                    const found = all.filter(x => houseMatches(x, input.value)).slice(0, MAX_SOURCES);
+                    chosenHouse = null;
+                    const list = h('div', 'mdlg-attach-list');
+                    list.setAttribute('role', 'radiogroup');
+                    for (const house of found) {
+                        const label = h('label', 'mdlg-radio');
+                        const radio = h('input');
+                        radio.type = 'radio';
+                        radio.name = 'mdlg-attach-house';
+                        radio.addEventListener('change', () => { chosenHouse = house; refresh(); });
+                        label.append(radio, h('span', 'mdlg-radio-text', houseNamedTitle(house)));
+                        list.appendChild(label);
+                    }
+                    host.replaceChildren(found.length ? list : h('p', 'mdlg-text', m.attachNoHouses));
+                    refresh();
+                };
+                input.addEventListener('input', draw);
+                pane.append(input, host);
+                draw();
+                input.focus();
             } else {
                 const input = h('input', 'mdlg-attach-search');
                 input.type = 'search';
@@ -390,7 +456,7 @@ export const materialAttachMethods = uiModule({
             refresh();
         };
 
-        for (const t of TARGETS) {
+        for (const t of targets) {
             const b = h('button', 'sel-opt', m.attachTarget[t]);
             b.type = 'button';
             b.setAttribute('role', 'radio');
@@ -405,8 +471,8 @@ export const materialAttachMethods = uiModule({
             const typing = el instanceof HTMLInputElement && (el.type === 'text' || el.type === 'search');
             if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && (seg.contains(el) || (!typing && !(el instanceof HTMLInputElement)))) {
                 e.preventDefault();
-                const i = TARGETS.indexOf(target);
-                const next = TARGETS[(i + (e.key === 'ArrowRight' ? 1 : TARGETS.length - 1)) % TARGETS.length];
+                const i = targets.indexOf(target);
+                const next = targets[(i + (e.key === 'ArrowRight' ? 1 : targets.length - 1)) % targets.length];
                 show(next);
                 seg.querySelector<HTMLElement>(`[data-target="${next}"]`)?.focus();
                 return;
@@ -423,17 +489,43 @@ export const materialAttachMethods = uiModule({
             dialog.busy(false);
             dialog.error(text, retry ? { label: m.retry, run: () => void run() } : undefined);
         };
+        /** The files attached to the chosen house in the research (`POST /houses/material {house, files}`, 1128). */
+        const runHouse = async (house: TreeHouse) => {
+            const b = this.houseResearchBridge();
+            if (!b) return;
+            dialog.busy(true);
+            dialog.error(null);
+            const key = this.houseRequestKey(house);
+            const ids = files.map(i => i.file!.id);
+            const res = await sendHouseMaterial(b.base, { house: key as HouseId, files: ids }, b.features);
+            if (!res.ok) {
+                console.warn('Link to…: the house did not take the files', res.code, res.bridgeCode);
+                refused(houseMaterialError(res, () => this.researchWriteHeldText(res.held!, false).toast), res.code !== 'invalid' && res.code !== 'town');
+                return;
+            }
+            dialog.busy(false);
+            dialog.close();
+            this.houseMaterialsChanged(key);
+            this.showToast(m.attachedToast.house(houseTitle(house)));
+            ctx.done?.();
+        };
         const run = async () => {
             if (confirm.disabled || isBusy(confirm)) return;
+            if (target === 'house') {
+                if (chosenHouse) await runHouse(chosenHouse);
+                return;
+            }
             const places: MediaPlace[] = target === 'person' ? chosenPeople.map(id => ({ personId: id })) : chosenPlace ? [chosenPlace] : [];
             if (!places.length) return;
             dialog.busy(true);
             dialog.error(null);
             try {
                 const targets: Array<{ id: string } | { record: Omit<Attachment, 'id' | 'places'> }> = files.filter(i => treeRecord(i)).map(i => ({ id: treeRecord(i)!.id }));
+                // Their details as the research has them now, asked once for all of them (1128).
+                const now = await this.materialFilesNow(mc, outside);
                 for (const item of outside) {
                     const why: { error?: MaterialError } = {};
-                    const record = await this.materialWorkingCopy(item, mc, why);
+                    const record = await this.materialWorkingCopy(item, mc, why, now);
                     if (!record) {
                         console.warn('Link to…: the working copy was not read', item.file?.id, why.error ?? 'no file or bridge');
                         const busy = why.error?.kind === 'busy';
@@ -459,9 +551,22 @@ export const materialAttachMethods = uiModule({
                     refused(m.attachNothing, false);
                     return;
                 }
+                // The research keeps these files too: their people there as well (spec 147 K3), as ⋯ Assign does,
+                // so the Materials list has them at once and the next sorting does not offer them again.
+                const assign = attachResearchAssign(files, places);
+                const assigned = assign && mc?.base && mc.caps.bridgeUp && mc.caps.assign ? await this.writeAssign(mc, assign) : null;
                 dialog.busy(false);
                 dialog.close();
                 this.afterMediaChange();
+                if (assigned && !assigned.ok && mc && assign) {
+                    console.warn('Link to…: the research did not take the people', assigned.error);
+                    const again = async (): Promise<void> => {
+                        const res = await this.writeAssign(mc, assign);
+                        if (!res.ok) this.materialErrorToast(mc, res.error, () => void again());
+                        else this.refreshMaterialsWindow();
+                    };
+                    this.materialErrorToast(mc, assigned.error, () => void again());
+                } else if (assigned?.ok) this.refreshMaterialsWindow();
                 ctx.done?.();
             } catch (err) {
                 console.warn('Link to… failed', err);
@@ -475,18 +580,23 @@ export const materialAttachMethods = uiModule({
      * the bridge (an image reduced as an attachment, a PDF up to 2 MB; any
      * other kind only its original) and what the research knows of it.
      */
-    async materialWorkingCopy(item: MaterialItem, mc: MaterialsContext | null, why?: { error?: MaterialError }): Promise<Omit<Attachment, 'id' | 'places'> | null> {
+    async materialWorkingCopy(
+        item: MaterialItem, mc: MaterialsContext | null, why?: { error?: MaterialError }, now?: Map<string, MaterialFile>,
+    ): Promise<Omit<Attachment, 'id' | 'places'> | null> {
         const sha = materialItemSha(item);
         const file = item.file;
         if (!sha || !file || !mc?.base) return null;
         const mime = file.mime || item.mime || 'application/octet-stream';
         const original = { sha256: sha, name: file.name, mimeType: mime, bytes: file.bytes ?? 0 };
-        // The sender's note goes with it: a send of the tree without it would take it off in the research.
-        const note = materialRecordNote(item);
+        // Its title, kind, date and the sender's note as the research has them now (1128): a send of the tree
+        // without one would take it off in the research — the remembered list may be older (another window).
+        const fresh = item.attachment ? undefined : (now ?? await this.materialFilesNow(mc, [item])).get(file.id);
+        const src = fresh ? materialFileItem(fresh, { batches: [] }) : item;
+        const note = materialRecordNote(src);
         const details = {
-            ...(item.titled ? { title: item.title } : {}),
-            ...(item.kind ? { kind: item.kind } : {}),
-            ...(item.date ? { date: item.date } : {}),
+            ...(src.titled ? { title: src.title } : {}),
+            ...(src.kind ? { kind: src.kind } : {}),
+            ...(src.date ? { date: src.date } : {}),
             ...(note ? { note } : {}),
         };
         const shown = ATTACHMENT_IMAGE_TYPES.includes(mime) || (mime === 'application/pdf' && (file.bytes ?? 0) <= MAX_PDF_BYTES);
@@ -524,6 +634,29 @@ export const materialAttachMethods = uiModule({
         } finally {
             clearTimeout(timer);
         }
+    },
+
+    /**
+     * Research files as the research has them now (1128), by id: what a file
+     * of the tree made of them takes (materialWorkingCopy). The remembered
+     * list may be older than the research — a title given in another window,
+     * a proposal just accepted — and a file of the tree without that title
+     * would read in the next send as the title taken off. Asked once per
+     * batch or person (materialFilesQueries), kept in the remembered list
+     * too. Not answered: none (the remembered details go).
+     */
+    async materialFilesNow(mc: MaterialsContext | null, items: readonly MaterialItem[]): Promise<Map<string, MaterialFile>> {
+        const out = new Map<string, MaterialFile>();
+        const files = items.filter(i => !i.attachment).map(i => i.file).filter((f): f is MaterialFile => !!f);
+        if (!mc?.base || !mc.caps.bridgeUp || !files.length) return out;
+        const wanted = new Set(files.map(f => f.id));
+        for (const q of materialFilesQueries(files)) {
+            const res = await fetchMaterial(mc.base, mc.caps.trees ? { ...q, trees: true } : q, { timeoutMs: MATERIAL_TIMEOUT_MS });
+            if (!res.ok) continue;
+            for (const f of res.value.files) if (wanted.has(f.id)) out.set(f.id, f);
+            await mergeIntoCache(mc.treeId, res.value.files, res.value.people ?? {});
+        }
+        return out;
     },
 
     /** After a file of the tree changed here: the person's lists, the window, the viewer. */

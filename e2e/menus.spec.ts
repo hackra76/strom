@@ -84,7 +84,9 @@ test.describe('actions menu "Tree:" submenu', () => {
         await page.locator('.actions-menu-btn').click();
         const dropdown = page.locator('#actions-menu-dropdown');
         await expect(dropdown).toHaveClass(/active/);
-        const rows = await firstLevel(page);
+        // View mode's switch heads the menu (spec 153 §1), then the rows by frequency.
+        const [browse, ...rows] = await firstLevel(page);
+        expect(browse).toMatch(/^View mode/);
         expect(rows[0]).toMatch(/^Anniversaries/);
         expect(rows[1]).toBe('Sources');
         // The tree's files (spec 102 §1): a tree without a research, with their number.
@@ -119,7 +121,7 @@ test.describe('actions menu "Tree:" submenu', () => {
         await expect(family).toBeVisible();
         await expect(family).toHaveAttribute('role', 'menu');
         expect((await family.locator('[role="menuitem"]').allInnerTexts()).map(t => t.trim()))
-            .toEqual(['Family book', 'Family pages', 'Pages for the whole tree', 'Poster…', 'Slideshow (TV)']);
+            .toEqual(['Give a family tree…', 'Family book', 'Family pages', 'Pages for the whole tree', 'Poster…', 'Slideshow (TV)']);
         // Opened by a click, then the other flyout: only one is open.
         await page.locator('#actions-family-row').click();
         await expect(page.locator('#actions-family-wrap')).toHaveClass(/submenu-open/);
@@ -144,15 +146,17 @@ test.describe('actions menu "Tree:" submenu', () => {
         // → opens the flyout and moves the focus onto its first item.
         await row.press('ArrowRight');
         await expect(wrap).toHaveClass(/submenu-open/);
+        await expect(page.locator('#actions-gift-row')).toBeFocused();
+        // ↓ / ↑ walk inside the flyout only (Give a family tree… first, spec 093 §1; the family pages right after the book, 026 §9.6).
+        await page.keyboard.press('ArrowDown');
         await expect(page.locator('#actions-book-row')).toBeFocused();
-        // ↓ / ↑ walk inside the flyout only (the family pages right after the book, 026 §9.6).
         await page.keyboard.press('ArrowDown');
         await expect(page.locator('#actions-pages-row')).toBeFocused();
         await page.keyboard.press('ArrowDown');
         await expect(page.locator('#actions-tree-pages-row')).toBeFocused();
         await page.keyboard.press('ArrowDown');
         await expect(page.locator('#actions-poster-row')).toBeFocused();
-        for (let i = 0; i < 4; i++) await page.keyboard.press('ArrowUp');
+        for (let i = 0; i < 5; i++) await page.keyboard.press('ArrowUp');
         await expect(page.locator('#actions-slideshow-row')).toBeFocused();
         // ← closes the flyout and returns to its row.
         await page.keyboard.press('ArrowLeft');
@@ -160,14 +164,14 @@ test.describe('actions menu "Tree:" submenu', () => {
         await expect(row).toBeFocused();
         // ↓ on the row goes to the next row of the menu, not into the flyout.
         await page.keyboard.press('ArrowDown');
-        await expect(page.locator('#actions-book-row')).not.toBeFocused();
+        await expect(page.locator('#actions-gift-row')).not.toBeFocused();
         const next = await page.evaluate(() => document.activeElement?.closest('.actions-submenu') === null
             && document.activeElement?.closest('#actions-menu-dropdown') !== null);
         expect(next).toBe(true);
         // Enter opens it the same way; Escape closes the flyout first, then the menu.
         await row.focus();
         await row.press('Enter');
-        await expect(page.locator('#actions-book-row')).toBeFocused();
+        await expect(page.locator('#actions-gift-row')).toBeFocused();
         await page.keyboard.press('Escape');
         await expect(wrap).not.toHaveClass(/submenu-open/);
         await expect(dropdown).toHaveClass(/active/);
@@ -194,7 +198,7 @@ test.describe('actions menu "Tree:" submenu', () => {
     test('Family book, Poster…, Slideshow and Settings open from their new places', async ({ page }) => {
         await openApp(page);
         // The fly-through needs at least two people.
-        await page.getByRole('button', { name: 'Try a sample tree' }).click();
+        await page.getByRole('button', { name: 'Try the small sample' }).click();
         await expect(page.locator('.person-card').first()).toBeVisible();
         const dropdown = page.locator('#actions-menu-dropdown');
         const viaFamily = async (id: string) => {

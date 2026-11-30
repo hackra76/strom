@@ -1,7 +1,7 @@
 import { test, expect, Page, Locator } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'url';
-import { openApp, seedTree, createFirstPerson, card, addRelation, fillPerson, waitForPersist, focusViaSearch, openTreeActions, runStructure, type StructureRun } from './helpers.js';
+import { openApp, seedTree, createFirstPerson, card, addRelation, fillPerson, waitForPersist, focusViaSearch, openTreeActions, runStructure, type StructureRun, chooseExportPrivacy } from './helpers.js';
 
 /**
  * Tree manager flows beyond create / rename / delete: duplicating a tree (an
@@ -485,7 +485,7 @@ test('an "Export all" HTML file switches between its trees in the tree switcher'
     await page.evaluate(() => window.Strom.UI.showExportAllDialog());
     await page.locator('#export-all-modal .menu-option', { hasText: 'Export as app' }).click();
     const pwd = page.locator('#export-password-modal');
-    await pwd.locator('#export-privacy-mode').selectOption('full');
+    await chooseExportPrivacy(pwd, 'full');
     const [download] = await Promise.all([page.waitForEvent('download'), pwd.locator('#export-submit-btn').click()]);
     const file = testInfo.outputPath('all-trees.html');
     await download.saveAs(file);
@@ -528,8 +528,8 @@ test('validation of another tree: a person link switches to that tree and focuse
 
     // Row ⋯ → Tree overview of the first tree → Data quality → Validation details.
     await rowAction(page, first, 'Tree overview');
-    await qualityAction(page, 'Validation details');
-    const validation = page.locator('#tree-validation-modal');
+    await qualityAction(page, 'Data issues ›');
+    const validation = page.locator('#tree-health-modal');
     await expect(validation).toBeVisible();
     const issue = validation.locator('.vq-group', { hasText: 'Death date is before birth' }).locator('.validation-issue');
     await issue.locator('.validation-person-link', { hasText: 'Petr' }).click();
@@ -553,8 +553,8 @@ test('"Fix all" in the validation dialog repairs every fixable issue of the acti
     });
     await waitForPersist(page, 'Decin');
     const treeId = await page.evaluate(() => window.Strom.TreeManager.getActiveTreeId());
-    await page.evaluate((id) => window.Strom.UI.showTreeValidationDialog(id), treeId);
-    const modal = page.locator('#tree-validation-modal');
+    await page.evaluate((id) => window.Strom.UI.openTreeHealthReport({ treeId: id, section: 'errors' }), treeId);
+    const modal = page.locator('#tree-health-modal');
     const fixAll = modal.locator('.validation-fix-all-btn');
     await expect(fixAll).toBeVisible();
     await fixAll.click();
@@ -587,8 +587,8 @@ test('Fix in the validation dialog of a non-active tree switches to it and repai
     await createTree(page, 'Second');
 
     await rowAction(page, first, 'Tree overview');
-    await qualityAction(page, 'Validation details');
-    const modal = page.locator('#tree-validation-modal');
+    await qualityAction(page, 'Data issues ›');
+    const modal = page.locator('#tree-health-modal');
     const group = modal.locator('.vq-group[data-type="placeSpelling"]');
     await group.locator('.vq-group-head').click();
     await group.locator('.validation-issue .validation-fix-btn').click();

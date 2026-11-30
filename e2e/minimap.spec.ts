@@ -8,7 +8,7 @@ import { openApp, card, settleLayout } from './helpers.js';
 test.describe('Minimap', () => {
     test('shows when zoomed in, navigates on click, hides via settings', async ({ page }) => {
         await openApp(page);
-        await page.getByRole('button', { name: 'Try a sample tree' }).click();
+        await page.getByRole('button', { name: 'Try the small sample' }).click();
         await expect(card(page, 'Johan')).toBeVisible();
 
         const panel = page.locator('#minimap-panel');
@@ -36,7 +36,7 @@ test.describe('Minimap', () => {
     // glides builds on where that zoom is heading, not on the scale reached so far.
     test('quick zoom presses add up while the zoom still glides', async ({ page }) => {
         await openApp(page);
-        await page.getByRole('button', { name: 'Try a sample tree' }).click();
+        await page.getByRole('button', { name: 'Try the small sample' }).click();
         await expect(card(page, 'Johan')).toBeVisible();
         const scale = () => page.evaluate(() => window.Strom.ZoomPan.getTransform().scale);
         const s0 = await scale();
@@ -52,7 +52,7 @@ test.describe('Minimap', () => {
     test('dragging the frame stops at the tree on all four sides', async ({ page }) => {
         await page.setViewportSize({ width: 1280, height: 850 });
         await openApp(page);
-        await page.getByRole('button', { name: 'Try a sample tree' }).click();
+        await page.getByRole('button', { name: 'Try the small sample' }).click();
         await expect(card(page, 'Johan')).toBeVisible();
         const scale = () => page.evaluate(() => window.Strom.ZoomPan.getTransform().scale);
         const s0 = await scale();
@@ -108,7 +108,7 @@ test.describe('Minimap', () => {
     test('stays docked in the control block and is never orphaned at the top-left', async ({ page }) => {
         await page.setViewportSize({ width: 1200, height: 850 });
         await openApp(page);
-        await page.getByRole('button', { name: 'Try a sample tree' }).click();
+        await page.getByRole('button', { name: 'Try the small sample' }).click();
         await expect(card(page, 'Johan')).toBeVisible();
         for (let i = 0; i < 6; i++) await page.evaluate(() => window.Strom.ZoomPan.zoomIn());
         // The zoom has landed (the canvas drops its moving hint at the end).
@@ -162,7 +162,7 @@ test.describe('Minimap', () => {
         test(`the canvas is not cut by its panel @${width}px`, async ({ page }) => {
             await page.setViewportSize({ width, height: 850 });
             await openApp(page);
-            await page.getByRole('button', { name: 'Try a sample tree' }).click();
+            await page.getByRole('button', { name: 'Try the small sample' }).click();
             await expect(card(page, 'Johan')).toBeVisible();
             for (let i = 0; i < 4; i++) await page.evaluate(() => window.Strom.ZoomPan.zoomIn());
             const panel = page.locator('#minimap-panel');
@@ -208,6 +208,12 @@ test.describe('Minimap switch on a phone', () => {
         await expect(page.locator('#settings-modal')).toHaveClass(/active/);
         await expect(row).toBeHidden();
         await expect(next).toBeVisible();
+        // View mode's row heads the group (spec 153 §8): the line under it, none above it.
+        await expect(page.locator('#view-mode-tree-row')).toBeVisible();
+        expect(await page.locator('#view-mode-tree-row').evaluate((el) => getComputedStyle(el).borderTopStyle)).toBe('none');
+        expect(await topLine()).toBe('solid');
+        // Without it the row after the minimap's opens the group without a line above it.
+        await page.evaluate(() => { document.getElementById('view-mode-tree-row')!.hidden = true; });
         expect(await topLine()).toBe('none');
         await page.setViewportSize({ width: 844, height: 390 });
         await expect(row).toBeHidden();

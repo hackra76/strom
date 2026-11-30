@@ -69,6 +69,8 @@ export interface ConfirmOptions {
      * and a sentence after it.
      */
     list?: { lead?: string; items: string[]; after?: string };
+    /** The quiet sentence of an output for oneself, right after the message (spec 151 §11, K3.1). */
+    selfLine?: string;
 }
 
 export const dialogsMethods = uiModule({
@@ -181,7 +183,8 @@ export const dialogsMethods = uiModule({
                         + `<ul class="confirm-list">${options.list.items.map(i => `<li>${this.escapeHtml(i)}</li>`).join('')}</ul>`
                         + `${options.list.after ? `<p class="confirm-list-after">${this.escapeHtml(options.list.after)}</p>` : ''}`
                     : '';
-                optionsEl.innerHTML = list + check + note;
+                const self = options?.selfLine ? `<p class="pv-self confirm-self">${this.escapeHtml(options.selfLine)}</p>` : '';
+                optionsEl.innerHTML = self + list + check + note;
             }
             this.confirmChecked = !!options?.checkbox?.checked;
 
@@ -252,6 +255,8 @@ export const dialogsMethods = uiModule({
             cancelLabel?: string;
             /** Shown above the message, small (what the dialog is about). */
             subtitle?: string;
+            /** `warning`: something did not happen — the warning dot before the title. */
+            tone?: 'warning';
         } = {}
     ): Promise<string | null> {
         return new Promise((resolve) => {
@@ -264,8 +269,9 @@ export const dialogsMethods = uiModule({
                 resolve(null);
                 return;
             }
-            modal.className = 'modal-overlay dialog-confirm' + (extra.aside ? ' dialog-has-aside' : '');
-            titleEl.textContent = title;
+            modal.className = 'modal-overlay ' + (extra.tone === 'warning' ? 'dialog-warning' : 'dialog-confirm') + (extra.aside ? ' dialog-has-aside' : '');
+            if (extra.tone === 'warning') titleEl.innerHTML = `<span class="dialog-dot" aria-hidden="true"></span>${this.escapeHtml(title)}`;
+            else titleEl.textContent = title;
             messageEl.textContent = message;
             if (extra.subtitle) {
                 const sub = document.createElement('span');

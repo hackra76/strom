@@ -1,5 +1,5 @@
 import { test, expect, Page } from '@playwright/test';
-import { openApp, card, cardAction } from './helpers.js';
+import { openApp, card, cardAction, choosePrivacyIn } from './helpers.js';
 import { FakeBridge, fakeBridge, openResearch, poll, researchGed as bridgeGed, touchScreenNow } from './research-bridge.js';
 import { FakeVerify, VERIFY_FEATURES, fakeVerify, verifyGed } from './verify-bridge.js';
 
@@ -391,9 +391,10 @@ test.describe('card signals', () => {
         const menu = page.locator('.context-menu');
         await expect(menu).toBeVisible();
         await expect(menu.locator('.menu-person-state, [data-action="marks-help"]')).toHaveCount(0);
-        // Jan: the open conflict and the hypothesis, one item right after the header.
+        // Jan: the open conflict and the hypothesis, one item right after the header; then the person's check (spec 091 §1).
         const acts = menu.locator('.menu-act');
-        await expect(acts).toHaveCount(1);
+        await expect(acts).toHaveCount(2);
+        await expect(acts.nth(1)).toHaveAttribute('data-action', 'health-person');
         await expect(acts.first()).toHaveAttribute('data-action', 'signal-knows');
         await expect(acts.first().locator('.menu-act-text')).toHaveText('What the research knows · 1 conflict, 1 hypothesis ›');
         await expect(acts.first().locator('.menu-signal-glyph')).toHaveText('≠');
@@ -423,17 +424,18 @@ test.describe('card signals', () => {
         await expect(page.locator('#person-research-modal')).toBeVisible();
         await page.keyboard.press('Escape');
 
-        // Eva: the task waiting for an answer comes first, then what the research knows.
+        // Eva: the task waiting for an answer comes first, then what the research knows, then the person's check.
         await card(page, 'Eva').locator('.name').click();
-        await expect(menu.locator('.menu-act')).toHaveCount(2);
+        await expect(menu.locator('.menu-act')).toHaveCount(3);
         await expect(menu.locator('.menu-act').first()).toHaveAttribute('data-action', 'signal-waiting');
-        await expect(menu.locator('.menu-act .menu-act-text')).toHaveText(['Answer · 1 waiting', 'What the research knows · 1 conflict ›']);
+        await expect(menu.locator('.menu-act .menu-act-text')).toHaveText(['Answer · 1 waiting', 'What the research knows · 1 conflict ›', 'Check this person…']);
         await page.keyboard.press('Escape');
 
-        // Josef: nothing to do, no such item.
+        // Josef: nothing to do, no such item; the person's check alone (spec 091 §1).
         await card(page, 'Josef').locator('.name').click();
         await expect(menu).toBeVisible();
-        await expect(menu.locator('.menu-act')).toHaveCount(0);
+        await expect(menu.locator('.menu-act')).toHaveCount(1);
+        await expect(menu.locator('.menu-act')).toHaveAttribute('data-action', 'health-person');
     });
 
     test('desktop: each mark has its own bubble over it, the card\'s bubble steps aside; a click does what the bubble says (spec 065 round 2)', async ({ page }) => {
@@ -682,7 +684,7 @@ test.describe('card signals', () => {
             b: { firstName: 'Zdeslava', lastName: 'Kvapilíková', birthDate: '1990', birthSourceIds: ['s1'], story: { text: 'Dnes.', status: 'final' } },
         }, { s1: { id: 's1', title: 'Matrika' } });
         await page.evaluate(() => window.Strom.UI.showPosterDialog());
-        await page.locator('#poster-privacy-mode').selectOption('initials');
+        await choosePrivacyIn(page.locator('body'), '#poster-privacy-section', 'initials');
         const svg = await posterSvg(page);
         expect(svg.match(/<g class="card-status-mark"/g) ?? []).toHaveLength(1);
         expect(svg.match(/<g class="card-story/g) ?? []).toHaveLength(1);
@@ -884,7 +886,7 @@ test.describe('card signals', () => {
         await card(page, 'Jan').locator('.name').click();
         const sheet = page.locator('.bottom-sheet-person');
         await expect(sheet.locator('.menu-person-state')).toHaveCount(0);
-        await expect(sheet.locator('.menu-act .menu-act-text')).toHaveText(['What the research knows · 1 conflict, 1 hypothesis ›']);
+        await expect(sheet.locator('.menu-act .menu-act-text')).toHaveText(['What the research knows · 1 conflict, 1 hypothesis ›', 'Check this person…']);
     });
 
     test('touch: a tap on a mark opens its tip pinned with the action as a 44px button; the status mark\'s tip carries the story (spec 065 round 2, §9)', async ({ browser }) => {
@@ -945,7 +947,7 @@ test.describe('card signals', () => {
         await expect(mark).toHaveCSS('right', '15px');
         await card(page, 'Jan').locator('.name').tap();
         const sheet = page.locator('.bottom-sheet-person');
-        await expect(sheet.locator('.menu-act')).toHaveCount(1);
+        await expect(sheet.locator('.menu-act')).toHaveCount(2);
         await page.waitForTimeout(300);
         const rows = await sheet.locator('.bottom-sheet-items > .bottom-sheet-item:not(.sheet-tile):not(.menu-chip):visible').evaluateAll(els => els.map(e => e.getBoundingClientRect().height));
         expect(rows.length).toBeGreaterThan(0);
@@ -961,7 +963,7 @@ test.describe('card signals', () => {
         await page.setViewportSize({ width: 844, height: 390 });
         await card(page, 'Jan').evaluate(el => window.Strom.ZoomPan.centerOnPerson((el as HTMLElement).dataset.id as never));
         await card(page, 'Jan').locator('.name').tap();
-        await expect(sheet.locator('.menu-act')).toHaveCount(1);
+        await expect(sheet.locator('.menu-act')).toHaveCount(2);
         await expect.poll(async () => (await sheet.boundingBox())!.x).toBeCloseTo(844 - 360, 0);
         const side = (await sheet.boundingBox())!;
         expect(side.width).toBeCloseTo(360, 0);

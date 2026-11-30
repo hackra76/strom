@@ -48,6 +48,8 @@ export interface MainWindowHost {
     live(): boolean;
     locked(): boolean;
     readOnly(): boolean;
+    /** View mode (spec 153): the satellites take it from the status. */
+    browse?(): boolean;
     /** The lists of people may be changed (also while readOnly because the tree follows a research, N2). */
     listsOpen?(): boolean;
     /** Undo / redo would be refused now (DataManager.undoLocked: a list's step goes while following, N2). */
@@ -90,6 +92,7 @@ export function dataManagerHost(overrides: Partial<MainWindowHost> = {}): MainWi
         live: () => DataManager.isLiveFollowing(),
         locked: () => DataManager.isLocked(),
         readOnly: () => DataManager.isReadOnly() || DataManager.isTreeLocked(),
+        browse: () => DataManager.isBrowse(),
         listsOpen: () => !DataManager.listsReadOnly(),
         undoLocked: (which) => DataManager.undoLocked(which),
         researchState: () => null,
@@ -237,7 +240,7 @@ type SelectHandler = (personId: string | null, origin: string, meta: SelectMeta)
 type LinkHandler = (link: { search?: string; files?: unknown[] }, from: string) => void;
 /** Runs a research action; what it returns (or its promise resolves to) goes back to an action sent with `reqId`. */
 type ResearchActionHandler = (action: string, args: unknown, from: string) => unknown;
-type HeldAction = { action: string; args: unknown; from: string; reqId?: string };
+type HeldAction = { action: string; args: unknown; from: string; reqId?: string; treeId?: TreeId | null };
 
 export class WindowRegistry {
     private readonly bus: WindowBus;
@@ -323,7 +326,7 @@ export class WindowRegistry {
             b.on('focus-req', m => this.onFocusRequest(m.from)),
             b.on('focused', m => this.focusWaiters.get(m.from)?.()),
             b.on('link', m => this.onLink({ search: m.search, files: m.files }, m.from)),
-            b.on('research-action', m => this.onResearchAction({ action: m.action, args: m.args, from: m.from, reqId: m.reqId })),
+            b.on('research-action', m => this.onResearchAction({ action: m.action, args: m.args, from: m.from, reqId: m.reqId, treeId: m.treeId })),
             b.on('research-menu-req', m => this.onResearchMenuRequest(m)),
             b.on('show-on-map', m => this.showOnMapHandler?.(m.ref, m.treeId)),
             b.on('agent-state-req', m => this.agentStateAsked(m.windowId || m.from)),
@@ -710,6 +713,7 @@ export class WindowRegistry {
             live: this.host.live(),
             locked: this.host.locked(),
             readOnly: this.host.readOnly(),
+            ...(this.host.browse?.() ? { browse: true } : {}),
             listsOpen: this.host.listsOpen?.() ?? !this.host.readOnly(),
             researchState: this.host.researchState(),
             treeExists: !!treeId && this.host.treeExists(treeId),
@@ -894,8 +898,10 @@ export class WindowRegistry {
 
     private runResearchAction(a: HeldAction): void {
         let result: unknown = null;
+        // An action for another tree (the main window switched meanwhile) does not run here: no outcome.
+        const sameTree = !a.treeId || a.treeId === this.host.treeId();
         try {
-            result = this.researchHandler?.(a.action, a.args, a.from);
+            if (sameTree) result = this.researchHandler?.(a.action, a.args, a.from);
         } catch (err) {
             console.error('research action failed', err);
         }

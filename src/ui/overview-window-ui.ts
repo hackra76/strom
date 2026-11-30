@@ -7,6 +7,7 @@
  */
 
 import { DataManager } from '../data.js';
+import { storedResearchBridge } from '../research-device.js';
 import { TreeManager } from '../tree-manager.js';
 import type { PersonId, TreeId } from '../types.js';
 import { researchTaskRef, type ResearchLinkParams } from '../research-link.js';
@@ -20,8 +21,9 @@ import { followStartOf, liveSession, overviewViewing, queuePaged, researchSessio
 import { directionsWindowState, retryDirectionProblem } from './research-directions-ui.js';
 import { queueNextOffered, taskOrderWindowState } from './research-offline-ui.js';
 import { hoverCard } from './research-overview-ui.js';
+import { OVERVIEW_START_MS } from './research-live-ui.js';
 import {
-    OVERVIEW_STATE_VERSION, bridgeSecrets, cloneSafe, emptyOverviewExtras, overviewChanged, overviewSessionData,
+    OVERVIEW_STATE_VERSION, bridgeSecrets, cloneSafe, emptyOverviewExtras, overviewChanged, overviewSessionData, overviewStatusData,
     type OverviewAction, type OverviewExtras, type OverviewResearchState, type OverviewSource, type OverviewViewingData,
 } from '../windows/overview-window.js';
 
@@ -57,7 +59,11 @@ export const overviewWindowMethods = uiModule({
             return;
         }
         const s = liveSession();
-        if (s) s.overview = false;
+        if (s) {
+            s.overview = false;
+            // Its scope of Awaiting action went with it (spec 150).
+            s.waitingScope = null;
+        }
         this.closeOverviewViewing();
         this.renderLivePanel();
     },
@@ -87,7 +93,7 @@ export const overviewWindowMethods = uiModule({
             w = windowSession();
         }
         const v = overviewViewing();
-        const secrets = bridgeSecrets(w?.s.bridge.base, l?.bridge.base, v?.session.bridge.base);
+        const secrets = bridgeSecrets(w?.s.bridge.base, l?.bridge.base, v?.session.bridge.base, researchId ? storedResearchBridge(researchId)?.base : null);
         const viewing: OverviewViewingData | null = w && w.source !== 'live' && v ? {
             treeId: v.treeId, researchId: v.researchId, kind: v.kind, follow: v.follow, refreshedAt: v.refreshedAt,
             working: v.working, agentStarted: v.agentStarted, logHead: v.logHead, waitingAt: v.waitingAt,
@@ -104,6 +110,9 @@ export const overviewWindowMethods = uiModule({
             };
             // The tree's "Verifying" as the docked overview draws it (its Stop and bulk verification are run here).
             extras.verify = this.treeVerifyNow();
+            // The houses of What the research knows (spec 145 T9 §7): read here through this window's bridge.
+            const houses = this.knowsHousesNow();
+            if (houses?.length) extras.houses = houses.map(h => ({ ...h, words: [...h.words] }));
             extras.offLineSettings = this.offLineSettingsOffered(treeId);
             extras.queueStart = this.queueStartNow();
             extras.runStarts = this.runStartsNow();
@@ -134,6 +143,9 @@ export const overviewWindowMethods = uiModule({
             viewing,
             extras,
         };
+        // The research's status as read here (its features), with whether its bridge answers here now.
+        const status = researchId ? this.researchStatusOf(researchId) : null;
+        if (researchId && status) state.status = overviewStatusData(status, this.researchBridgeUp(researchId), secrets);
         return cloneSafe(state, secrets) as OverviewResearchState;
     },
 
@@ -166,8 +178,15 @@ export const overviewWindowMethods = uiModule({
                 return d ? this.showDirectionFoundInTree(d, 'docked') : false;
             }
             case 'person-research':
-                this.showPersonResearchDialog(a.args.personId as PersonId,
-                    a.args.conflict ? { conflict: a.args.conflict } : a.args.hypo ? { hypo: { id: a.args.hypo } } : {});
+                this.showPersonResearchDialog(a.args.personId as PersonId, {
+                    ...(a.args.conflict ? { conflict: a.args.conflict }
+                        : a.args.hypo ? { hypo: { id: a.args.hypo, ...(a.args.variant ? { variant: a.args.variant } : {}) } } : {}),
+                    ...(a.args.edge ? { edge: true } : {}), ...(a.args.questions ? { questions: true } : {}),
+                });
+                return true;
+            case 'open-house':
+                if (!this.treeHouseOf(a.args.houseId)) return false;
+                this.openHouse(a.args.houseId, undefined, a.args.section ? { section: a.args.section } : {});
                 return true;
             case 'tree-overview':
                 if (!treeId) return false;
@@ -258,7 +277,7 @@ export const overviewWindowMethods = uiModule({
                 // "Turn on" only: the same switch would stop a research that runs.
                 const sw = treeId ? this.researchLiveState(treeId) : null;
                 if (!treeId || !sw || sw.on || sw.pending || !sw.canStart) return false;
-                void this.toggleResearchLive(treeId);
+                void this.startResearchLive(treeId, { limitMs: OVERVIEW_START_MS });
                 return true;
             }
             case 'line-select':
@@ -282,7 +301,8 @@ export const overviewWindowMethods = uiModule({
             case 'waiting-sent': {
                 const w = item(a.args.itemId);
                 if (!s || !w) return false;
-                void this.markWaitingSent(s, w);
+                if (a.args.change && a.args.day) void this.changeWaitingSentDay(s, w, a.args.day);
+                else void this.markWaitingSent(s, w, a.args.day);
                 return true;
             }
             case 'waiting-unsent':
@@ -291,7 +311,12 @@ export const overviewWindowMethods = uiModule({
                 return true;
             case 'waiting-group-sent':
                 if (!s) return false;
-                void this.markWaitingGroupSent(s, a.args.group);
+                void this.markWaitingGroupSent(s, a.args.group, a.args.day);
+                return true;
+            case 'waiting-scope':
+                if (!s) return false;
+                if (a.args.scope) this.openWaitingScope(a.args.scope);
+                else this.clearWaitingScope();
                 return true;
             case 'waiting-retry':
                 return !!s && this.retryWaitingRow(s, a.args.itemId);
@@ -345,6 +370,12 @@ export const overviewWindowMethods = uiModule({
                 const w = item(a.args.itemId);
                 if (!s || !w?.aside) return { ok: false, gone: true };
                 return this.writeAsideAnswer(s, w, a.args.do, a.args.image);
+            }
+            case 'waiting-import': {
+                // Read or written through this window's bridge, the outcome to the window (it says a refusal at its item).
+                const w = item(a.args.itemId);
+                if (!s || !w?.importAsk) return { ok: false, gone: true };
+                return a.args.do === 'preview' ? this.readImportAskItem(s, w) : this.writeImportAskAnswer(s, w, a.args.do);
             }
             case 'hypothesis-ask': {
                 const h = researchHypotheses(DataManager.getData()).get(a.args.hypothesisId);

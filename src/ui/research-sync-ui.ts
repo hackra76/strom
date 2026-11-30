@@ -20,6 +20,8 @@
  * keeps every old path unchanged.
  */
 
+import { inShowcase, researchMarkNone, showcaseResearchKnown, showcaseWhy } from '../research-link.js';
+import { showcaseOffAttrs } from './sample-why.js';
 import { canvasBusy } from './canvas-busy.js';
 import { researchActionLabel, researchMarkFlags, researchLinkFlags } from './research-open-mark.js';
 import { DataManager } from '../data.js';
@@ -43,7 +45,7 @@ import {
     LiveStatus, contentFingerprint, fingerprintLike, sanitizeLiveStatus, sanitizeSyncReply, isSafariBrowser,
     parseLiveBridge, researchSchemeUrl, readResearchHeader, stabilizeIds, researchPersonRef, ResearchAccepts,
     researchIdsByContent, holdsResearchIds, ResearchSendRecord, AdoptIds, ExportXrefs, applySyncIds, sourceIdOfXref, researchGedcomTitles, researchSendsReadings, researchSendsSourceFields, SyncReading,
-    researchHasTitles, hasTitles, withoutTitles, TITLES_FEATURE, researchConflictRef, isResearchHead, SYNC_REMOVED_FEATURE, SyncPersonConflict,
+    researchHasTitles, hasTitles, withoutTitles, TITLES_FEATURE, withMarriageOrderOf, hasManualMarriageOrder, MARRIAGE_ORDER_FEATURE, researchConflictRef, isResearchHead, SYNC_REMOVED_FEATURE, SyncPersonConflict,
     SYNC_NW_CODES_FEATURE, researchLinkMark, researchUrlMark, type ResearchActionMark,
     researchMediaOut, researchSendDeclaresMedia, researchSyncUrl, researchMediaFirstSendDue, researchKeepsAppMedia,
     noteResearchDeviceActions, researchDeviceAllows,
@@ -57,7 +59,7 @@ import { isMediaRefUnknown, mediaRefGate, mediaRefUnknownShas, noteMediaRefRefus
 import { ResearchWriteHeld, joinSaid, writeHeldOfRefusal, writeHeldOfStatus, writeHeldSettled } from '../research-write-held.js';
 import { forgetOriginalsHeld } from './originals-ui.js';
 import {
-    noteResearchLinks, noteResearchWaiting, noteResearchBridgeStatus, researchTreeOfStatus, storedResearchBridge, researchLinksEnabled,
+    noteResearchLinks, noteResearchWaiting, noteResearchBridgeStatus, researchTreeOfStatus, storedResearchBridge, storedResearchDemo, researchLinksEnabled,
     researchAutoState, patchResearchAutoState, researchWriteKey, researchWriteIsNews, researchAutoIntroSeen, noteResearchAutoIntroSeen, forgetResearchWaitingItems, anyResearchBridgeKnown,
     researchSendPreviewSkipped, announcedResearchScheme, RESEARCH_BRIDGE_MOVED_EVENT,
     ResearchAutoState, ResearchHeldConflicts, StoredResearchTree, rememberConflictSent, forgetConflictSent, researchConflictSides,
@@ -83,7 +85,7 @@ import { runBusy, activatedElement, busyToast, BUSY_SHOW_MS, BUSY_TIMEOUTS, type
 import { holdLeave, takeLeftPending } from './busy-leave.js';
 import { startTreeLoad, currentTreeLoad } from './tree-load-progress.js';
 import { researchWrittenList } from './research-changes-ui.js';
-import { fetchWithTimeout, readStatusPart, readResearchTreeFile, postSync, readTree, researchGedcom, researchGedcomWithImages, researchReachable, researchDevice } from './research-ui.js';
+import { liveSession, fetchWithTimeout, readStatusPart, readResearchTreeFile, postSync, readTree, researchGedcom, researchGedcomWithImages, researchReachable, researchDevice } from './research-ui.js';
 import { shownNameOrEmpty } from '../person-name.js';
 import { browserMediaFingerprint, browserMediaSafe, treeHasAppMedia, archiveHoldsAppMedia } from '../browser-media.js';
 import { poolRefSnapshot } from '../image-expand.js';
@@ -190,9 +192,18 @@ export function researchSameVersion(was: string | undefined, now: string): boole
 
 /** A catch-up of titles the research never got is running (researchTitlesCatchUp). */
 let titlesCatchingUp = false;
+/** researchMarriageOrderCatchUp is at work (never twice at once). */
+let orderCatchingUp = false;
 
 /** Researches that said nothing of what they take, asked once in this page whether they do now. */
 const olderAsked = new Set<string>();
+/** The state block's actions that send the tree (greyed in the showcase). */
+const BLOCK_SEND_ACTIONS = new Set(['send', 'sendThenLoad', 'retry', 'sendAgain', 'startAndSend']);
+
+/** A state block's action that sends the tree (greyed in the showcase, wherever the block's action is drawn). */
+export function isBlockSendAction(action: string): boolean {
+    return BLOCK_SEND_ACTIONS.has(action);
+}
 /** Researches whose write answers said their `parent` (researchHeadBeforeWrite asks no /status for them). */
 const parentSaid = new Set<string>();
 /** Researches whose write answers said their new head (they commit the app's writes). */
@@ -500,16 +511,20 @@ setSourceRetractLookup(id => {
 /**
  * A satellite window (spec 097 K1.3): the research's status as the main
  * window has it (the agent's mirror), so what reads the status here (the
- * features, the mode) reads the main window's; null forgets it. Nothing
- * listening to a bridge's status hears it: this window asks no bridge.
+ * features, the mode) reads the main window's; null forgets it. `up`: the
+ * main window's bridge answers now (false: down here too, its last status
+ * kept as the main window keeps it). Nothing listening to a bridge's status
+ * hears it: this window asks no bridge.
  */
-export function setMirroredResearchStatus(researchId: string, status: LiveStatus | null): void {
+export function setMirroredResearchStatus(researchId: string, status: LiveStatus | null, up = true): void {
     if (!status) {
         runtime.delete(researchId);
         lastSaidStatus.delete(researchId.toLowerCase());
         return;
     }
-    runtime.set(researchId, { up: true, checkedAt: Date.now(), status, blocked: false, downSince: 0 });
+    const prev = runtime.get(researchId);
+    const downSince = up ? 0 : (prev && !prev.up && prev.downSince ? prev.downSince : Date.now());
+    runtime.set(researchId, { up, checkedAt: Date.now(), status, blocked: false, downSince });
     lastSaidStatus.set(researchId.toLowerCase(), status);
 }
 
@@ -715,8 +730,12 @@ export const researchSyncMethods = uiModule({
      * its bridge answering in this page with `conflict.decide`, else a link into the research, else not on this device.
      */
     researchConflictDecideMode(): ConflictDecideMode {
+        // View mode (spec 153 §5): the conflict's sides only to read, no choice.
+        if (DataManager.isBrowse()) return 'none';
         // A device of the home network (spec 094 §4, 4.8): through its gateway when announced, never a link.
         if (inDeviceMode()) return researchDeviceAllows('conflict') ? 'bridge' : 'none';
+        // The showcase (spec 143 K4.1): never through its bridge (only read); its links drawn greyed.
+        if (inShowcase()) return this.researchLinkAvailable('conflict') ? 'link' : 'none';
         const id = this.activeResearchId();
         const status = id ? this.researchStatusOf(id) : null;
         return conflictDecideMode({ bridge: status ? { features: status.features } : null, linkAvailable: this.researchLinkAvailable('conflict') });
@@ -977,9 +996,23 @@ export const researchSyncMethods = uiModule({
         return !!runtime.get(id)?.status || !!storedResearchBridge(id)?.base || ctx.link.mode === 'archive' || !anyResearchBridgeKnown();
     },
 
-    /** Nothing that leads to an agent: an archive, a research waiting for its agent, or one whose mode is not known here. */
+    /**
+     * Nothing that leads to an agent: an archive, a research waiting for its agent, one whose mode is not known
+     * here, or the showcase `strom demo` made (spec 143 K2).
+     */
     activeResearchNoAgent(): boolean {
-        return this.activeResearchAgentless() || !this.activeResearchModeKnown();
+        return this.activeResearchAgentless() || !this.activeResearchModeKnown() || this.activeResearchDemo();
+    },
+
+    /**
+     * The active research tree's research is the showcase `strom demo` made (`tree.demo` of its status, now or
+     * as last kept): read like any research, written through its bridge, nothing of the agent's offered.
+     */
+    activeResearchDemo(): boolean {
+        const ctx = this.researchSyncLink();
+        if (!ctx) return false;
+        const now = runtime.get(ctx.link.id)?.status;
+        return now ? now.treeDemo === true : storedResearchDemo(ctx.link.id);
     },
 
     /**
@@ -1228,7 +1261,10 @@ export const researchSyncMethods = uiModule({
             const downSince = status ? 0 : (prev?.up || !prev?.downSince ? Date.now() : prev.downSince);
             runtime.set(researchId, { up: !!status, checkedAt: Date.now(), status, blocked: !status && blocked, downSince,
                 busyUntil: busyFor ? Date.now() + busyFor : 0, why: status ? '' : why });
-            if (status) {
+            // A showcase (spec 143 K4): its snapshot, read as any status; nothing of it kept as this computer's
+            // research's links or what waits there.
+            if (status && showcaseResearchKnown(researchId)) tellBridgeStatus(researchId, status);
+            else if (status) {
                 // A device (spec 094): the actions the gateway announced for it; it hands over no links.
                 if (researchDevice()) noteResearchDeviceActions(deviceActions, deviceOthers);
                 else noteResearchLinks(status.links, status.linkScheme);
@@ -1271,10 +1307,17 @@ export const researchSyncMethods = uiModule({
         if (polling && opts.timeout === undefined) return this.researchBridgeFresh(researchId);
         polling = true;
         let status: LiveStatus | null;
+        const healthBefore = runtime.get(researchId)?.status?.health;
         try {
             status = await this.askResearchBridge(researchId, opts.timeout ?? POLL_TIMEOUT_MS);
         } finally {
             polling = false;
+        }
+        // The tree check of an editable tree talks to this bridge (tree-health-ui healthBridgeOf, N2): its
+        // `health` moved, the open report reads its run again (a followed tree's live status says it itself).
+        const live = liveSession();
+        if (status && !(live && !live.ended && live.researchId === researchId) && status.health?.rev !== healthBefore?.rev) {
+            this.treeHealthStatusChanged(healthBefore, status.health);
         }
         // Followed live and now an archive or waiting for its agent: following ends (the stream may never say so).
         if (status) this.liveEndIfAgentless(researchId, status);
@@ -1810,6 +1853,8 @@ export const researchSyncMethods = uiModule({
     async researchAutoSend(treeId: TreeId, why: 'quiet' | 'switch' | 'leave' | 'bridge' | 'newer' | 'media'): Promise<void> {
         const link = TreeManager.getTreeMetadata(treeId)?.research;
         if (!link || !TreeManager.canSendToResearch(treeId) || !this.researchAutoOn(link) || link.refused) return;
+        // A tree in view mode sends nothing (spec 153 K1.3), its changes wait until it is edited again.
+        if (TreeManager.isViewModeTree(treeId)) return;
         // A send taken back and a research that would write it again from a copy: the user decides first
         // (Send again, or the research's version), never a copy by itself (finding 43).
         if (this.researchHoldsForUndo(link)) return;
@@ -1972,6 +2017,8 @@ export const researchSyncMethods = uiModule({
         // Asked for one tree: never send another (the open tree changed meanwhile).
         if (opts.treeId && ctx.treeId !== opts.treeId) return;
         const { treeId, link } = ctx;
+        // View mode (spec 153 K1.3): nothing goes to the research, not even changes made before it was on.
+        if (DataManager.isBrowse() || TreeManager.isViewModeTree(treeId)) return;
         if (!this.researchSyncCapable(link.id)) {
             // An older research: the old way, it starts it in the terminal (?send= comes back).
             await this.sendTreeToResearch(treeId);
@@ -2041,6 +2088,11 @@ export const researchSyncMethods = uiModule({
         const meta = TreeManager.getTreeMetadata(treeId);
         const link = meta?.research;
         if (!link || sendingTree) return;
+        // The showcase (spec 143 K4.1): its research is only read; asked by hand, only why is said.
+        if (meta?.sample) {
+            if (!opts.auto) showcaseWhy(null, 'send');
+            return;
+        }
         // Only the research's owner writes to it: never a copy, a second tree of the same research, nor the
         // sample tree (a tie it got before 3.29 included; spec 139 K5.1).
         if (!TreeManager.canSendToResearch(treeId)) {
@@ -2083,7 +2135,7 @@ export const researchSyncMethods = uiModule({
     async postResearchSendNow(treeId: TreeId, opts: { auto: boolean; thenLoad?: boolean; keepalive?: boolean; again?: boolean; undoAgain?: boolean; noIdsRetried?: boolean; mediaRefRetried?: boolean }): Promise<void> {
         const meta = TreeManager.getTreeMetadata(treeId);
         const link = meta?.research;
-        if (!link || sendingTree || !TreeManager.canSendToResearch(treeId)) return;
+        if (!link || sendingTree || !TreeManager.canSendToResearch(treeId) || TreeManager.getTreeMetadata(treeId)?.sample) return;
         const s = strings.sync;
         // Never while a switch reads this tree to open it: what goes is the tree's own data, with its own
         // id and link. Sent by itself, it waits for the next answer of the bridge once it is open.
@@ -2782,6 +2834,11 @@ export const researchSyncMethods = uiModule({
     /** Tree menus' "Send changes": the same send for any tree (switched to first when a running research takes it straight). */
     async researchSendTree(treeId: TreeId, opts: { thenLoad?: boolean; undoAgain?: boolean } = {}): Promise<void> {
         const link = TreeManager.getTreeMetadata(treeId)?.research;
+        // The showcase (spec 143 K4.1): nothing of it goes anywhere, only why is said.
+        if (link && TreeManager.getTreeMetadata(treeId)?.sample) {
+            showcaseWhy(null, 'send');
+            return;
+        }
         // A copy is a tree without research: nothing of it goes there (spec 139 K5.1).
         if (!link || !TreeManager.canSendToResearch(treeId)) return;
         if (!this.researchSyncCapable(link.id)) {
@@ -3213,6 +3270,7 @@ export const researchSyncMethods = uiModule({
     /** Redraw everything that shows the state (menu block, ⋯ dot, toolbar). */
     refreshResearchSyncUi(): void {
         void this.researchTitlesCatchUp();
+        void this.researchMarriageOrderCatchUp();
         this.refreshActionMenuBadges();
         this.renderResearchSyncPill();
         // "Only in browser" depends on what the research holds.
@@ -3223,6 +3281,8 @@ export const researchSyncMethods = uiModule({
         this.refreshResearchConflictCards();
         // The switcher's research marks (the open tree's own ask answered; spec 011).
         this.refreshResearchMarks();
+        // The Sample tag of a tree whose research `strom demo` made: its status says so (spec 143 K2).
+        this.setCurrentTreeTag(this.phoneResearchTreeName() ? null : TreeManager.getActiveTreeMetadata());
         // Source images left out of the research's file: loadable while its bridge runs.
         this.researchImagesBridgeChanged();
         // Materials: the research's capabilities remembered, the person's section and the cards' counts.
@@ -3279,6 +3339,52 @@ export const researchSyncMethods = uiModule({
         }
         this.refreshResearchSyncUi();
         this.researchAutoArm();
+    },
+
+    /**
+     * A research that does not keep an order of marriages set by hand (1.37:
+     * no `person.marriageOrder`) gives its version back in an order of its own,
+     * and the order stays here (keepMarriageOrder). Where the order (withMarriageOrderOf) is all the
+     * open tree has that the research's version lacks, it is nothing to send:
+     * the research would write nothing of it ("Send" lit for good, a send
+     * taking 0 changes; cross-version N2 of 3.33.0). The kept copy and the tie's
+     * fingerprint take this tree's order, so the tree is in step; the research
+     * menu says the order stays in the app only (researchOlderBlockHtml).
+     */
+    async researchMarriageOrderCatchUp(): Promise<void> {
+        if (orderCatchingUp) return;
+        const ctx = this.researchSyncLink();
+        if (!ctx || DataManager.isReadOnly() || DataManager.isTreeLocked()) return;
+        const features = this.researchStatusOf(ctx.link.id)?.features;
+        if (!features || features.includes(MARRIAGE_ORDER_FEATURE) || ctx.link.sent?.state === 'pending') return;
+        if (!hasManualMarriageOrder(DataManager.getData())) return;
+        orderCatchingUp = true;
+        try {
+            await this.researchChangesReady();
+            const now = this.researchSyncLink();
+            if (!now || now.treeId !== ctx.treeId || now.link.sent?.state === 'pending') return;
+            const base = this.researchChangesBase();
+            if (!base || base === 'same' || base.treeId !== now.treeId) return;
+            const { treeId, link } = now;
+            const data = DataManager.getData();
+            const fps = this.researchSyncFingerprints(treeId, link);
+            const asHere = (copyData: StromData): StromData => withMarriageOrderOf(copyData, data);
+            const standsBase = researchBaseStands(link);
+            const sentHere = link.sent?.state === 'written' && !standsBase;
+            // The fingerprint the research's version has here: the tree with the research's order is that version.
+            const target = standsBase ? link.fingerprint : sentHere ? link.sent!.fingerprint : '';
+            const back = withMarriageOrderOf(data, base.base);
+            if (!target || back === data || fingerprintLike(back, target) !== target) return;
+            await this.researchRetagCopy(treeId, [link.fingerprint, ...(link.sent?.fingerprint ? [link.sent.fingerprint] : [])].filter((f): f is string => !!f), fps.current, asHere);
+            TreeManager.patchResearchLink(treeId, {
+                ...(standsBase ? { fingerprint: fps.current } : {}),
+                ...(sentHere ? { sent: { ...link.sent!, fingerprint: fps.current } } : {}),
+            });
+            fpCache = null;
+        } finally {
+            orderCatchingUp = false;
+        }
+        this.refreshResearchSyncUi();
     },
 
     /**
@@ -3455,7 +3561,8 @@ export const researchSyncMethods = uiModule({
                 return { tone: 'quiet', title: s.loadedTitle(when(lb?.at)), actions: [{ action: 'restoreBeforeLoad', label: s.restoreBeforeLoad, asLink: true }] };
             },
             // Only loading: a quiet line in place of the state, with the way to change it.
-            off: () => ({ tone: 'quiet', title: s.sendOffLine, actions: [{ action: 'changeSendMode', label: s.sendOffChange, asLink: true }] }),
+            // A showcase only reads its research (spec 143 K4.1): no way to change it to sending.
+            off: () => ({ tone: 'quiet', title: s.sendOffLine, actions: inShowcase() ? [] : [{ action: 'changeSendMode', label: s.sendOffChange, asLink: true }] }),
             // Send goes as any send (by hand through "What will be sent"); the newer version loads only when asked (V-I).
             unsentAndNewer: () => ({ tone: 'warn', title: s.stateUnsentShort, sub: s.unsentNewerSub, actions: [{ action: 'send', label: s.send }] }),
             waitThenLoad: () => ({ tone: 'neutral', title: s.stateSent(when(state.sent?.at), state.sent?.changes ?? null),
@@ -3611,15 +3718,18 @@ export const researchSyncMethods = uiModule({
             : a.action === 'startResearch' ? s.startShort
             : a.label;
         const button = (a: ResearchSyncBlockAction, main: boolean): string => {
-            const describe = main ? ' aria-describedby="research-sync-status"' : '';
+            // A send in the showcase: in sight greyed with its own mark, a click says why (as the bar's Send).
+            const off = BLOCK_SEND_ACTIONS.has(a.action)
+                ? showcaseOffAttrs('send', a.label, main ? 'research-sync-status' : '', this.researchSyncActionMark(a.action)) : '';
+            const describe = main && !off ? ' aria-describedby="research-sync-status"' : '';
             const busy = sendingNow && !a.asLink && ['send', 'sendThenLoad', 'retry', 'sendAgain'].includes(a.action);
             const cls = main ? ' research-sync-main' : '';
             const label = main ? short(a) : a.label;
             // The short label is spoken whole ("Send changes"): it starts the same, so voice control finds it.
             const named = label !== a.label && !busy ? ` aria-label="${esc(a.label)}"` : '';
             return a.asLink
-                ? `<button type="button" class="research-sync-link${cls}" role="menuitem" data-action="${a.action}"${describe} onclick="${call('researchSyncAction', `'${a.action}'`)}">${this.researchSyncActionLabel(a.action, label)}</button>`
-                : `<button type="button" class="primary btn-sm research-sync-btn${cls}" role="menuitem" data-action="${a.action}"${named}${describe}${busy ? ' disabled aria-busy="true"' : ''}`
+                ? `<button type="button" class="research-sync-link${cls}" role="menuitem" data-action="${a.action}"${describe}${off} onclick="${call('researchSyncAction', `'${a.action}'`)}">${this.researchSyncActionLabel(a.action, label)}</button>`
+                : `<button type="button" class="primary btn-sm research-sync-btn${cls}" role="menuitem" data-action="${a.action}"${named}${describe}${off}${busy ? ' disabled aria-busy="true"' : ''}`
                     + ` onclick="${call('researchSyncAction', `'${a.action}'`)}">${busy ? `<i class="busy-spin s12" aria-hidden="true"></i>${esc(s.sending)}` : this.researchSyncActionLabel(a.action, label)}</button>`;
         };
         const note = b.note ? ` title="${esc(b.note)}" aria-description="${esc(b.note)}"` : '';
@@ -3965,7 +4075,8 @@ export const researchSyncMethods = uiModule({
             pill.className = 'storage-pill research-sync-pill';
             this.closeResearchSyncNote();
         };
-        if (kind === 'none' || !ctx) { hide(); return; }
+        // View mode (spec 153 K1.3): no Send button and no research mark in the toolbar.
+        if (kind === 'none' || !ctx || DataManager.isBrowse()) { hide(); return; }
         // On a device the computer's state is the tree switcher's second line (094 §3.1): no quiet mark of the
         // bridge beside it, which would stay green while the computer is away.
         const quietMarkOff = inDeviceMode();
@@ -4034,7 +4145,7 @@ export const researchSyncMethods = uiModule({
             // round: the pill named by the state, its text hidden, had the button in its middle).
             set('is-warn', `<span class="research-sync-pill-mark" title="${esc(tip)}" aria-hidden="true">!</span>`
                 + `<span class="research-sync-pill-label" title="${esc(tip)}">${esc(w.text)}</span>`
-                + `<button type="button" class="research-sync-pill-send" data-action="${w.action}" onclick="event.stopPropagation(); ${call('researchSyncAction', `'${w.action}'`)}">${this.researchSyncActionLabel(w.action, w.button)}</button>`);
+                + `<button type="button" class="research-sync-pill-send" data-action="${w.action}"${w.action === 'send' || w.action === 'retry' ? showcaseOffAttrs('send', w.button, '', this.researchSyncActionMark(w.action)) : ''} onclick="event.stopPropagation(); ${call('researchSyncAction', `'${w.action}'`)}">${this.researchSyncActionLabel(w.action, w.button)}</button>`);
             pill.onclick = (e) => {
                 if (!(e.target as Element | null)?.closest('button')) this.openResearchSyncMenu();
             };
@@ -4095,8 +4206,10 @@ export const researchSyncMethods = uiModule({
             const busy = sendingTree === ctx.treeId && !handSend;
             // Split: "Send to research | 3 ⌄", the second part shows who changed (A2).
             const more = this.researchSendMoreHtml(busy);
+            // The showcase (spec 143 K4.1): in sight greyed, a click says why (it goes through the bridge: no mark).
+            const showcase = showcaseOffAttrs('send', s.sendButton, '', researchMarkNone());
             set(`is-send${more.startsWith('<button') ? ' is-split' : ''}`, `<button type="button" class="research-sync-send" id="research-sync-send"${busy ? ' disabled aria-busy="true"' : ''}`
-                + ` title="${esc(s.sendButtonTitle)}" onclick="${call('researchSyncAction', "'send'")}">`
+                + ` title="${esc(s.sendButtonTitle)}"${showcase} onclick="${call('researchSyncAction', "'send'")}">`
                 + (busy
                     ? `<i class="busy-spin s12" aria-hidden="true"></i><span>${esc(s.sending)}</span>`
                     : `<span class="research-sync-send-long">${esc(s.sendButton)}</span><span class="research-sync-send-short">${esc(s.barSend)}</span>`)

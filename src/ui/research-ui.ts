@@ -20,6 +20,7 @@
  * The pure logic lives in src/research-link.ts.
  */
 
+import { holdRedrawWhilePressed } from './press-hold.js';
 import { inDeviceMode } from './device-mode-ui.js';
 import { batchHeldChange } from '../batch.js';
 import { allMedia } from '../media.js';
@@ -27,10 +28,13 @@ import { cloneTreeDataAsJson } from '../clone.js';
 import { noteOverviewSectionRows } from './overview-columns-ui.js';
 import { waitingAuditMarkEl, waitingAuditShown } from './waiting-task-ui.js';
 import { keepTableViews } from '../table-views-data.js';
+import { keepHouses } from '../houses.js';
 import { stampResearchTree } from '../person-lists-data.js';
 import { pressOnToast } from '../sheet-toasts.js';
 import { setResearchActionLabel, researchActionMark } from './research-open-mark.js';
-import { DataManager, migrateData } from '../data.js';
+import { DataManager, migrateData, storedTreeForExport } from '../data.js';
+import { guardEdit } from './browse-mode-ui.js';
+import { countLivingPersons } from '../privacy.js';
 import { TreeManager } from '../tree-manager.js';
 import { TreeRenderer } from '../renderer.js';
 import { imageLoads, pendingFromNotes, startImageLoad, takePendingImages, windowEmit, withArrivedImages, type PendingImage } from '../image-loads.js';
@@ -51,7 +55,7 @@ import { isDesktop, isMobile } from '../breakpoints.js';
 import { livePanelDrawnSections, livePanelNothingAtWork, livePanelWorkingOnly } from './live-panel-working-only.js';
 import {
     readResearchHeader, parseLoopbackUrl, parseLiveBridge, contentFingerprint, fingerprintLike,
-    decideResearchOpen, stabilizeIds, keepContacts, keepEventShares, keepTitles, keepMarriedSurname, keepSurnameVariants, keepLineageOverrides, researchHasTitles, withResearchTitles, TITLES_FEATURE, carryOverMedia, carryOverUnknownPartners, sanitizeLiveStatus, sanitizeLiveChange,
+    decideResearchOpen, stabilizeIds, keepContacts, keepEventShares, keepTitles, keepMarriedSurname, keepMarriageOrder, keepSurnameVariants, keepLineageOverrides, researchHasTitles, withResearchTitles, TITLES_FEATURE, carryOverMedia, carryOverUnknownPartners, sanitizeLiveStatus, sanitizeLiveChange,
     sanitizeLiveEnd, sanitizeWorking, WORKING_HELPS_FEATURE, WORKING_SAVING_FEATURE, holdsSaid, researchFamilyPartners, workingWithFamilyPersons, parseEventData, extractChangedRefs, personsByRefs,
     humanizeChange, isGedcomFileName, isSafariBrowser,
     parseSendBridge, sanitizeSyncReply, researchSchemeUrl, researchTaskRef,
@@ -60,10 +64,15 @@ import {
     LiveQueueCounts, QUEUE_PAGE_FEATURE, QUEUE_SEARCH_FEATURE, type QueueTaskKind,
     researchLinkMark, researchUrlMark, researchMediaKeys, MEDIA_BASE_MAX, researchMediaSentAfterReturn,
 } from '../research-link.js';
+import type { HealthStatus } from '../research-health-ai.js';
 import { keepImports } from '../import-origin.js';
 import { uiModule } from './module.js';
+import { fileLooksLikeShowcase, showcaseLangParam } from '../showcase-download.js';
 import { returnFocusAfterViewer } from './sources.js';
-import { researchDevicePage, researchDeviceState, noteResearchDeviceActions, parseDeviceBridge, researchDeviceAgentLink, type ResearchLinkMarkParams } from '../research-link.js';
+import { researchDevicePage, researchDeviceState, noteResearchDeviceActions, parseDeviceBridge, researchDeviceAgentLink, researchLinkActionOf, type ResearchLinkMarkParams } from '../research-link.js';
+import { showcaseQueueActions } from './sample-why.js';
+import { inShowcase, researchNow, researchShowcaseShown, showcaseActionOfLink, showcaseActionOfUrl, showcaseWhy, parseShowcaseBridge } from '../research-link.js';
+import { showcaseEventSource } from '../showcase-bridge.js';
 import { deviceEventSource, isDeviceTunnelled } from '../device/device-bridge.js';
 import { withAppVersion, researchGedcomTitles, researchSendsReadings, researchSendsSourceFields, researchMediaOut, NO_MEDIA_FEATURES, type ResearchMediaOut, TitlesInGedcom, changeKind, changeAdds, sanitizeLiveLog, sourceIdsByRef, findSourceTitle, lineNewerThanLoaded, textKind, textPersonRefs, textWithoutRefs, LiveChangeKind, LiveLogEntry, LiveCommitAdds, LiveRecent, waitingAnswerPlace, booksOn, waitingGainOn } from '../research-link.js';
 import { overviewChanged, overviewInWindow } from '../windows/overview-window.js';
@@ -80,7 +89,9 @@ import {
 } from './research-offline-ui.js';
 import { drawRowMoreBusy } from './row-busy.js';
 import { directionPlacesKept, type TaskOrderDo, type DirectionPlaces } from '../research-directions-write.js';
+import { ownWriteRunning, ownWritesSettled } from '../research-own-writes.js';
 import { agentMirror } from '../windows/agent-mirror.js';
+import { type WaitingScope } from '../research-waiting.js';
 import { FLAT_GROUP, OTHER_GROUP, listedBook, panelWaiting, panelWaitingGroups, textWithLinks, todoWaiting, waitingSection, waitingTodoCount, type WaitingGroupOpts } from '../research-waiting.js';
 import { bookHeadTitle, bookTitle, urgentBooks } from '../research-books.js';
 import { agoShort } from '../research-others.js';
@@ -107,8 +118,9 @@ import { safeFileName } from '../filenames.js';
 import {
     noteResearchLinks, announcedResearchLinks, announcedResearchScheme, researchLinksEnabled, noteResearchWaiting, storedResearchWaiting,
     noteResearchBridge, noteResearchBridgeStatus, researchTreeOfStatus, patchResearchAutoState, researchAutoState, researchIdAtBridge, ResearchLinkBefore,
-    storedResearchBridge,
+    storedResearchBridge, isBridgelessWindow,
 } from '../research-device.js';
+import { satResearchForward } from '../windows/window-sat-research.js';
 import { rememberBridgeStatus, researchSendMode, researchStatusNow, researchMediaFirstAgain, researchBridgeDownNow } from './research-sync-ui.js';
 import { openResearchBusy, withHandoff, type OpenBusyResult, type OpenBusyOpts } from './research-open-busy.js';
 import { endResearchAdoptWait } from './research-adopt-ui.js';
@@ -135,12 +147,13 @@ import { completeStatus, statusAskUrl } from '../status-parts.js';
 import { expandedData } from '../image-expand.js';
 import { exportGedcomWithImages, gedcomText, type GedcomWithImages } from '../ged-export-images.js';
 import { looksLikeGedcom } from './file-pick.js';
-import { dragLooksLikeJson, dropRoute, isJsonFileName } from '../drop-route.js';
+import { draggedFile, dragLooksLikeJson, dropRoute, isJsonFileName } from '../drop-route.js';
 import type { DropInto } from '../tree-drop.js';
 import { createSha256 } from '../sha256.js';
 import { localIsoDay } from '../import-origin.js';
 import { deviceClient, type DeviceClient } from '../device-client.js';
 import { otherDeviceWords, sendSourceWords } from '../conflict-devices.js';
+import { importAskWho } from '../research-import-ask.js';
 
 /** What a research open needs to know from the file (or the bridge). */
 export interface ResearchSource {
@@ -330,6 +343,8 @@ export interface LiveSession {
     queueMore: number;
     /** The queue's counts for the filters (its last status's `queueCounts`, `queue.page`; absent: not said). */
     queueCounts?: LiveQueueCounts;
+    /** The tree check's print and last report (its last status's `health`, spec 091; absent: not said). */
+    health?: HealthStatus;
     update: { version: string } | null;
     /** Sessions and runs working now (its last status's `busy`; absent: not said). */
     busy?: LiveBusy;
@@ -365,6 +380,11 @@ export interface LiveSession {
     overviewShown: Set<string>;
     /** How the overview shows "Awaiting action" (kept until it closes). */
     waitingView: WaitingView;
+    /**
+     * "Awaiting action" narrowed to a direction or a person (spec 150), until ✕ or the overview closes. The main
+     * window's: it crosses to the overview's own window, whose ✕ asks the main window to drop it.
+     */
+    waitingScope?: WaitingScope | null;
     /** Changes seen with the Changes section open (for "N new"). */
     seenInSection: number;
     /** A backup of the tree was taken before following first replaced it. */
@@ -547,7 +567,7 @@ export function appendAllHidden(host: HTMLElement, onEdit: (anchor: HTMLElement)
 }
 
 /** "16 min", "1 h 5 min" since a moment. */
-export function liveDuration(since: number, now = Date.now()): string {
+export function liveDuration(since: number, now = researchNow()): string {
     const min = Math.max(0, Math.floor((now - since) / 60000));
     return min < 60 ? strings.live.minutes(min) : strings.live.hoursMinutes(Math.floor(min / 60), min % 60);
 }
@@ -666,8 +686,13 @@ export function queueKindText(q: Pick<LiveQueueItem, 'kind'>): string {
     return q.kind ? strings.live.queueKind[q.kind] ?? '' : '';
 }
 
-/** The small tag of a queued task's kind after its text (null: no kind said). */
-export function queueKindTag(q: Pick<LiveQueueItem, 'kind'>): HTMLElement | null {
+/** The small tag of a queued task's kind after its text (null: no kind said); a task of a house "Houses" (spec 030 §14). */
+export function queueKindTag(q: Pick<LiveQueueItem, 'kind'> & { taskKind?: LiveQueueItem['taskKind'] }): HTMLElement | null {
+    if (!q.kind && q.taskKind === 'house') {
+        const tag = el('span', 'live-queue-kind', queueKindName('house'));
+        tag.dataset.kind = 'house';
+        return tag;
+    }
     const text = queueKindText(q);
     if (!text) return null;
     const tag = el('span', 'live-queue-kind', text);
@@ -707,6 +732,8 @@ export function queueHoldNote(q: LiveQueueItem, s: LiveSession, cls = 'live-queu
 
 /** A queued task has its ⋯: the research's actions, a place by hand, or "Do next" for it. */
 function queueRowMenu(s: LiveSession, q: LiveQueueItem, canTask: boolean, canOrder: boolean): boolean {
+    // The showcase (spec 143 K4.1): no task's ⋯ (its order and its writes), the Queue's greyed actions say why.
+    if (inShowcase()) return false;
     return canTask || canOrder || (queueNextOffered(s) && queueNextFor(s, q));
 }
 
@@ -1040,7 +1067,11 @@ function researchCardInfo(): Map<string, ResearchCardInfo> {
     };
     // What was sent and waits for a reply asks nothing of the user now.
     for (const w of todoWaiting(waiting)) {
-        if (w.kind !== 'story') { note(w.person, 'waiting', w.what); continue; }
+        if (w.kind !== 'story') {
+            // Everyone the task is about (spec 150 K2.2: `persons`), its `person` with an older research.
+            for (const ref of new Set([w.person, ...(w.personIds ?? [])])) note(ref, 'waiting', w.what);
+            continue;
+        }
         // A story's new version: the app's own words, on both partners of a couple.
         for (const ref of [w.person, w.partner]) {
             if (!ref || out.get(ref)?.waiting) continue;
@@ -1708,6 +1739,13 @@ export async function fetchStatus(url: string, ms = BRIDGE_ANSWER_MS): Promise<L
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const json: unknown = await res.json();
     const status = sanitizeLiveStatus(await completeStatus(url, json, readStatusPart));
+    // A showcase (spec 143 K4): its snapshot, answered in the page — read as any status, nothing of it kept as what
+    // this computer's research announces or keeps waiting (the links of the person's own research stay as they were).
+    if (parseShowcaseBridge(url)) {
+        if (status?.treeId) rememberBridgeStatus(status.treeId, status);
+        syncResearchCardInfo();
+        return status;
+    }
     // The bridge runs on this computer: what it announces holds here. A device (spec 094 P3): the actions
     // the gateway announced for it (status.device.actions); the gateway hands over no links.
     if (status && researchDevice()) {
@@ -1732,7 +1770,8 @@ export async function fetchStatus(url: string, ms = BRIDGE_ANSWER_MS): Promise<L
  * (spec 094 P3). Strom Research runs in a terminal, never on a phone or tablet.
  */
 export function researchHere(): boolean {
-    if (researchDevicePage()) return false;
+    // The showcase (spec 143 K4): its research is a snapshot in the page, no research on this computer for it.
+    if (researchDevicePage() || inShowcase()) return false;
     try { return !(window.matchMedia?.('(pointer: coarse)').matches ?? false); } catch { return true; }
 }
 
@@ -1747,7 +1786,8 @@ export function researchDevice(): boolean {
 
 /** The research reachable from here at all: its bridge on this computer, or through the gateway on a device. */
 export function researchReachable(): boolean {
-    return researchHere() || researchDevice();
+    // The showcase's research: read from its snapshot in the page (its shim of a bridge).
+    return researchHere() || researchDevice() || inShowcase();
 }
 
 /** The older name of researchHere (the research on this computer). */
@@ -1830,14 +1870,16 @@ type LiveTimeKind = 'ago' | 'since' | 'sincefor' | 'lastchange' | 'refreshed' | 
 
 function liveTimeText(ts: number, kind: LiveTimeKind): string {
     const lang = getCurrentLanguage();
+    // The research's now: the showcase's own time there (spec 143 K4.1), else the clock.
+    const now = researchNow();
     // An item's "waits since" in a time order of Awaiting action (spec 083 §5).
     if (kind === 'waitsince') return waitingSinceText(ts);
-    if (kind === 'refreshed') return strings.live.refreshedAgo(formatLiveTime(ts, Date.now(), lang, strings.research.justNow));
-    if (kind === 'lastchange') return strings.live.lastChange(formatLiveTime(ts, Date.now(), lang, strings.research.justNow));
-    if (kind === 'sincefor') return strings.live.sinceFor(formatLiveClock(ts, Date.now(), lang), liveDuration(ts));
+    if (kind === 'refreshed') return strings.live.refreshedAgo(formatLiveTime(ts, now, lang, strings.research.justNow));
+    if (kind === 'lastchange') return strings.live.lastChange(formatLiveTime(ts, now, lang, strings.research.justNow));
+    if (kind === 'sincefor') return strings.live.sinceFor(formatLiveClock(ts, now, lang), liveDuration(ts, now));
     return kind === 'since'
-        ? strings.research.since(formatLiveClock(ts, Date.now(), lang))
-        : formatLiveTime(ts, Date.now(), lang, strings.research.justNow);
+        ? strings.research.since(formatLiveClock(ts, now, lang))
+        : formatLiveTime(ts, now, lang, strings.research.justNow);
 }
 
 /** The short label of a waiting item's kind (text, not an icon). */
@@ -1884,7 +1926,7 @@ export function pausedText(w: LiveWorker): string {
     // Waiting for an archive (spec 127): which one, and when the run gives up (not "resumes").
     if (w.waits) return [L.statePaused, waitsText(w)].join(' · ');
     const ts = Date.parse(w.paused.until);
-    return [L.statePaused, pausedReasonText(w.paused.reason), Number.isFinite(ts) ? L.pausedUntil(formatLiveClock(ts, Date.now(), getCurrentLanguage())) : '']
+    return [L.statePaused, pausedReasonText(w.paused.reason), Number.isFinite(ts) ? L.pausedUntil(formatLiveClock(ts, researchNow(), getCurrentLanguage())) : '']
         .filter(Boolean).join(' · ');
 }
 
@@ -2180,6 +2222,8 @@ export const researchUiMethods = uiModule({
             const importUrl = params.get('import-url');
             const liveUrl = params.get('live');
             const sendUrl = params.get('send');
+            // ?demo=<lang>: the showcase of that language (spec 143); any other value is ignored.
+            const demoLang = showcaseLangParam(params.get('demo'));
             // A hand-over this tab was in before a reload comes first — before the old bridge or research.
             const adoptUrl = params.get('adopt') ?? (importUrl === null && liveUrl === null && sendUrl === null && !params.has('open') ? pendingAdopt() : null);
             if (importUrl !== null || liveUrl !== null || sendUrl !== null || adoptUrl !== null || params.has('open')) {
@@ -2190,6 +2234,14 @@ export const researchUiMethods = uiModule({
                     url.searchParams.delete('send');
                     url.searchParams.delete('adopt');
                     url.searchParams.delete('open');
+                    history.replaceState(null, '', url.toString());
+                } catch { /* keep the address as it is */ }
+            }
+            // ?demo= leaves the address at once, any value (a reload never downloads the showcase again).
+            if (params.has('demo')) {
+                try {
+                    const url = new URL(window.location.href);
+                    url.searchParams.delete('demo');
                     history.replaceState(null, '', url.toString());
                 } catch { /* keep the address as it is */ }
             }
@@ -2204,7 +2256,7 @@ export const researchUiMethods = uiModule({
             this.initLaunchQueue(startSearch);
             this.initResearchVersionChannel(importUrl !== null || liveUrl !== null || adoptUrl !== null);
             const reveal = (): void => document.documentElement.classList.remove('external-opening');
-            const explicit = liveUrl !== null || importUrl !== null || sendUrl !== null || adoptUrl !== null || params.has('open');
+            const explicit = liveUrl !== null || importUrl !== null || sendUrl !== null || adoptUrl !== null || params.has('open') || demoLang !== null;
             // Something else was asked for in this tab: the old bridge is over.
             if (explicit) forgetLiveBridge();
             const resume = explicit ? null : rememberedLiveBridge();
@@ -2212,6 +2264,7 @@ export const researchUiMethods = uiModule({
             else if (adoptUrl !== null) { reveal(); opening = this.adoptFromResearch(adoptUrl); }
             else if (liveUrl !== null) opening = this.startLiveFollow(liveUrl).finally(reveal);
             else if (importUrl !== null) opening = this.importResearchFromUrl(importUrl).finally(reveal);
+            else if (demoLang !== null && !params.has('open')) { reveal(); opening = this.openShowcaseFromUrl(demoLang); }
             // A reload while following: follow the same bridge again, quietly.
             else if (resume !== null) opening = this.startLiveFollow(resume, { resume: true }).finally(reveal);
             else reveal();
@@ -2291,7 +2344,11 @@ export const researchUiMethods = uiModule({
         const liveUrl = params.get('live');
         const importUrl = params.get('import-url');
         const adoptUrl = params.get('adopt');
-        if (sendUrl === null && liveUrl === null && importUrl === null && adoptUrl === null) return null;
+        const demoLang = showcaseLangParam(params.get('demo'));
+        if (sendUrl === null && liveUrl === null && importUrl === null && adoptUrl === null) {
+            // The installed app launched with ?demo=<lang> (spec 143): the showcase.
+            return demoLang !== null ? this.openShowcaseFromUrl(demoLang).catch(() => undefined) : null;
+        }
         // Something else was asked for: the old bridge is over.
         forgetLiveBridge();
         this.settleResearchVersion();
@@ -2320,6 +2377,8 @@ export const researchUiMethods = uiModule({
         let dropCancelled = false;
         // One JSON file dragged: a tree for the guide, never material (K10.2).
         let jsonDrag = false;
+        // ...and its header readable while dragged says a showcase (spec 143 §4): the overlay says it opens as a sample.
+        let showcaseDrag = false;
         const zoneAt = (e: DragEvent): 'read' | 'add' => (!this.batchAvailable() || e.clientX < window.innerWidth / 2 ? 'read' : 'add');
         const overlay = (show: boolean): void => {
             let node = document.getElementById('drop-overlay');
@@ -2353,6 +2412,10 @@ export const researchUiMethods = uiModule({
                 zones.appendChild(zone('read', t.dropRead, t.dropReadSub, true));
                 if (this.batchAvailable()) zones.appendChild(zone('add', t.dropAdd, t.dropAddSub, false));
                 node.appendChild(zones);
+            } else if (box && showcaseDrag) {
+                box.innerHTML = '';
+                box.appendChild(el('div', 'drop-overlay-title', strings.sample.dropTitle));
+                box.appendChild(el('div', 'drop-overlay-sub', strings.sample.dropSub));
             } else if (box && this.batchAvailable() && !jsonDrag) {
                 // A tree linked to a research that takes batches: other files go there as material.
                 box.innerHTML = '';
@@ -2371,10 +2434,22 @@ export const researchUiMethods = uiModule({
             window.addEventListener('dragenter', (e) => {
                 if (!hasFiles(e) || onFileInput(e)) return;
                 e.preventDefault();
+                // View mode (spec 153 §11): no overlay, the drop only says why nothing happens.
+                if (DataManager.isBrowse()) return;
                 if (depth === 0) {
                     dropCancelled = false;
                     readZones = !modalOpen() && this.readDropOffered(e.dataTransfer);
                     jsonDrag = dragLooksLikeJson(e.dataTransfer?.items);
+                    showcaseDrag = false;
+                    // Most browsers keep a dragged file closed until it is dropped: then today's text stays.
+                    const dragged = jsonDrag ? draggedFile(e.dataTransfer) : null;
+                    if (dragged) {
+                        void fileLooksLikeShowcase(dragged).then(yes => {
+                            if (!yes || depth === 0 || dropCancelled) return;
+                            showcaseDrag = true;
+                            if (!modalOpen()) overlay(true);
+                        });
+                    }
                 }
                 depth++;
                 if (!modalOpen() && !dropCancelled) overlay(true);
@@ -2384,6 +2459,7 @@ export const researchUiMethods = uiModule({
                 // Without this the browser would navigate away to the file.
                 e.preventDefault();
                 // With a dialog open the drop is taken too: a GEDCOM file then says the dialog needs finishing first (2k).
+                if (DataManager.isBrowse()) return;
                 if (e.dataTransfer) e.dataTransfer.dropEffect = dropCancelled ? 'none' : 'copy';
                 if (readZones && !dropCancelled) {
                     const at = zoneAt(e);
@@ -2403,11 +2479,14 @@ export const researchUiMethods = uiModule({
             });
             window.addEventListener('drop', (e) => {
                 depth = 0;
+                showcaseDrag = false;
                 overlay(false);
                 if (!hasFiles(e) || onFileInput(e)) return;
                 // A place inside a dialog took the files itself.
                 if (e.defaultPrevented) return;
                 e.preventDefault();
+                // View mode (spec 153 §11): nothing is read, imported or added (the Materials window's drop too).
+                if (DataManager.isBrowse()) { dropCancelled = false; guardEdit('drop'); return; }
                 if (dropCancelled) { dropCancelled = false; return; }
                 if (modalOpen()) {
                     const one = e.dataTransfer?.files?.[0];
@@ -2796,7 +2875,9 @@ export const researchUiMethods = uiModule({
         }
         // Dropped on a tree's row: Manage trees gives way to what the file opens.
         if (opts.into) this.closeTreeManagerDialog();
-        if (!header.isStromResearch) {
+        // A protected file (spec 151 §13, B6), even the research's own: never a
+        // research tree to open or update, only the import guide (a new tree first).
+        if (!header.isStromResearch || header.protected) {
             // The same way as Import → GEDCOM: the import guide, the file's summary in its step 1.
             this.importFromTreeManager = false;
             this.importToCurrentTree = false;
@@ -2893,7 +2974,7 @@ export const researchUiMethods = uiModule({
                 // knows them never got (B18-1): never asked about, never lost. The surname after marriage
                 // likewise, from a research that does not keep a name's kind, and the surname-variant groups
                 // from a version that carries none.
-                data = keepContacts(keepEventShares(keepTableViews(keepImports(keepLineageOverrides(keepSurnameVariants(keepMarriedSurname(keepTitles(data, previous, features, researchHasTitles(existing.research, features)), previous, features), previous), previous), previous, features), previous), previous, features), previous, features);
+                data = keepHouses(keepContacts(keepEventShares(keepTableViews(keepImports(keepLineageOverrides(keepSurnameVariants(keepMarriageOrder(keepMarriedSurname(keepTitles(data, previous, features, researchHasTitles(existing.research, features)), previous, features), previous, features), previous), previous), previous, features), previous), previous, features), previous, features), previous);
             }
             action = decideResearchOpen(existing.research, previous ? fingerprintLike(previous, existing.research?.fingerprint) : null);
             // The app's images stay (carryOverMedia); those of people or sources
@@ -3315,7 +3396,10 @@ export const researchUiMethods = uiModule({
             await this.showAlert(message, 'warning');
             return;
         }
-        const pick = await this.showConfirm(message, r.sendHowTitle, { confirmLabel: r.sendExportGedcom, cancel: r.close });
+        // The faithful file carries everyone's details: an output for oneself (spec 151 §11), said when it has living people.
+        const data = id === DataManager.getCurrentTreeId() ? DataManager.getData() : await storedTreeForExport(id).catch(() => null);
+        const selfLine = data && countLivingPersons(data) > 0 ? strings.privacy.selfOnly : undefined;
+        const pick = await this.showConfirm(message, r.sendHowTitle, { confirmLabel: r.sendExportGedcom, cancel: r.close, ...(selfLine ? { selfLine } : {}) });
         if (pick) await this.downloadResearchGedcom(id);
     },
 
@@ -3328,11 +3412,20 @@ export const researchUiMethods = uiModule({
 
     /** The research on this computer handles `action` (announced, not switched off, on a computer). */
     researchLinkAvailable(action: ResearchLinkAction): boolean {
+        // View mode (spec 153 §5): no button into the research anywhere (one rule for every "in the research").
+        if (DataManager.isBrowse()) return false;
+        // The showcase (spec 143 K4.1): its main actions drawn (greyed, they only say why), the rest not.
+        if (inShowcase()) return researchShowcaseShown(showcaseActionOfLink(action)) !== 'hide';
         return researchHere() && researchLinksEnabled() && announcedResearchLinks().includes(action);
     },
 
     /** Hand a strom-research:// link to the system (the browser asks first). */
     handOverResearchLink(url: string, handoff?: string | null): void {
+        // The showcase (spec 143 K4.1): no link leaves it, only why is said.
+        if (inShowcase()) {
+            showcaseWhy(null, showcaseActionOfUrl(url));
+            return;
+        }
         // A device of the home network: the agent's link starts through the gateway, never as a link (spec 094 K3.15).
         if (researchDeviceAgentLink(url)) {
             void this.startAgentFromDevice(url);
@@ -3356,10 +3449,28 @@ export const researchUiMethods = uiModule({
         launch: Omit<OpenBusyOpts, 'agent' | 'relayed'> & Pick<ResearchLinkMarkParams, 'fixPaid'> = {}): Promise<OpenBusyResult> {
         // `fixPaid`: a fix its agent reads again (the link does not say so) — on a device it starts as the agent's work.
         const { fixPaid, ...opts } = launch;
+        // The showcase (spec 143 K4.1): nothing opens, the control says why.
+        if (inShowcase()) {
+            showcaseWhy(el ?? null, showcaseActionOfUrl(url));
+            return Promise.resolve('opened');
+        }
         if (kind === 'version') {
             this.handOverResearchLink(url);
             this.awaitResearchVersion();
             return Promise.resolve('opened');
+        }
+        // A window of its own (no bridge here): the main window builds the link for its tree and hands it over, its
+        // bridge proving it (no false "did not open" here); the element's state a moment, the main window stays where it is.
+        const main = isBridgelessWindow() ? satResearchForward() : null;
+        const relayed = main?.mainOpen() ? researchLinkActionOf(url) : null;
+        if (main && relayed) {
+            const args = { ...relayed, ...(kind === 'agent' ? { kind: 'agent' as const } : {}) };
+            return openResearchBusy(el ?? null, url, { ...opts, agent: kind === 'agent', relayed: true }, {
+                handOver: () => main.run('research-link', args, false),
+                ask: async () => null,
+                statusNow: () => null,
+                bridgeDown: () => false,
+            });
         }
         // A device of the home network: the agent's work starts through the gateway (device/agent), its own
         // confirmation and state (device-agent-ui.ts); the computer opens the link as before.
@@ -3538,6 +3649,13 @@ export const researchUiMethods = uiModule({
 
     /** A card's agent badge: the followed research's panel, unfolded. */
     showLiveResearchNow(): void {
+        // A window of its own (spec 097 §1–§3): the research the main window follows is followed here by this
+        // window's own state (attached, its strip saying so); it has no research panel of its own.
+        if (isBridgelessWindow()) {
+            const followed = liveSession();
+            if (followed && !followed.ended) this.setLiveFollow(true);
+            return;
+        }
         if (!live || live.ended) return;
         live.collapsed = false;
         this.renderLivePanel();
@@ -3600,7 +3718,8 @@ export const researchUiMethods = uiModule({
      */
     startFollowLive(origin: 'menu' | 'panel' | 'overview' | 'window', forResearch?: string, el?: HTMLElement | null): Promise<FollowLiveOutcome> {
         const researchId = forResearch ?? this.activeResearchId();
-        if (!researchId) return Promise.resolve('none');
+        // The showcase (spec 143 K4.1): its research is a snapshot, nothing to follow (the switch is not drawn there).
+        if (!researchId || inShowcase()) return Promise.resolve('none');
         const base = storedResearchBridge(researchId)?.base;
         const key = base ? followKey(base) : null;
         if (base && key) {
@@ -3721,6 +3840,9 @@ export const researchUiMethods = uiModule({
             if (draw) this.renderLivePanel();
             return;
         }
+        // The showcase's research never moves (its snapshot): once read, a redraw at each ask says
+        // nothing new, and it closed the bubble of a greyed action and took its focus.
+        if (inShowcase() && v.kind === 'bridge') return;
         const status = researchReachable() ? this.researchStatusOf(v.researchId) : null;
         const bridge = status ? parseLiveBridge(storedResearchBridge(v.researchId)?.base) : null;
         if (status && bridge && status.treeId === v.researchId) {
@@ -3751,7 +3873,7 @@ export const researchUiMethods = uiModule({
         s.working = withFamilyPersons(status.working, s.bridge);
         s.features = status.features;
         s.accepts = status.accepts;
-        s.waiting = this.withoutAsideAnswers(this.withoutBranchAnswers(this.liveWaitingShown(s, status.waiting)));
+        s.waiting = this.withoutImportAnswers(this.withoutAsideAnswers(this.withoutBranchAnswers(this.liveWaitingShown(s, status.waiting))));
         // A task new since the overview opened unfolds as it does while following (the first answer is no news).
         const fresh = status.waiting.filter(w => !s.seenWaiting.has(w.id));
         for (const w of fresh) s.seenWaiting.add(w.id);
@@ -3859,6 +3981,10 @@ export const researchUiMethods = uiModule({
             if (url) this.launchResearchLink(url);
             return;
         }
+        // A house's story (spec 145 T4): its page at the story.
+        if (w.kind === 'houseStory') { this.openHouseStoryWaiting(w); return; }
+        // A question about a send of the app (1127): answered in the overview's row, through the bridge.
+        if (w.kind === 'import') { this.showOverviewWaitingItem(w.id); return; }
         // An archive's question: the research asks it there (an older research only opens).
         if (w.kind === 'permission' && w.host) {
             const url = this.activeResearchLink('archive', { host: w.host }) ?? this.activeResearchLink('open');
@@ -4277,7 +4403,8 @@ export const researchUiMethods = uiModule({
             const header = held
                 ? { ...readResearchHeader(''), treeId: status.treeId, head: held.head || null, mode: held.mode }
                 : readResearchHeader(text);
-            if (header.treeId && header.treeId !== status.treeId) {
+            // A protected file (spec 151 §13, B6) is never followed: it is not the research's tree.
+            if (header.protected || (header.treeId && header.treeId !== status.treeId)) {
                 opts.progress?.settle();
                 if (auto) passive();
                 else await this.showAlert(strings.research.liveOtherTree, 'error');
@@ -4360,6 +4487,7 @@ export const researchUiMethods = uiModule({
                 queue: status.queue,
                 queueMore: status.queueMore,
                 ...(status.queueCounts ? { queueCounts: status.queueCounts } : {}),
+                ...(status.health ? { health: status.health } : {}),
                 update: status.update,
                 ...(status.busy ? { busy: status.busy } : {}),
                 ...(status.runs ? { runs: status.runs } : {}),
@@ -4433,6 +4561,12 @@ export const researchUiMethods = uiModule({
                 return;
             }
             this.listenLiveEvents(s, des as unknown as EventSource);
+            return;
+        }
+        // A showcase (spec 143 K4): its snapshot says one hello and nothing more.
+        const showcase = showcaseEventSource(s.bridge.events);
+        if (showcase) {
+            this.listenLiveEvents(s, showcase as unknown as EventSource);
             return;
         }
         if (typeof EventSource !== 'function') {
@@ -4691,7 +4825,7 @@ export const researchUiMethods = uiModule({
         s.features = status.features;
         s.accepts = status.accepts;
         // A row moved by a write the research has not reported yet stays where it was moved.
-        s.waiting = this.withoutAsideAnswers(this.withoutBranchAnswers(this.liveWaitingShown(s, status.waiting)));
+        s.waiting = this.withoutImportAnswers(this.withoutAsideAnswers(this.withoutBranchAnswers(this.liveWaitingShown(s, status.waiting))));
         // A task that was not there before unfolds "Waiting for you" (its phase and its group;
         // the section is expanded by default). Collapsed or hidden by the user, nothing opens:
         // the heading counts it as new, and expanding it later opens what came meanwhile.
@@ -4711,6 +4845,9 @@ export const researchUiMethods = uiModule({
         s.queue = status.queue;
         s.queueMore = status.queueMore;
         s.queueCounts = status.queueCounts;
+        const healthBefore = s.health;
+        s.health = status.health;
+        if (status.health?.rev !== healthBefore?.rev) this.treeHealthStatusChanged(healthBefore, status.health);
         // A new order of the queue: the pages on screen are read again (after a pause), the others forgotten.
         if (status.queueCounts) noteQueueRev(s.bridge.base, status.queueCounts.rev, status.features);
         s.researches = status.researches;
@@ -4762,6 +4899,12 @@ export const researchUiMethods = uiModule({
         if (s.ended || live !== s) return;
         // A reconnect replays the last change; the tree already has it.
         if (change.head && change.head === s.head) return;
+        // A write of this app on its way to the research: the head it commits may be heard before its answer,
+        // which takes that head as the tree's own (researchTakeOwnWriteHead). Its answer first, then looked at again.
+        if (change.head && ownWriteRunning(s.bridge.base)) {
+            await ownWritesSettled(s.bridge.base);
+            if (s.ended || live !== s || change.head === s.head) return;
+        }
         const data = await this.refreshLiveTree(s, change.head);
         if (!data) return;
         // Following live: a hypothesis asked from this page and decided in this version is said (spec 074).
@@ -4867,7 +5010,7 @@ export const researchUiMethods = uiModule({
         }
         if (s.ended || live !== s) return null;
         const header = readResearchHeader(text);
-        if (header.treeId && header.treeId !== s.researchId) {
+        if (header.protected || (header.treeId && header.treeId !== s.researchId)) {
             this.endLiveFollow(s, 'other');
             return null;
         }
@@ -4890,7 +5033,7 @@ export const researchUiMethods = uiModule({
         const features = this.researchStatusOf(s.researchId)?.features;
         const knowsTitles = !!features?.includes(TITLES_FEATURE);
         const link = TreeManager.getTreeMetadata(s.treeId)?.research;
-        const known = previous ? keepContacts(keepEventShares(keepTableViews(keepImports(keepLineageOverrides(keepSurnameVariants(keepMarriedSurname(keepTitles(data, previous, features, researchHasTitles(link, features)), previous, features), previous), previous), previous, features), previous), previous, features), previous, features) : data;
+        const known = previous ? keepHouses(keepContacts(keepEventShares(keepTableViews(keepImports(keepLineageOverrides(keepSurnameVariants(keepMarriageOrder(keepMarriedSurname(keepTitles(data, previous, features, researchHasTitles(link, features)), previous, features), previous, features), previous), previous), previous, features), previous), previous, features), previous, features), previous) : data;
         const mediaBase = researchMediaBaseOf(s.treeId, { treeId: s.researchId, name: null, date: null, ...(appMedia ? { appMedia: true as const } : {}) });
         const carry = previous ? carryOverMedia(stabilizeIds(known, previous), previous, mediaBase) : null;
         const kept = carry ? carry.data : data;
@@ -5174,6 +5317,31 @@ export const researchUiMethods = uiModule({
                 const whyStory = waitingWhyEl(w);
                 if (whyStory) text.appendChild(whyStory);
                 li.append(text, compare);
+                return li;
+            }
+            if (w.kind === 'houseStory') {
+                // A house's story (spec 145 T4): its page at the story, where it is approved or compared.
+                const open = this.appendHouseStoryWaiting(text, w);
+                const at = timeEl(w.at, 'ago');
+                if (at) text.appendChild(at);
+                li.append(text, open);
+                return li;
+            }
+            if (w.kind === 'import') {
+                // A question about a send of the app (1127): decided in the overview's row (it opens there).
+                const q = text.appendChild(el('span', 'live-waiting-what'));
+                q.append(waitingKindLabel(w), strings.live.importAsk.question);
+                text.appendChild(el('small', 'live-time live-waiting-on', importAskWho(w, strings.live.importAsk.count)));
+                const at = timeEl(w.at, 'ago');
+                if (at) text.appendChild(at);
+                li.appendChild(text);
+                if (answerable && this.canExpandLivePanel()) {
+                    const open = el('button', 'live-waiting-answer', strings.live.aside.panelOpen);
+                    open.type = 'button';
+                    open.dataset.action = 'import-open';
+                    open.onclick = () => this.showOverviewWaitingItem(w.id);
+                    li.appendChild(open);
+                }
                 return li;
             }
             const what = text.appendChild(el('span', 'live-waiting-what'));
@@ -5524,6 +5692,8 @@ export const researchUiMethods = uiModule({
 
     /** Draw the "Research now" panel. Bridge text is set as text, never HTML. */
     renderLivePanel(): void {
+        // A pointer pressed on a control of the panel: drawn anew after its click (press-hold.ts).
+        if (holdRedrawWhilePressed(document.getElementById('live-panel'), () => this.renderLivePanel())) return;
         this.readWorkingFamilies();
         queueMicrotask(keepLineFocus());
         queueMicrotask(keepSectionControlFocus());
@@ -5539,7 +5709,8 @@ export const researchUiMethods = uiModule({
         // Following the agent in the tree reacts to every status and change (after this redraw).
         queueMicrotask(() => this.syncLiveFollow());
         const s = live;
-        if (!s && !idlePanel) {
+        // View mode (spec 153 §5): following goes on and the tree redraws, without the panel (the ⋯ menu says it).
+        if ((!s && !idlePanel) || DataManager.isBrowse()) {
             document.getElementById('live-panel')?.remove();
             publishLiveStrip();
             this.renderResearchOverview();
@@ -5965,11 +6136,13 @@ export const researchUiMethods = uiModule({
         }
         if (filterRun) {
             const at = Date.parse(filterRun.since);
-            const time = Number.isFinite(at) ? formatLiveClock(at, Date.now(), getCurrentLanguage()) : '';
+            const time = Number.isFinite(at) ? formatLiveClock(at, researchNow(), getCurrentLanguage()) : '';
             host.appendChild(el('p', 'research-queue__line-run-filtered', L.queueLineRunFiltered(filterRun.agentName, time)));
         }
         const ul = el('ul', 'live-panel-list live-queue');
         host.appendChild(ul);
+        // The showcase's overview: the queue's order and "Process now" under the tasks, greyed (spec 143 K4.1).
+        if (directions && inShowcase()) host.appendChild(showcaseQueueActions());
         if (loadingFirst) {
             ul.setAttribute('aria-busy', 'true');
             if (loadShown) ul.classList.add('busy-list-dim');
@@ -5997,6 +6170,7 @@ export const researchUiMethods = uiModule({
         // One width for every number of the list (the widest place's digits): the texts start in one column.
         const widest = shownNext.reduce((m, q, i) => Math.max(m, placeAt(q, i)), 0);
         if (widest >= 10) ul.style.setProperty('--live-queue-num', `${String(widest).length}ch`);
+        const houseTask = this.houseTaskViews();
         shownNext.forEach((q, i) => {
             const li = el('li', 'live-queue-row');
             li.dataset.task = q.id;
@@ -6006,12 +6180,14 @@ export const researchUiMethods = uiModule({
             const num = el('span', 'live-queue-num', String(place));
             if ((placeOf || list) && !renumbered) num.setAttribute('aria-label', L.branchQueuePos(place));
             li.appendChild(num);
-            const text = el('span', 'live-queue-text', q.text);
+            const house = houseTask(q);
+            const text = el('span', 'live-queue-text', house?.text ?? q.text);
             // The panel, two or more lines at work: the task's line first.
             const glyph = directions ? '' : lineGlyphFor(s, q.research);
             if (glyph) text.prepend(el('span', 'live-queue-dir', `${glyph} `));
             const kind = queueKindTag(q);
             if (kind) text.append(' ', kind);
+            this.appendHouseTaskLink(text, house);
             markQueueNextRow(li, text, q, s);
             const dir = multi ? taskDirectionName(s, q.research) : '';
             if (dir) text.appendChild(el('span', 'research-overview__dir', ` · ${dir}`));
@@ -6041,9 +6217,11 @@ export const researchUiMethods = uiModule({
             const li = el('li', 'live-queue-row live-queue-row--parked');
             li.dataset.task = q.id;
             if (search) li.tabIndex = -1;
-            const text = el('span', 'live-queue-text', `${r.parkedPrefix} ${q.text}`);
+            const house = houseTask(q);
+            const text = el('span', 'live-queue-text', `${r.parkedPrefix} ${house?.text ?? q.text}`);
             const kind = queueKindTag(q);
             if (kind) text.append(' ', kind);
+            this.appendHouseTaskLink(text, house);
             appendQueueNote(text, q, s);
             li.appendChild(text);
             if (canTask) {
@@ -6311,6 +6489,7 @@ export const researchUiMethods = uiModule({
         const canOrder = taskOrderOffered(s);
         // Set-aside ones last (the research's order), without a place.
         const items = [...list.items.filter(q => q.state === 'next'), ...list.items.filter(q => q.state === 'parked')];
+        const houseTask = this.houseTaskViews();
         const widest = items.reduce((m, q) => Math.max(m, q.pos ?? 0), 0);
         if (widest >= 10) ul.style.setProperty('--live-queue-num', `${String(widest).length}ch`);
         for (const q of items) {
@@ -6322,9 +6501,11 @@ export const researchUiMethods = uiModule({
             const num = el('span', 'live-queue-num', place !== undefined ? String(place) : '–');
             if (place !== undefined) num.setAttribute('aria-label', L.branchQueuePos(place));
             li.appendChild(num);
-            const text = el('span', 'live-queue-text', q.text);
+            const house = houseTask(q);
+            const text = el('span', 'live-queue-text', house?.text ?? q.text);
             const kind = queueKindTag(q);
             if (kind) text.append(' ', kind);
+            this.appendHouseTaskLink(text, house);
             if (!parked) markQueueNextRow(li, text, q, s);
             const dir = multi ? taskDirectionName(s, q.research) : '';
             if (dir) text.appendChild(el('span', 'research-overview__dir', ` · ${dir}`));
@@ -6682,7 +6863,7 @@ export const researchUiMethods = uiModule({
         const open = this.activeResearchLink('open');
         // Its bridge answers and an agent is there: following is the user's choice (by itself only when opening a tree where one works).
         const upHere = !off && !!researchId && answer?.result === 'up' && !!answer.status && !this.activeResearchAgentless()
-            && !panel.querySelector('.live-agent-started');
+            && !panel.querySelector('.live-agent-started') && !inShowcase();
         if (open || upHere) {
             const foot = el('div', 'live-panel-foot busy-host');
             if (upHere && researchId) {

@@ -15,12 +15,12 @@ import { TreeRenderer } from '../renderer.js';
 import { TreeManager } from '../tree-manager.js';
 import { DataManager } from '../data.js';
 import { ZoomPan, CARD_PAN_THRESHOLD_PX } from '../zoom.js';
-import { isPhoneBar, isTabletOrMobile, MQ_PHONE_LANDSCAPE } from '../breakpoints.js';
+import { isPhoneBar, isTabletOrMobile, MQ_PHONE_LANDSCAPE, MQ_SHORT_PHONE_LANDSCAPE, MQ_SHORT_PHONE_PORTRAIT } from '../breakpoints.js';
 import { currentFullscreenOffer, toggleFullscreen } from './fullscreen.js';
-import { menuItemBody, menuItemAria, PersonMenuAction } from './context-menu.js';
+import { menuItemBody, menuItemAria, menuItemOffAttrs, PersonMenuAction } from './context-menu.js';
 import { shownName, shownNameFull, nameHtml } from '../person-name.js';
 import type { ResearchSheetGroup } from './research-actions-ui.js';
-import { researchTrialTagHtml } from './research-tree-settings-ui.js';
+import { markShowcaseOff } from './sample-why.js';
 import { getSelection, selectionText } from './view-selection-ui.js';
 import { selectionOffered } from './selection-picker-ui.js';
 import { satelliteResearchMenu } from '../windows/window-research-menu.js';
@@ -61,6 +61,8 @@ interface MenuRow {
     icon?: string;
     /** A drawn sign (an SVG, trusted markup) in place of `icon`'s text (the Table's pin). */
     iconHtml?: string;
+    /** A tag right after the label's words (a sample tree's "Sample"). */
+    tag?: HTMLElement;
     /** A second line of the row's own (the tree's research marks). */
     extra?: HTMLElement;
     /** Offered but not working now (`aria-disabled`, never `disabled`: it can be focused and read); a click does nothing. */
@@ -91,7 +93,14 @@ interface MenuBlock {
     lead?: { id: string; text: string; link: string; run: () => void; hidden?: boolean };
     /** What the block shows before its rows, read only (a phone's group of finds with their times). */
     content?: HTMLElement;
+    /** An element of its own at the end of the pair's line (More's View mode tile on a short phone). */
+    pairExtra?: HTMLElement;
+    /** The rows as tiles of one wrapping line (More's Anniversaries · Export… · For the family › on a short phone held sideways). */
+    tiles?: boolean;
 }
+
+/** View mode's eye (spec 153 §9): the state sheet's title, as the toolbar's tag draws it. */
+const BROWSE_EYE_SVG = '<svg class="vw-title-eye" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>';
 
 /** Coarse pointer = touch device; used to gate touch-only behaviour. */
 export function isCoarsePointer(): boolean {
@@ -120,11 +129,16 @@ export const bottomSheetMethods = uiModule({
      * "Add" grid, then the rows; a row with a second level ("Research ›",
      * "More ›") turns the sheet into that page (‹ Back returns).
      */
-    showPersonBottomSheet(personId: PersonId, fromCard = false): void {
+    showPersonBottomSheet(personId: PersonId, fromCard = false, read?: { head: string; label: string }): void {
         // A satellite asks the main window for the research's rows first (at most RESEARCH_MENU_WAIT_MS).
         const satResearch = satelliteResearchMenu();
         if (satResearch?.needsFetch(personId)) {
-            void satResearch.fetch(personId).then(() => this.showPersonBottomSheet(personId, fromCard));
+            void satResearch.fetch(personId).then(() => this.showPersonBottomSheet(personId, fromCard, read));
+            return;
+        }
+        // View mode (spec 153 §2): the person's detail to read (as a sheet on a phone), never the edit menu.
+        if (!read && DataManager.isBrowse()) {
+            this.showPersonReadDetail(personId, null);
             return;
         }
         this.noteBottomSheetTrigger();
@@ -136,14 +150,16 @@ export const bottomSheetMethods = uiModule({
         const personName = person ? shownName(person) : '';
 
         // The tiles: in this order, each when the menu offers it.
-        const tiles = TILE_ACTIONS.map(t => actions.find(a => a.action === t)).filter((a): a is PersonMenuAction => !!a);
-        const add = actions.find(a => a.chips);
+        // The detail to read: its rows as rows, the person above them (no tiles, no Add).
+        const tiles = read ? [] : TILE_ACTIONS.map(t => actions.find(a => a.action === t)).filter((a): a is PersonMenuAction => !!a);
+        const add = read ? undefined : actions.find(a => a.chips);
         // Under the tiles: "Add" first, then the rows — those about the person
         // as one group, the last group ("Research ›", "More ›") on its own.
         // A ghost's own block above the tiles; "Show as linked" and its kin right under them (by "Focus").
         const lead = actions.map((a, index) => ({ a, index })).filter(({ a }) => a.lead);
         const top = actions.map((a, index) => ({ a, index })).filter(({ a }) => a.sheetTop);
-        const rest = actions.map((a, index) => ({ a, index })).filter(({ a }) => !TILE_ACTIONS.includes(a.action) && !a.chips && !a.lead && !a.sheetTop);
+        const rest = actions.map((a, index) => ({ a, index }))
+            .filter(({ a }) => (read ? !a.lead : !TILE_ACTIONS.includes(a.action) && !a.chips && !a.lead && !a.sheetTop));
         const lastGroup = rest.map(r => !!r.a.divider).lastIndexOf(true);
         rest.forEach((r, i) => { if (i < lastGroup || lastGroup === -1) r.a = { ...r.a, divider: i === 0 && !!add }; });
 
@@ -164,7 +180,7 @@ export const bottomSheetMethods = uiModule({
             const note = a.sheetNote ? `<p class="bottom-sheet-row-note">${esc(a.sheetNote)}</p>` : '';
             // Greyed: read out, a tap runs nothing and the sheet stays (no data-action).
             const dimCls = a.dim ? `${cls} is-dim` : cls;
-            if (a.disabled) return `${divider}${header}<button type="button" class="${dimCls}" role="menuitem" aria-disabled="true"${menuItemAria(a)}>${menuItemBody(a)}</button>${note}`;
+            if (a.disabled) return `${divider}${header}<button type="button" class="${dimCls}" role="menuitem"${menuItemOffAttrs(a)}${menuItemAria(a)}>${menuItemBody(a)}</button>${note}`;
             return `${divider}${header}<button type="button" class="${cls}" role="menuitem" data-action="${esc(a.action)}"${menuItemAria(a)}>${menuItemBody(a)}</button>${note}`;
         };
         const tilesHtml = tiles.length === 0 ? '' : `<div class="sheet-tiles" style="--tiles: ${tiles.length}">`
@@ -180,7 +196,18 @@ export const bottomSheetMethods = uiModule({
 
         const overlay = document.createElement('div');
         overlay.className = 'bottom-sheet-overlay';
-        overlay.innerHTML = `
+        overlay.innerHTML = read ? `
+            <div class="bottom-sheet bottom-sheet-person" role="dialog" aria-label="${esc(read.label)}">
+                <div class="bottom-sheet-handle"></div>
+                <div class="sheet-page sheet-page-root">
+                    <div class="vw-detail-sheet">${read.head}</div>
+                    <div class="bottom-sheet-items" role="menu" aria-label="${esc(read.label)}">
+                        ${rest.map(r => itemHtml(r.a, r.index)).join('')}
+                    </div>
+                </div>
+                <div class="sheet-page sheet-page-sub" hidden></div>
+            </div>
+        ` : `
             <div class="bottom-sheet bottom-sheet-person" role="menu"${personName && person ? ` aria-label="${esc(shownNameFull(person))}"` : ''}>
                 <div class="bottom-sheet-handle"></div>
                 <div class="sheet-page sheet-page-root">
@@ -249,7 +276,8 @@ export const bottomSheetMethods = uiModule({
             if (!item || !sheet.contains(item)) return;
             const action = item.dataset.action;
             this.hideBottomSheet();
-            if (action) this.runPersonMenuAction(personId, action);
+            // The detail's links name their own person (a parent, a spouse, a child: focus on them).
+            if (action) this.runPersonMenuAction((item.dataset.person as PersonId | undefined) ?? personId, action);
         });
         sheet.addEventListener('keydown', (e) => {
             // Esc / ← on the second page: back to the first (a second Esc closes).
@@ -282,6 +310,8 @@ export const bottomSheetMethods = uiModule({
             } else if (dy > 0 && dy > Math.abs(dx)) sheet.style.transform = `translateY(${dy}px)`;
         }, { passive: true });
         sheet.addEventListener('touchend', (e) => {
+            // A touch whose start the sheet never saw (a greyed control of the showcase stops it) is no swipe.
+            if (!dragging) return;
             dragging = false;
             sheet.style.transition = '';
             const dy = e.changedTouches[0].clientY - dragStartY;
@@ -335,7 +365,6 @@ export const bottomSheetMethods = uiModule({
             this.bottomSheetOnClose = null;
             onClose?.();
             this.exportReminderClosed();
-            this.closeResearchTrialNote();
             // Focus back to what opened the sheet — unless the row's action
             // already put it somewhere (a dialog it opened).
             const trigger = this.bottomSheetTrigger;
@@ -380,21 +409,49 @@ export const bottomSheetMethods = uiModule({
         this.hideWhatsNewCard();
 
         const s = strings;
-        // Read-only: an embedded file's view mode or locked local data.
+        // Read-only: an embedded file's view mode, locked local data or View mode (spec 153).
         const isView = DataManager.isReadOnly();
         const viewMode = DataManager.isViewMode();
         const mode = TreeRenderer.getViewMode();
         const active = isView ? null : TreeManager.getActiveTreeMetadata();
+        // View mode (spec 153 §9): what reads the tree, no undo, Tree ›, family guide, research or import.
+        const browse = DataManager.isBrowse();
+        // ...in the own app the tree's reading rows stay (its lists, materials, Export…, the overview).
+        const readTree = browse && !viewMode ? TreeManager.getActiveTreeMetadata() : null;
+        const browseRow = this.browseOffered() ? this.browseSheetRow() : null;
+        const sideways = typeof matchMedia === 'function' && matchMedia(MQ_PHONE_LANDSCAPE).matches;
+        // A short phone (360×640 upright, any phone held sideways) has no height for a row more: the first
+        // level fits without scrolling (menu 1020 §7). There View mode, while off, is one tile without its
+        // description: beside Full screen upright, in the Undo | Redo line held sideways (spec 153 §9).
+        const browseTile = !browse && !isView && browseRow && typeof matchMedia === 'function'
+            && (sideways || matchMedia(MQ_SHORT_PHONE_PORTRAIT).matches) ? browseRow : null;
+        if (browseTile) browseTile.classList.add('vw-mode-tile');
 
         const blocks: MenuBlock[] = [];
+
+        // 0) View mode: the first row while it is on.
+        if (browse && browseRow) {
+            blocks.push({ rows: [], content: browseRow });
+            // Under it, while the tree follows the research, the same quiet note as in ⋯ (§5).
+            if (DataManager.isLiveFollowing()) {
+                const note = document.createElement('p');
+                note.className = 'vw-follow';
+                note.id = 'sheet-browse-follow';
+                note.setAttribute('role', 'note');
+                note.textContent = s.viewMode.follows;
+                blocks.push({ rows: [], content: note });
+            }
+        }
 
         // 1) Undo / Redo tiles — the mobile home for these beyond the toast.
         if (!isView) {
             blocks.push({ rows: [], pair: [
                 { label: `↶ ${s.undo.undo}`, ariaLabel: s.undo.undo, kbd: 'undo', id: 'sheet-undo', run: () => this.performUndo() },
                 { label: `↷ ${s.undo.redo}`, ariaLabel: s.undo.redo, kbd: 'redo', id: 'sheet-redo', run: () => this.performRedo() },
-            ] });
+            ], pairExtra: browseTile && sideways ? browseTile : undefined });
         }
+        // ...and right under Undo / Redo while it is off (spec 153 §9).
+        if (!browse && browseRow && !browseTile) blocks.push({ divider: blocks.length > 0, rows: [], content: browseRow });
 
         // 2) The storage state, only when it needs action: edits only in the
         //    browser, a linked file to save into, offline.
@@ -405,7 +462,8 @@ export const bottomSheetMethods = uiModule({
                 run: () => { void this.showStorageStatusDialog(); },
             } });
         }
-        if (!isView && this.activeFileHandleName) {
+        // Save into the linked file: in View mode of the own app too (its data, unchanged).
+        if ((!isView || readTree) && this.activeFileHandleName) {
             blocks.push({ rows: [{ label: s.fileAccess.save, sub: s.fileAccess.linkedTo(this.activeFileHandleName), run: () => void this.saveActiveTreeToFile() }] });
         }
         if (typeof navigator !== 'undefined' && navigator.onLine === false) {
@@ -414,7 +472,7 @@ export const bottomSheetMethods = uiModule({
 
         // 3) The research group (a research tree on a computer whose window has no room for the
         //    Research button): its state, the frequent actions and the way to all of them.
-        const researchGroup = this.researchSheetGroup();
+        const researchGroup = browse ? null : this.researchSheetGroup();
         if (researchGroup) blocks.push({ divider: blocks.length > 0, rows: [], research: researchGroup });
 
         // 4) Anniversaries · Sources · Export… · For the family ›.
@@ -437,23 +495,38 @@ export const bottomSheetMethods = uiModule({
         // "For the family ›": the book and the family pages (an exported page has them too), the poster, the fly-through.
         // Materials on a phone: the desktop has them in the same block beside "For the family ›";
         // the phone's first level stays without scrolling, so they head this page instead.
-        const materialsRow: MenuRow | null = active && !viewMode && this.isMaterialsMenuOffered()
+        const materialsRow: MenuRow | null = (active || readTree) && !viewMode && this.isMaterialsMenuOffered()
             ? { label: s.materials.menu, id: 'sheet-materials', value: this.materialsAppCount().toLocaleString(getCurrentLanguage()), run: () => this.openMaterials() }
             : null;
         const familyRow: MenuRow = { label: s.menu.forFamily, id: 'sheet-family', run: () => {}, page: { title: s.menu.forFamily, rows: [
-            ...(materialsRow && isPhoneBar() ? [materialsRow] : []),
-            ...(active || viewMode ? [bookRow, pagesRow, treePagesRow] : []),
+            // Give a family tree… (spec 093 §1 [7]): first, for the person in focus; not on an exported page.
+            // (Giving stays in the own app's View mode: it writes a file, the tree stays as it is.)
+            ...((active || readTree) && !viewMode ? [{ label: s.giftTree.menu, id: 'sheet-gift', run: () => this.showGiftTree() }] : []),
+            ...(materialsRow && isPhoneBar() && !readTree ? [materialsRow] : []),
+            ...(active || readTree || viewMode ? [bookRow, pagesRow, treePagesRow] : []),
             { label: s.menu.poster, id: 'sheet-poster', run: () => this.showPosterDialog() },
             slideshowRow,
         ] } };
+        // A phone held sideways and short (568×320) has no height for their lines of two: there these rows are
+        // tiles of one line, each as wide as its name (menu 1020 §7: the first level without scrolling).
+        const tiles = typeof matchMedia === 'function' && matchMedia(MQ_SHORT_PHONE_LANDSCAPE).matches;
         if (viewMode) {
             // An exported page (menu 1020 §10, D1): the overview takes the place of Tree ›.
-            blocks.push({ divider: blocks.length > 0, rows: [
+            blocks.push({ divider: blocks.length > 0, tiles, rows: [
                 annRow, listsRow, familyRow,
                 { label: s.treeOverview.menu, id: 'sheet-overview', run: () => this.showActiveTreeOverview() },
             ] });
+        } else if (readTree) {
+            // View mode of the own app (spec 153 §9): its first level has room, Materials stay on it.
+            blocks.push({ divider: blocks.length > 0, tiles, rows: [
+                annRow, listsRow,
+                ...(materialsRow ? [materialsRow] : []),
+                familyRow,
+                { label: s.menu.exportAll, id: 'sheet-export', run: () => this.showExportDialog() },
+                { label: s.treeOverview.menu, id: 'sheet-overview', run: () => this.showActiveTreeOverview() },
+            ] });
         } else {
-            blocks.push({ divider: blocks.length > 0, rows: [
+            blocks.push({ divider: blocks.length > 0, tiles, rows: [
                 ...(active ? [annRow] : []),
                 ...(active && this.isSourcesMenuOffered() ? [{ label: s.sources.menu, run: () => this.showSourcesDialog() }] : []),
                 // Materials N (spec 102 §1) on a tablet; a phone's sheet keeps its first level without scrolling.
@@ -487,7 +560,6 @@ export const bottomSheetMethods = uiModule({
                 ? () => { void this.showAlert(s.mobileMenu.fullscreenIosText, 'info', s.mobileMenu.fullscreen); }
                 : () => toggleFullscreen(),
         } : null;
-        const sideways = typeof matchMedia === 'function' && matchMedia(MQ_PHONE_LANDSCAPE).matches;
         // A phone's Research screen takes Descendants' place in the bar (spec 094 §1 point 3): here instead.
         const descendantsTile = phoneResearchReady()
             ? [{ label: s.viewModeSwitch.descendants, id: 'sheet-descendants', run: () => this.setDisplayViewMode('descendants'), active: !this.phoneResearchActive() && mode === 'descendants' }]
@@ -497,15 +569,18 @@ export const bottomSheetMethods = uiModule({
             { label: s.viewModeSwitch.fan, run: () => this.setDisplayViewMode('fan'), active: mode === 'fan' },
             { label: s.viewModeSwitch.map, run: () => this.setDisplayViewMode('map'), active: mode === 'map' },
             { label: s.viewModeSwitch.timeline, run: () => this.setDisplayViewMode('timeline'), active: mode === 'timeline' },
-            // The Statistics (spec 138 §10.1): no view mode, a window over the tree; an exported page has none.
-            ...(viewMode ? [] : [{ label: s.treeStats.menu, id: 'sheet-stats', run: () => this.showActiveTreeStats() }]),
+            // The Statistics (spec 138 §10.1): no view mode, a window over the tree; an exported page has none
+            // (in View mode, of the own app or of a file, a row of its own under the view tiles, spec 153 §9).
+            ...(viewMode || readTree ? [] : [{ label: s.treeStats.menu, id: 'sheet-stats', run: () => this.showActiveTreeStats() }]),
             ...(fullscreenRow && sideways ? [fullscreenRow] : []),
         ], valueRow: selectionRow, valueInPair: sideways });
-        if (fullscreenRow && !sideways) blocks.push({ rows: [fullscreenRow] });
+        if (readTree || (viewMode && browse)) blocks.push({ rows: [{ label: s.treeStats.menu, id: 'sheet-stats', run: () => this.showActiveTreeStats() }] });
+        if (browseTile && !sideways) blocks.push({ rows: [], pair: fullscreenRow ? [fullscreenRow] : [], pairExtra: browseTile });
+        else if (fullscreenRow && !sideways) blocks.push({ rows: [fullscreenRow] });
 
         // 6) [Ancestor research · New] · "Tree: {name} ›" (every whole-tree action) · Add family.
         // ("AI ancestor research" only where the research group is not: it is this tree's research.)
-        const research = researchGroup ? null : this.researchMenuSheetRow();
+        const research = researchGroup || browse ? null : this.researchMenuSheetRow();
         const managed: MenuBlock = { divider: true, rows: research ? [research] : [] };
         if (active) {
             managed.treeRow = {
@@ -532,6 +607,76 @@ export const bottomSheetMethods = uiModule({
         if (reminder) this.exportReminderOpened();
     },
 
+    /** More's View mode row (spec 153 §9): the name, what it is and the switch; a tap flips it. */
+    browseSheetRow(): HTMLButtonElement {
+        const v = strings.viewMode;
+        const on = DataManager.isBrowse();
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.id = 'sheet-browse';
+        btn.className = 'bottom-sheet-item vw-mode-row';
+        btn.setAttribute('role', 'menuitemcheckbox');
+        btn.setAttribute('aria-checked', String(on));
+        const label = document.createElement('span');
+        label.className = 'bottom-sheet-label';
+        label.textContent = v.browse;
+        const sub = document.createElement('span');
+        sub.className = 'bottom-sheet-sub';
+        sub.textContent = v.browseDesc;
+        label.appendChild(sub);
+        const sw = document.createElement('span');
+        sw.className = 'osw';
+        sw.setAttribute('aria-checked', String(on));
+        sw.setAttribute('aria-hidden', 'true');
+        sw.innerHTML = '<span class="osw-track"></span>';
+        btn.append(label, sw);
+        btn.addEventListener('click', () => {
+            this.hideBottomSheet();
+            void this.toggleBrowse();
+        });
+        return btn;
+    },
+
+    /**
+     * The phone's state sheet (spec 153 §9): a tap on the top bar's eye. What View mode is,
+     * Edit across the sheet; in a gift or a file also where changes stay, saving here and the hosted app.
+     */
+    showBrowseStateSheet(): void {
+        if (!DataManager.isBrowse()) return;
+        this.noteBottomSheetTrigger();
+        this.hideBottomSheet();
+        this.closeAllMenusExcept('sheet');
+        const v = strings.viewMode;
+        const fromFile = DataManager.isBrowseFromFile();
+        const wrap = document.createElement('div');
+        wrap.className = 'vw-sheet-edit-wrap';
+        const edit = document.createElement('button');
+        edit.type = 'button';
+        edit.id = 'sheet-browse-edit';
+        edit.className = 'vw-sheet-edit';
+        edit.innerHTML = `${iconSvg('pencil')}<span></span>`;
+        (edit.lastElementChild as HTMLElement).textContent = v.edit;
+        edit.addEventListener('click', () => {
+            this.hideBottomSheet();
+            void this.leaveBrowse();
+        });
+        wrap.appendChild(edit);
+        const blocks: MenuBlock[] = [
+            { rows: [], quiet: v.browseDesc },
+            ...(fromFile ? [{ rows: [], quiet: v.localOnly }] : []),
+            { rows: [], content: wrap },
+        ];
+        if (fromFile) {
+            blocks.push({ divider: true, rows: [
+                { label: v.saveHere, id: 'sheet-browse-save', run: () => { void this.saveBrowseFileHere(); } },
+                { label: `${v.goOnline} ↗`, id: 'sheet-browse-online', run: () => {
+                    (document.getElementById('view-mode-go-online') as HTMLAnchorElement | null)?.click();
+                } },
+            ] });
+        }
+        this.presentMenuSheet(v.browse, blocks, { titleIconHtml: BROWSE_EYE_SVG });
+    },
+
     /** More → "Strom: {name}": the open tree's actions sheet (the shared list, tree-actions.ts). */
     showTreeActionsSheet(): void {
         const id = TreeManager.getActiveTreeId();
@@ -551,6 +696,8 @@ export const bottomSheetMethods = uiModule({
         subtitle?: string;
         /** Quiet words after the title on its line (a person's years). */
         titleAside?: string;
+        /** A drawn sign before the title (trusted SVG markup: View mode's eye). */
+        titleIconHtml?: string;
         /** Extra class of the overlay (its own scrim). */
         overlayClass?: string;
         /** Called once when the sheet closes (any way). */
@@ -571,6 +718,7 @@ export const bottomSheetMethods = uiModule({
         const title = document.createElement('div');
         title.className = 'bottom-sheet-menu-title';
         title.textContent = titleText;
+        if (opts.titleIconHtml) title.insertAdjacentHTML('afterbegin', opts.titleIconHtml);
         if (opts.titleAside) {
             const aside = document.createElement('span');
             aside.className = 'bottom-sheet-menu-aside';
@@ -613,6 +761,7 @@ export const bottomSheetMethods = uiModule({
             const label = document.createElement('span');
             label.className = 'bottom-sheet-label';
             label.textContent = row.label;
+            if (row.tag) label.appendChild(row.tag);
             if (row.sub) {
                 const sub = document.createElement('span');
                 sub.className = 'bottom-sheet-sub';
@@ -859,7 +1008,6 @@ export const bottomSheetMethods = uiModule({
         const hideResearchPage = (): void => {
             if (!researchPage || researchPage.hidden) return;
             this.researchNoteMenuWrittenSeen();
-            this.closeResearchTrialNote();
             researchPage.hidden = true;
             this.setResearchMoreOpen(false);
             title.hidden = false;
@@ -878,8 +1026,7 @@ export const bottomSheetMethods = uiModule({
             const r = strings.research;
             const head = document.createElement('div');
             head.className = 'bottom-sheet-section research-sheet-heading';
-            // "trial" on the right of the heading's line (it adds no height); the second level's footer has it too.
-            head.innerHTML = `<span>${esc(r.menuTitle)}</span>${researchTrialTagHtml(true)}`;
+            head.innerHTML = `<span>${esc(r.menuTitle)}</span>`;
             list.appendChild(head);
             if (group.state) {
                 const st = group.state;
@@ -906,6 +1053,11 @@ export const bottomSheetMethods = uiModule({
                 act.setAttribute('aria-describedby', 'research-sheet-state-text');
                 if (st.action.research) setResearchOpenLabel(act, st.action.label, { size: 16, ai: st.action.ai });
                 else act.textContent = st.action.label;
+                if (st.action.showcase) {
+                    // The showcase: in sight greyed, a tap says why (the bubble stops the click before it runs).
+                    markShowcaseOff(act, st.action.showcase, st.action.label);
+                    act.setAttribute('aria-describedby', 'sample-why research-sheet-state-text');
+                }
                 act.addEventListener('click', () => {
                     this.hideBottomSheet();
                     st.action.run();
@@ -920,6 +1072,7 @@ export const bottomSheetMethods = uiModule({
                     btn.setAttribute('aria-disabled', 'true');
                     btn.addEventListener('click', (e) => e.stopImmediatePropagation(), { capture: true });
                 }
+                if (row.showcase) markShowcaseOff(btn, row.showcase, row.label);
                 list.appendChild(btn);
             }
             allRow = document.createElement('button');
@@ -952,7 +1105,7 @@ export const bottomSheetMethods = uiModule({
                 }
                 // An item done closes the sheet (unless it put another sheet in its place).
                 const item = target?.closest('[role="menuitem"]');
-                if (!item || item.matches('.research-trial-tag, .research-item-more, #research-item-tools, .research-tools-back, [data-action="cancelLoad"], [data-action="conflicts"]')) return;
+                if (!item || item.matches('.research-item-more, #research-item-tools, .research-tools-back, [data-action="cancelLoad"], [data-action="conflicts"]')) return;
                 if (this.bottomSheet === overlay) this.hideBottomSheet();
             });
             sheet.appendChild(researchPage);
@@ -992,8 +1145,13 @@ export const bottomSheetMethods = uiModule({
             }
             if (block.research) appendResearchGroup(block.research);
             if (block.content) list.appendChild(block.content);
+            const tileLine = block.tiles && block.rows.length > 0 ? document.createElement('div') : null;
+            if (tileLine) {
+                tileLine.className = 'bottom-sheet-tiles';
+                list.appendChild(tileLine);
+            }
             for (const row of block.rows) {
-                list.appendChild(makeButton(row));
+                (tileLine ?? list).appendChild(makeButton(row));
                 if (row.after) list.appendChild(makeAfter(row.after));
             }
             if (block.treeRow) list.appendChild(makeTreeButton(block.treeRow));
@@ -1013,6 +1171,7 @@ export const bottomSheetMethods = uiModule({
                     if (btn.classList.contains('sel-opt')) btn.dataset.selForm = 'tile';
                 }
                 if (block.valueRow && block.valueInPair) pairRow.appendChild(makeValueButton(block.valueRow));
+                if (block.pairExtra) pairRow.appendChild(block.pairExtra);
                 list.appendChild(pairRow);
             }
             if (block.valueRow && !(block.valueInPair && block.pair)) list.appendChild(makeValueButton(block.valueRow));
@@ -1024,7 +1183,7 @@ export const bottomSheetMethods = uiModule({
         });
         // Escape on the research page: back to the list, focus on "All research actions" (a second one closes).
         sheet.addEventListener('keydown', (e) => {
-            if (e.key === 'Escape' && researchPage && !researchPage.hidden && !document.getElementById('research-trial-note')) {
+            if (e.key === 'Escape' && researchPage && !researchPage.hidden) {
                 e.preventDefault();
                 e.stopPropagation();
                 hideResearchPage();
@@ -1053,6 +1212,8 @@ export const bottomSheetMethods = uiModule({
             if (dy > 0) sheet.style.transform = `translateY(${dy}px)`;
         }, { passive: true });
         sheet.addEventListener('touchend', (e) => {
+            // A touch whose start the sheet never saw (a greyed control of the showcase stops it) is no swipe.
+            if (!dragging) return;
             dragging = false;
             sheet.style.transition = '';
             const dy = e.changedTouches[0].clientY - dragStartY;

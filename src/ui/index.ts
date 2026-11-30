@@ -70,19 +70,25 @@ import { duplicateSuggestMethods } from './duplicate-suggest.js';
 import { relationModalMethods } from './relation-modal.js';
 import { dialogsMethods } from './dialogs.js';
 import { relationshipsPanelMethods } from './relationships-panel.js';
+import { marriageOrderDialogMethods } from './marriage-order-ui.js';
 import { searchMethods } from './search.js';
 import { importExportMethods, type AfterImportOptions } from './import-export.js';
 import { mergeUiMethods } from './merge-ui.js';
 import { mergeHistoryMethods } from './merge-history-ui.js';
 import { encryptionUiMethods } from './encryption-ui.js';
-import { treeStatsMethods } from './tree-stats.js';
+import { healthErrorsMethods } from './tree-health-errors-ui.js';
+import { treeHealthMethods } from './tree-health-ui.js';
+import { treeHealthDialogMethods } from './tree-health-dialog-ui.js';
+import { treeHealthFindingsMethods } from './tree-health-findings-ui.js';
 import { treeManagementMethods } from './tree-management.js';
 import { treeActionsMethods } from './tree-actions.js';
 import { miscMethods } from './misc.js';
 import { appModeMethods } from './app-mode.js';
+import { browseModeMethods } from './browse-mode-ui.js';
 import { kinshipUiMethods } from './kinship-ui.js';
 import { archivesUiMethods } from './archives-ui.js';
 import { personSourcesMethods } from './person-sources-ui.js';
+import { personReadMethods } from './person-read-ui.js';
 import { personPageMethods } from './person-page-ui.js';
 import { researchActionsMethods } from './research-actions-ui.js';
 import { storyCompareMethods } from './story-compare-ui.js';
@@ -178,16 +184,25 @@ import type { LineMode } from '../map-lines.js';
 import { tableMethods } from './table-view/table-ui.js';
 import { tableResearchMethods } from './table-view/table-research-ui.js';
 import { placesManagerMethods } from './places-manager-ui.js';
+import { housesMethods } from './houses-ui.js';
+import { houseStateMethods } from './house-state-ui.js';
+import { houseMaterialMethods } from './house-material-ui.js';
+import { houseRequestMethods } from './house-request-ui.js';
+import { housePageMethods } from './house-page-ui.js';
+import { mapHousesMethods } from './map-houses-ui.js';
 import { placesResearchMethods } from './places-research-ui.js';
 import { placesIdentifyMethods } from './places-identify-ui.js';
 import { placeMenuMethods } from './place-menu-ui.js';
 import { placesFindMethods } from './places-find-ui.js';
 import { waitingPlacesMethods } from './waiting-places-ui.js';
 import { waitingAsideMethods } from './waiting-aside-ui.js';
+import { waitingImportMethods } from './waiting-import-ui.js';
 import type { PlaceStateFilter } from '../place-identity.js';
 import type { PlacesSort } from '../places.js';
+import type { PrivacyMark } from '../privacy.js';
 import { splitMethods } from './split-ui.js';
 import { structureMethods } from './structure-ui.js';
+import { giftTreeMethods } from './gift-tree-ui.js';
 import { structureSelectMethods } from './structure-select-ui.js';
 import { splitFamiliesMethods } from './split-families-ui.js';
 import { surnamesMethods } from './surnames-ui.js';
@@ -228,7 +243,11 @@ import { researchLoadMethods } from './research-load-ui.js';
 import { tourMethods, TourStepDef } from './tour.js';
 import { releaseNotesMethods } from './release-notes-ui.js';
 import { helpMethods } from './help-ui.js';
+import { showcaseOpenMethods } from './showcase-open-ui.js';
+// View mode on the screens (spec 153 §4–§6): redrawn on strom:browse-changed.
+import { browseScreensMethods } from './browse-screens-ui.js';
 import { setUIGetter } from '../ui-ref.js';
+import { setHouseResearchSource } from '../validation.js';
 
 export class UIClass {
     currentId: PersonId | null = null;
@@ -277,6 +296,8 @@ export class UIClass {
     importTreeData: StromData | null = null;
     /** The `research` tie named by the JSON file being imported (restored on the new tree). */
     pendingImportResearch: { id: string; head?: string } | null = null;
+    /** The mark of the JSON file being imported when it is a protected one (spec 151 §13). */
+    pendingImportPrivacy: PrivacyMark | null = null;
     exportTargetTreeId: TreeId | null = null;
     defaultPersonTreeId: TreeId | null = null;
     snapshotsTreeId: TreeId | null = null;
@@ -607,6 +628,12 @@ export class UIClass {
     relSessionListener = false;
     // Pending changes for relationships (not saved until user clicks Save)
     pendingPartnershipChanges: Map<PartnershipId, PartnershipUpdates> = new Map();
+    /** The order of the partners' unions moved in the panel (spec 152 §1), null = as stored. */
+    pendingMarriageOrder: PartnershipId[] | null = null;
+    /** The panel's state of that order: true = set by hand, false = back to by dates, null = as stored. */
+    pendingMarriageManual: boolean | null = null;
+    /** The person's unions when the panel opened: one added since is told "Added at the end" (spec 152 §6). */
+    relSessionUnions: Set<PartnershipId> | null = null;
 
     // Custom dialog promise resolver
     dialogResolve: ((value: boolean) => void) | null = null;
@@ -732,6 +759,10 @@ type RelationshipsPanelMethods = typeof relationshipsPanelMethods;
 export interface UIClass extends RelationshipsPanelMethods {}
 Object.assign(UIClass.prototype, relationshipsPanelMethods);
 
+type MarriageOrderDialogMethods = typeof marriageOrderDialogMethods;
+export interface UIClass extends MarriageOrderDialogMethods {}
+Object.assign(UIClass.prototype, marriageOrderDialogMethods);
+
 type SearchMethods = typeof searchMethods;
 export interface UIClass extends SearchMethods {}
 Object.assign(UIClass.prototype, searchMethods);
@@ -752,9 +783,21 @@ type EncryptionUiMethods = typeof encryptionUiMethods;
 export interface UIClass extends EncryptionUiMethods {}
 Object.assign(UIClass.prototype, encryptionUiMethods);
 
-type TreeStatsMethods = typeof treeStatsMethods;
-export interface UIClass extends TreeStatsMethods {}
-Object.assign(UIClass.prototype, treeStatsMethods);
+type HealthErrorsMethods = typeof healthErrorsMethods;
+export interface UIClass extends HealthErrorsMethods {}
+Object.assign(UIClass.prototype, healthErrorsMethods);
+
+type TreeHealthMethods = typeof treeHealthMethods;
+export interface UIClass extends TreeHealthMethods {}
+Object.assign(UIClass.prototype, treeHealthMethods);
+
+type TreeHealthDialogMethods = typeof treeHealthDialogMethods;
+export interface UIClass extends TreeHealthDialogMethods {}
+Object.assign(UIClass.prototype, treeHealthDialogMethods);
+
+type TreeHealthFindingsMethods = typeof treeHealthFindingsMethods;
+export interface UIClass extends TreeHealthFindingsMethods {}
+Object.assign(UIClass.prototype, treeHealthFindingsMethods);
 
 type TreeManagementMethods = typeof treeManagementMethods;
 export interface UIClass extends TreeManagementMethods {}
@@ -772,6 +815,10 @@ type AppModeMethods = typeof appModeMethods;
 export interface UIClass extends AppModeMethods {}
 Object.assign(UIClass.prototype, appModeMethods);
 
+type BrowseModeMethods = typeof browseModeMethods;
+export interface UIClass extends BrowseModeMethods {}
+Object.assign(UIClass.prototype, browseModeMethods);
+
 type KinshipUiMethods = typeof kinshipUiMethods;
 export interface UIClass extends KinshipUiMethods {}
 Object.assign(UIClass.prototype, kinshipUiMethods);
@@ -783,6 +830,10 @@ Object.assign(UIClass.prototype, archivesUiMethods);
 type PersonSourcesMethods = typeof personSourcesMethods;
 export interface UIClass extends PersonSourcesMethods {}
 Object.assign(UIClass.prototype, personSourcesMethods);
+
+type PersonReadMethods = typeof personReadMethods;
+export interface UIClass extends PersonReadMethods {}
+Object.assign(UIClass.prototype, personReadMethods);
 
 type PersonPageMethods = typeof personPageMethods;
 export interface UIClass extends PersonPageMethods {}
@@ -1185,6 +1236,24 @@ Object.assign(UIClass.prototype, tableResearchMethods);
 type PlacesManagerMethods = typeof placesManagerMethods;
 export interface UIClass extends PlacesManagerMethods {}
 Object.assign(UIClass.prototype, placesManagerMethods);
+type HousesMethods = typeof housesMethods;
+export interface UIClass extends HousesMethods {}
+Object.assign(UIClass.prototype, housesMethods);
+type HouseStateMethods = typeof houseStateMethods;
+export interface UIClass extends HouseStateMethods {}
+Object.assign(UIClass.prototype, houseStateMethods);
+type HouseMaterialMethods = typeof houseMaterialMethods;
+export interface UIClass extends HouseMaterialMethods {}
+Object.assign(UIClass.prototype, houseMaterialMethods);
+type HouseRequestMethods = typeof houseRequestMethods;
+export interface UIClass extends HouseRequestMethods {}
+Object.assign(UIClass.prototype, houseRequestMethods);
+type HousePageMethods = typeof housePageMethods;
+export interface UIClass extends HousePageMethods {}
+Object.assign(UIClass.prototype, housePageMethods);
+type MapHousesMethods = typeof mapHousesMethods;
+export interface UIClass extends MapHousesMethods {}
+Object.assign(UIClass.prototype, mapHousesMethods);
 
 type PlacesResearchMethods = typeof placesResearchMethods;
 export interface UIClass extends PlacesResearchMethods {}
@@ -1210,6 +1279,10 @@ type WaitingAsideMethods = typeof waitingAsideMethods;
 export interface UIClass extends WaitingAsideMethods {}
 Object.assign(UIClass.prototype, waitingAsideMethods);
 
+type WaitingImportMethods = typeof waitingImportMethods;
+export interface UIClass extends WaitingImportMethods {}
+Object.assign(UIClass.prototype, waitingImportMethods);
+
 type SplitMethods = typeof splitMethods;
 export interface UIClass extends SplitMethods {}
 Object.assign(UIClass.prototype, splitMethods);
@@ -1217,6 +1290,10 @@ Object.assign(UIClass.prototype, splitMethods);
 type StructureMethods = typeof structureMethods;
 export interface UIClass extends StructureMethods {}
 Object.assign(UIClass.prototype, structureMethods);
+
+type GiftTreeMethods = typeof giftTreeMethods;
+export interface UIClass extends GiftTreeMethods {}
+Object.assign(UIClass.prototype, giftTreeMethods);
 
 type StructureSelectMethods = typeof structureSelectMethods;
 export interface UIClass extends StructureSelectMethods {}
@@ -1320,7 +1397,17 @@ type HelpMethods = typeof helpMethods;
 export interface UIClass extends HelpMethods {}
 Object.assign(UIClass.prototype, helpMethods);
 
+type ShowcaseOpenMethods = typeof showcaseOpenMethods;
+export interface UIClass extends ShowcaseOpenMethods {}
+Object.assign(UIClass.prototype, showcaseOpenMethods);
+
+type BrowseScreensMethods = typeof browseScreensMethods;
+export interface UIClass extends BrowseScreensMethods {}
+Object.assign(UIClass.prototype, browseScreensMethods);
+
 export const UI = new UIClass();
 
 // The modules that UI itself depends on reach it through getUI() (src/ui-ref.ts).
 setUIGetter(() => UI);
+// The checks of houses read the research's list of houses the UI keeps (spec 145 T9).
+setHouseResearchSource(data => UI.houseValidationResearch(data));

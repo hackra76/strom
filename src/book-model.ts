@@ -6,6 +6,7 @@
  */
 
 import { PartnershipId, PersonId, StromData } from './types.js';
+import { giftCutIds, type GiftDepth } from './gift-tree.js';
 import { buildLineages, LineageIndex, otherFamilyRods, Rod, RodId, rodLabels, rods, selection, Selection, SelectionSpec } from './lineage.js';
 
 /** What goes into the book (§4.2). */
@@ -14,7 +15,11 @@ export type BookSelectionSpec =
     | { kind: 'rods'; rods: RodId[] }
     | { kind: 'ancestors' | 'descendants'; person: PersonId; generations?: number | 'all' }
     /** Chosen people (linked pages only, 1102 §4.1): families only where both partners are chosen. */
-    | { kind: 'persons'; ids: PersonId[] };
+    | { kind: 'persons'; ids: PersonId[] }
+    /** A person's family tree (spec 093 §10): the gift's cut of the person — told as chosen people. */
+    | { kind: 'gift'; personId: PersonId; depth: GiftDepth; branches?: Record<PersonId, boolean> }
+    /** A house (spec 030 §8): the town and the house as the tree writes them — the house's family across generations. */
+    | { kind: 'house'; place: string; house: string };
 
 /** One chapter: a family (a union) of the line. */
 export interface BookChapter {
@@ -60,12 +65,55 @@ export interface BookModel {
     rodGeneration: (personId: PersonId) => number;
 }
 
-/** The lineage module's selection for the book's choice. */
-export function lineageSpec(spec: BookSelectionSpec): SelectionSpec {
+/** Each chosen person's generation relative to the person (parents −1, children +1, partners and siblings the same), within the chosen. */
+function giftLevels(data: StromData, from: PersonId, members: ReadonlySet<PersonId>): Map<PersonId, number> {
+    const level = new Map<PersonId, number>([[from, 0]]);
+    const queue: PersonId[] = [from];
+    for (let i = 0; i < queue.length; i++) {
+        const id = queue[i];
+        const p = data.persons[id];
+        if (!p) continue;
+        const l = level.get(id)!;
+        const partners = p.partnerships.map(uid => data.partnerships[uid]).map(u => u && (u.person1Id === id ? u.person2Id : u.person1Id));
+        const next: Array<[PersonId | undefined, number]> = [
+            ...p.parentIds.map(n => [n, l - 1] as [PersonId, number]),
+            ...p.childIds.map(n => [n, l + 1] as [PersonId, number]),
+            ...partners.map(n => [n, l] as [PersonId | undefined, number]),
+        ];
+        for (const [n, nl] of next) {
+            if (!n || !members.has(n) || level.has(n)) continue;
+            level.set(n, nl);
+            queue.push(n);
+        }
+    }
+    return level;
+}
+
+/** The generation of each person of a house (spec 030 §8): 0 without a parent of the house, else one below the parent's. */
+function houseLevels(data: StromData, ordered: readonly PersonId[], members: ReadonlySet<PersonId>): Map<PersonId, number> {
+    const level = new Map<PersonId, number>();
+    const visit = (id: PersonId, guard: Set<PersonId>): number => {
+        const known = level.get(id);
+        if (known !== undefined) return known;
+        if (guard.has(id)) return 0;
+        guard.add(id);
+        const parents = (data.persons[id]?.parentIds ?? []).filter(p => members.has(p));
+        const l = parents.length ? Math.max(...parents.map(p => visit(p, guard))) + 1 : 0;
+        level.set(id, l);
+        return l;
+    };
+    for (const id of ordered) visit(id, new Set());
+    return level;
+}
+
+/** The lineage module's selection for the book's choice (a person's family tree: the gift's cut, its one evaluation). */
+export function lineageSpec(spec: BookSelectionSpec, index: LineageIndex): SelectionSpec {
     switch (spec.kind) {
         case 'tree': return { kind: 'tree' };
         case 'rods': return { kind: 'rods', rodIds: spec.rods };
         case 'persons': return { kind: 'persons', personIds: spec.ids };
+        case 'gift': return { kind: 'persons', personIds: [...giftCutIds(index, { recipients: [spec.personId], depth: spec.depth, branches: spec.branches ?? {} })] };
+        case 'house': return { kind: 'house', place: spec.place, house: spec.house };
         default: return { kind: spec.kind, personId: spec.person, ...(typeof spec.generations === 'number' ? { generations: spec.generations } : {}) };
     }
 }
@@ -81,7 +129,7 @@ export function chapterRods(index: LineageIndex): Rod[] {
 export function buildBookModel(data: StromData, spec: BookSelectionSpec, prebuilt?: LineageIndex): BookModel {
     const index = prebuilt && prebuilt.data === data ? prebuilt : buildLineages(data);
     const labels = rodLabels(index);
-    const sel = selection(index, lineageSpec(spec));
+    const sel = selection(index, lineageSpec(spec, index));
     const chapters: BookChapter[] = [];
     const chapterOf = new Map<PartnershipId, BookChapter>();
     const groups: BookRodGroup[] = [];
@@ -145,10 +193,17 @@ export function buildBookModel(data: StromData, spec: BookSelectionSpec, prebuil
             const toldIds = new Set(told.map(r => r.id));
             smallRods = otherFamilyRods(index).filter(r => !toldIds.has(r.id) && r.realMemberCount > 0);
         }
-    } else if (spec.kind === 'persons') {
-        // Chosen people: the families of two chosen partners, oldest first.
+    } else if (spec.kind === 'persons' || spec.kind === 'gift' || spec.kind === 'house') {
+        // Chosen people (a person's family tree and a house too): the families of two chosen partners, oldest first.
         const members = new Set(sel.memberIds);
-        for (const uid of sel.familyIds) add(uid, null, 1, memberOf(uid, id => members.has(id)));
+        // A person's family tree counts its generations from the oldest ancestors (spec 093 §10), a house from its oldest people.
+        const level = spec.kind === 'gift' ? giftLevels(data, spec.personId, members)
+            : spec.kind === 'house' ? houseLevels(data, sel.memberIds, members) : null;
+        const top = level ? Math.min(0, ...level.values()) : 0;
+        for (const uid of sel.familyIds) {
+            const m = memberOf(uid, id => members.has(id));
+            add(uid, null, level && m ? (level.get(m) ?? top) - top + 1 : 1, m);
+        }
     } else {
         const members = new Set(sel.memberIds);
         const dist = new Map<PersonId, number>();
@@ -190,7 +245,7 @@ export function buildBookModel(data: StromData, spec: BookSelectionSpec, prebuil
         }
     }
     for (const g of groups) for (const id of g.rod.memberIds) if (data.persons[id]) personIds.add(id);
-    if (spec.kind === 'ancestors' || spec.kind === 'descendants' || spec.kind === 'persons') for (const id of sel.memberIds) personIds.add(id);
+    if (spec.kind !== 'tree' && spec.kind !== 'rods') for (const id of sel.memberIds) personIds.add(id);
     const ownChapter = new Map<PersonId, number>([...ownChapters].map(([id, list]) => [id, list[0]]));
 
     return {

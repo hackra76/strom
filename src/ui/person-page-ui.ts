@@ -11,14 +11,17 @@ import { personMedia } from '../media.js';
 import { DataManager } from '../data.js';
 import { TreeManager } from '../tree-manager.js';
 import { strings, getCurrentLanguage } from '../strings.js';
+import { healthDay } from './tree-health-ui.js';
 import { PersonId, PartnershipId, StromData, Attachment } from '../types.js';
 import { buildLineages, type RodId } from '../lineage.js';
 import { windowFamilyPages } from '../family-pages.js';
 import { ensureFamilyPagesAppCss } from '../family-pages-css.js';
-import { PrivacyMode } from '../privacy.js';
+import { PrivacyMode, privacyModeLabel } from '../privacy.js';
+import { bindPrivacyBlock, closePrivacyPopover, openPrivacyPopover, privacyBlockHtml, privacyCompactButton, setPrivacyCompactMode, windowPrintFooterCss, type PrivacyOrigin } from './privacy-block.js';
 import { placeKey, isMapKind } from '../places.js';
 import { SettingsManager } from '../settings.js';
 import { researchPersonRef } from '../research-link.js';
+import { scopedWaiting, waitingNames } from '../research-waiting.js';
 import { personSourceRows } from '../person-sources.js';
 import { shownName } from '../person-name.js';
 import { isDesktop, isTablet, isMobile, MQ_PHONE_BAR } from '../breakpoints.js';
@@ -27,7 +30,7 @@ import {
     PERSON_PAGE_ALL_GROUPS, PersonPageGroups, PersonPageOptions, PersonPageContext, PersonPageData,
     preparePersonPageData, protectPersonPageTree, buildPersonPageBody, buildPersonPageDocument, personPageTocItems, pdfPageCount,
     personPageFileName, estimatePersonPageSize, personPageSizeMb, personPageLivingNames, personPageTocCurrent,
-    PERSON_PAGE_DEFAULT_PRIVACY, PERSON_PAGE_PRIVACY_MODES, personPageExportPrivacy, personPageChartInput, personPageFileToggles,
+    PERSON_PAGE_DEFAULT_PRIVACY, personPageExportPrivacy, personPageChartInput, personPageFileToggles,
     personPageFanModel, personPageFanSvg,
 } from '../person-page.js';
 import { selectMapPlace, placeOrderKey, PlacePoint, KEY_SEP } from '../person-page-map.js';
@@ -38,6 +41,8 @@ import { imageLoads, IMAGES_ARRIVED_EVENT, IMAGES_STATE_EVENT, type FieldKey } f
 import { pageImageWait } from './image-slot.js';
 import { uiModule } from './module.js';
 import { canEditPortrait, portraitWholePhoto } from './portrait-actions-ui.js';
+import { canGiftTree } from './gift-tree-ui.js';
+import { BROWSE_CHANGED_EVENT, isBrowseOwn } from './browse-mode-ui.js';
 import type { SetRef } from './family-pages-ui.js';
 import { openImageViewer } from './image-viewer.js';
 import { personSubtitle } from './person-sources-ui.js';
@@ -84,8 +89,6 @@ const LARGE_BYTES = 15_000_000;
 const SHEET_SWIPE_CLOSE_PX = 80;
 /** The export dialog's groups, in its order. */
 const GROUP_ORDER: ('history' | 'childEvents' | 'sources' | 'research')[] = ['history', 'childEvents', 'sources', 'research'];
-/** Groups a privacy other than full data leaves out for living people only (K2.7); the deceased keep them. */
-const LIVING_DROPS: ReadonlySet<keyof PersonPageGroups> = new Set(['excerpts', 'materials', 'pdf', 'sources']);
 /** Attachment images longer than this are reduced for the saved file (§3.5). */
 const SHRINK_EDGE_PX = 1600;
 const SHRINK_QUALITY = 0.82;
@@ -147,7 +150,6 @@ function withShrunkAttachments(data: StromData, personId: PersonId, shrunk: Read
     }
     return { ...data, media };
 }
-const PRIVACY_MODES = PERSON_PAGE_PRIVACY_MODES;
 
 /** One page of the window: the person, where it was scrolled, what was open, the switches and the selected place. */
 interface PageEntry {
@@ -167,7 +169,24 @@ interface PageState {
     current: PageEntry;
     /** The pages before the current one ("‹ Name" goes back). */
     back: PageEntry[];
+    /** The window's protection of the living (spec 151 §5, §6): set when it opens, kept while it is parked. */
+    privacy?: WindowPrivacy;
 }
+
+/**
+ * The protection of the living the window shows and prints (spec 151 §5, §6, B3): the person pages' from the
+ * remembered choice of saving a person page, the family pages' from the tree's book and pages, else the Settings'
+ * default; a change in the window's bar is the window's alone. The origin is gone once it was changed here.
+ */
+interface WindowPrivacy {
+    person: PrivacyMode;
+    personOrigin: PrivacyOrigin;
+    pages: PrivacyMode;
+    pagesOrigin: PrivacyOrigin;
+}
+
+/** Living people of the page shown (judged before protection): 0 → no choice in the bar, print asks nothing. */
+let windowLiving = 0;
 
 let state: PageState | null = null;
 /** Stops the contents following the scroll (the window's current page). */
@@ -232,8 +251,8 @@ function nameOf(personId: PersonId): string {
     return p ? shownName(p) : '?';
 }
 
-/** The page's content CSS, once into the app document (index.html carries only the window chrome). */
-function ensurePageCss(): void {
+/** The page's content CSS, once into the app document (index.html carries only the window chrome); the person detail's header too. */
+export function ensurePageCss(): void {
     if (document.getElementById(CSS_ID)) return;
     const style = document.createElement('style');
     style.id = CSS_ID;
@@ -288,7 +307,9 @@ export const personPageMethods = uiModule({
     openPersonPageState(s: PageState): void {
         this.closePersonPage({ focus: false });
         ensurePageCss();
-        state = { origin: s.origin, current: cloneEntry(s.current), back: s.back.map(cloneEntry) };
+        state = { origin: s.origin, current: cloneEntry(s.current), back: s.back.map(cloneEntry), privacy: s.privacy ? { ...s.privacy } : this.windowPrivacyPreset() };
+        windowLiving = 0;
+        this.setWindowPagesMode(state.privacy!.pages);
         const P = strings.personPage;
         const overlay = document.createElement('div');
         overlay.className = 'modal-overlay active modal-overlay--page';
@@ -344,6 +365,8 @@ export const personPageMethods = uiModule({
         window.addEventListener(IMAGES_STATE_EVENT, imagesHandler);
         // The history layer read (or changed) after the window opened: its rows come in place.
         window.addEventListener(HISTORY_CHANGED_EVENT, userChangeHandler);
+        // View mode turned on or off (spec 153 §3): the page drawn again, with or without its edits.
+        window.addEventListener(BROWSE_CHANGED_EVENT, userChangeHandler);
         resizeHandler = () => syncShareButton();
         window.addEventListener('resize', resizeHandler);
         // The person editor closed over the page: back to reading.
@@ -363,6 +386,7 @@ export const personPageMethods = uiModule({
     /** Close the whole window (Esc, ×, outside); focus back to the card it was opened from. */
     closePersonPage(opts: { focus?: boolean } = {}): void {
         const overlay = overlayEl();
+        closePrivacyPopover();
         this.closePersonPageExport();
         this.closePortraitPicker(false, 'page');
         tocCleanup?.();
@@ -377,6 +401,7 @@ export const personPageMethods = uiModule({
         if (userChangeHandler) {
             window.removeEventListener('strom:user-change', userChangeHandler);
             window.removeEventListener(HISTORY_CHANGED_EVENT, userChangeHandler);
+            window.removeEventListener(BROWSE_CHANGED_EVENT, userChangeHandler);
         }
         userChangeHandler = null;
         window.removeEventListener(IMAGES_ARRIVED_EVENT, imagesArrived);
@@ -429,7 +454,7 @@ export const personPageMethods = uiModule({
             pagePlaces = [];
             syncShareButton();
             this.closePersonPageMenu(false);
-            this.renderFamilyPagesEntry(overlay, entry.set, entry.scrollTop);
+            this.renderFamilyPagesEntry(overlay, entry.set, entry.scrollTop, state.privacy?.pages ?? 'full');
             return;
         }
         if (!DataManager.getPerson(entry.personId)) { this.closePersonPage(); return; }
@@ -456,16 +481,21 @@ export const personPageMethods = uiModule({
         if (familyPages.size) ensureFamilyPagesAppCss();
         const opts = this.personPageOptions(entry.personId, {
             mode: 'app', links: 'app', toggles: entry.toggles, open: entry.open, selectedPlace: entry.place,
+            // The window's protection of the living (spec 151 §6): what is seen is what is printed.
+            privacy: state.privacy?.person ?? 'full',
             ...(chartWidth ? { chartWidth } : {}),
             ...(familyPages.size ? { familyPages } : {}),
             imageWait: pageImageWait,
             pdfPages: (ref: string) => pooledPdfPages(ref, redraw),
             // Photos at a person without a portrait: the initials and "Portrait from a photo…" open the picker (spec 107 §2).
             portraitPick: this.personPagePortraitPick(entry.personId),
+            // The houses with an approved story (spec 145 T4): the page draws again when one is read.
+            houseStory: (id) => this.houseHasStory(id, redraw),
         });
         // The images still on their way are the page's too: their places wait for them (spec 116 §5).
         imagesFailedShown = imageLoads.snapshot().failed;
         const page = preparePersonPageData(imageLoads.view(data), opts, this.personPageContext(entry.personId));
+        this.syncWindowPrivacy(page.living.size);
         const body = buildPersonPageBody(page, opts);
         pagePlaces = page.places;
         // The contents start with the header's details (the top of the page), counted apart from the four sections.
@@ -612,17 +642,29 @@ export const personPageMethods = uiModule({
     /** What the page reads from the app around the data: history layer, waiting tasks, last change, read-only. */
     personPageContext(personId: PersonId): PersonPageContext {
         const ctx: PersonPageContext = { readOnly: DataManager.isReadOnly() };
+        // View mode (spec 153 §3): reading only, without the research's and the checks' calls to act.
+        if (DataManager.isBrowse()) ctx.browse = true;
+        // The same condition as "Edit" in ⋯ (personPageMenuHtml).
+        if (!DataManager.isReadOnly() && !DataManager.isPersonLocked(personId)) ctx.canEdit = true;
         const history = this.personPageHistory(personId);
         if (history) ctx.history = history;
         const ref = researchPersonRef(DataManager.getPerson(personId)?.refn);
         if (ref) {
             const waiting = (this.researchWaiting()?.items ?? [])
-                .filter(w => w.person === ref && w.kind !== 'story' && w.kind !== 'permission')
+                .filter(w => waitingNames(w, ref) && w.kind !== 'story' && w.kind !== 'permission')
                 .map(w => w.what).filter(Boolean);
             if (waiting.length) ctx.waiting = waiting;
+            // "Awaiting action · N ›" (spec 150 K2.3): only while the research is followed here (its overview opens).
+            const live = this.researchWaiting();
+            const n = live?.live ? scopedWaiting(live.items, { kind: 'person', ref, name: '' }).length : 0;
+            if (n > 0) ctx.waitingOpen = n;
         }
         const treeId = DataManager.getCurrentTreeId();
         const meta = treeId ? TreeManager.getTreeMetadata(treeId) : null;
+        if (meta?.research && !DataManager.isViewMode() && !DataManager.isBrowse()) {
+            const last = (DataManager.getData().healthReports ?? []).find(r => r.scope.kind === 'person' && r.scope.id === personId);
+            ctx.health = { last: last ? healthDay(last.at, getCurrentLanguage()) : null };
+        }
         const changedAt = meta?.changedAt ?? meta?.lastModifiedAt;
         if (changedAt) ctx.changedAt = changedAt;
         return ctx;
@@ -675,6 +717,56 @@ export const personPageMethods = uiModule({
     },
 
     /** Where the page is now, kept in its entry (scroll; folds and switches are kept as they change). */
+    /** The protection a new window starts with (spec 151 §5, §6). */
+    windowPrivacyPreset(): WindowPrivacy {
+        const treeId = DataManager.getCurrentTreeId();
+        const saved = treeId ? TreeManager.getPersonPageExport(treeId)?.privacy : undefined;
+        const pages = this.windowPagesPrivacyPreset();
+        return {
+            person: saved ?? SettingsManager.getOutputPrivacy(), personOrigin: saved ? 'tree' : 'settings',
+            pages: pages.mode, pagesOrigin: pages.origin,
+        };
+    },
+
+    /**
+     * The bar's choice of the protection of the living (`pv-compact`, before Print) for the page shown: hidden
+     * without living people on it; on a phone it is the first item of ⋯ instead (index.html).
+     */
+    syncWindowPrivacy(living: number): void {
+        windowLiving = living;
+        const head = overlayEl()?.querySelector<HTMLElement>('.pp-head');
+        if (!head || !state) return;
+        let btn = head.querySelector<HTMLButtonElement>('.pv-compact');
+        const mode = state.current.set ? state.privacy?.pages : state.privacy?.person;
+        if (!btn) {
+            btn = privacyCompactButton(mode ?? 'full');
+            head.insertBefore(btn, head.querySelector('.pp-print'));
+        } else if (mode && btn.dataset.mode !== mode) setPrivacyCompactMode(btn, mode);
+        btn.hidden = living === 0 || !mode;
+        if (btn.hidden) closePrivacyPopover();
+    },
+
+    /** The whole block under the bar's button (a sheet from below from the phone's ⋯); a change draws the page anew. */
+    openWindowPrivacy(anchor: HTMLElement, sheet: boolean): void {
+        if (!state?.privacy || windowLiving === 0) return;
+        const pages = !!state.current.set;
+        const wp = state.privacy;
+        openPrivacyPopover(anchor, {
+            mode: pages ? wp.pages : wp.person,
+            origin: pages ? wp.pagesOrigin : wp.personOrigin,
+            living: windowLiving,
+            sheet: sheet || undefined,
+            lineHtml: esc(strings.privacy.windowLine(pages ? 'pages' : 'page')),
+            onChange: (m) => {
+                if (!state?.privacy) return;
+                if (state.current.set) state.privacy = { ...state.privacy, pages: m, pagesOrigin: null };
+                else state.privacy = { ...state.privacy, person: m, personOrigin: null };
+                this.snapshotPersonPage();
+                this.renderPersonPage();
+            },
+        });
+    },
+
     snapshotPersonPage(): void {
         const scroller = bodyEl();
         if (state && scroller) state.current.scrollTop = scroller.scrollTop;
@@ -765,6 +857,12 @@ export const personPageMethods = uiModule({
         if (target.closest('.pp-close')) { this.closePersonPage(); return; }
         if (target.closest('.pp-back')) { this.personPageBack(); return; }
         if (target.closest('.pp-print')) { this.printPersonPage(); return; }
+        const pvBtn = target.closest<HTMLElement>('.pp-head .pv-compact');
+        if (pvBtn) {
+            if (pvBtn.getAttribute('aria-expanded') === 'true') closePrivacyPopover();
+            else this.openWindowPrivacy(pvBtn, false);
+            return;
+        }
         const setRef = state.current.set;
         if (setRef && (target.closest('.pp-save') || target.closest('.pp-share'))) { this.familyPagesWindowSave(setRef); return; }
         if (setRef && target.closest('.pp-book')) { this.familyPagesWindowBook(setRef); return; }
@@ -808,6 +906,14 @@ export const personPageMethods = uiModule({
         if (storyJump) { e.preventDefault(); this.openPersonPageStory(storyJump.dataset.ppStory ?? ''); return; }
         const personBtn = target.closest<HTMLElement>('[data-pp-person]');
         if (personBtn) { this.navigatePersonPage(personBtn.dataset.ppPerson as PersonId); return; }
+        // A house of the tree (spec 030 §12): its page, over this window.
+        const houseBtn = target.closest<HTMLElement>('[data-pp-house]');
+        if (houseBtn) {
+            // Under the person's story: the house's story (spec 145 T4).
+            const section = houseBtn.dataset.ppHouseSec === 'story' ? 'story' as const : undefined;
+            this.openHouse(houseBtn.dataset.ppHouse ?? '', PERSON_PAGE_ID, section ? { section } : {});
+            return;
+        }
         const placeBtn = target.closest<HTMLElement>('[data-pp-place]');
         if (placeBtn) { this.showPersonPagePlace(placeBtn.dataset.ppPlace ?? ''); return; }
         // A family line (spec 026 §3.3): the lineage's page in this window (Back returns to the person).
@@ -962,6 +1068,29 @@ export const personPageMethods = uiModule({
             }
             return;
         }
+        if (action === 'marriage-order') {
+            // The small dialog over the page (spec 152 §2), which stays open; Save draws the page anew.
+            this.openMarriageOrderDialog(personId, {
+                onSaved: () => {
+                    if (!overlayEl() || state?.current.personId !== personId) return;
+                    this.snapshotPersonPage();
+                    this.renderPersonPage();
+                },
+            });
+            return;
+        }
+        if (action === 'health:person') {
+            this.closePersonPage({ focus: false });
+            this.openTreeHealthDialog({ scope: { kind: 'person', id: personId } });
+            return;
+        }
+        if (action === 'research:waiting') {
+            const ref = researchPersonRef(person?.refn);
+            if (!ref || !person) return;
+            this.closePersonPage({ focus: false });
+            this.openWaitingScope({ kind: 'person', ref, name: shownName(person) });
+            return;
+        }
         if (action === 'research:open' || action === 'research:find') {
             const ref = this.personResearchRef(personId);
             const arg = el.dataset.ppArg;
@@ -1040,7 +1169,7 @@ export const personPageMethods = uiModule({
         const person = DataManager.getPerson(personId);
         if (!person || this.mapPathModelOf(personId).onMapCount === 0) return;
         this.snapshotPersonPage();
-        const parked: PageState = { origin: state.origin, current: cloneEntry(state.current), back: state.back.map(cloneEntry) };
+        const parked: PageState = { origin: state.origin, current: cloneEntry(state.current), back: state.back.map(cloneEntry), ...(state.privacy ? { privacy: { ...state.privacy } } : {}) };
         this.closePersonPage({ focus: false });
         void this.openMapPathFor(personId).then(() => {
             this.showToast(shownName(person), 10000, {
@@ -1060,7 +1189,7 @@ export const personPageMethods = uiModule({
     openPersonPagePlace(place: string): void {
         if (!state || !place) return;
         this.snapshotPersonPage();
-        const parked: PageState = { origin: state.origin, current: cloneEntry(state.current), back: state.back.map(cloneEntry) };
+        const parked: PageState = { origin: state.origin, current: cloneEntry(state.current), back: state.back.map(cloneEntry), ...(state.privacy ? { privacy: { ...state.privacy } } : {}) };
         const key = placeKey(place);
         const hasGeo = !!DataManager.getData().places?.[key];
         this.closePersonPage({ focus: false });
@@ -1094,7 +1223,7 @@ export const personPageMethods = uiModule({
             const F = strings.familyPages;
             const it = (key: string, label: string): string =>
                 `<button type="button" class="pp-menu-item pp-menu-item--narrow" role="menuitem" data-pp-menu="${key}">${esc(label)}</button>`;
-            menu.innerHTML = it('set-save', F.winSave) + it('print', P.print) + it('set-book', F.winBook);
+            menu.innerHTML = this.windowPrivacyMenuItem() + it('set-save', F.winSave) + it('print', P.print) + it('set-book', F.winBook);
             menu.hidden = false;
             overlayEl()?.querySelector('.pp-more')?.setAttribute('aria-expanded', 'true');
             [...menu.querySelectorAll<HTMLElement>('.pp-menu-item')].find(el => el.getClientRects().length > 0)?.focus();
@@ -1104,16 +1233,27 @@ export const personPageMethods = uiModule({
         const item = (key: string, label: string, narrow = false): string =>
             `<button type="button" class="pp-menu-item${narrow ? ' pp-menu-item--narrow' : ''}" role="menuitem" data-pp-menu="${key}">${esc(label)}</button>`;
         // Phones (and a phone held sideways) have Save and Print here; wider windows have them in the header.
-        menu.innerHTML = item('save', P.save, true) + item('print', P.print, true)
+        menu.innerHTML = this.windowPrivacyMenuItem() + item('save', P.save, true) + item('print', P.print, true)
             + (canEdit ? item('edit', P.edit) : '')
             // Change portrait… (spec 107 §1.3): a person with a portrait and photos to cut another from.
             + (canEdit && this.personPageCanChangePortrait(personId) ? item('portrait', P.changePortrait) : '')
             // Edit portrait crop (spec 107 §2): only an editable person with a portrait.
             + (canEdit && DataManager.getPerson(personId)?.photo ? item('crop', P.editCrop) : '')
-            + item('focus', P.focus);
+            + item('focus', P.focus)
+            // Give a family tree… (spec 093 §1 [3]): a person with family; never on an exported page.
+            // In view mode of the own app too (spec 153 §3): a gift is a new file, the tree does not change.
+            + ((!DataManager.isReadOnly() || isBrowseOwn()) && canGiftTree(personId) ? item('gift', strings.giftTree.menu) : '');
         menu.hidden = false;
         overlayEl()?.querySelector('.pp-more')?.setAttribute('aria-expanded', 'true');
         [...menu.querySelectorAll<HTMLElement>('.pp-menu-item')].find(el => el.getClientRects().length > 0)?.focus();
+    },
+
+    /** The phone's first item of ⋯ (spec 151 §5): "Protecting living people · Initials ›", only with living people on the page. */
+    windowPrivacyMenuItem(): string {
+        if (!state?.privacy || windowLiving === 0) return '';
+        const mode = state.current.set ? state.privacy.pages : state.privacy.person;
+        return `<button type="button" class="pp-menu-item pp-menu-item--narrow pp-menu-pv" role="menuitem" data-pp-menu="privacy">`
+            + `${esc(strings.privacy.label)}<span class="pp-menu-pv-v"> · ${esc(privacyModeLabel(mode, true))} <span aria-hidden="true">›</span></span></button>`;
     },
 
     /** "Change portrait…": a person with a portrait and photos to offer (or the research's, counted while it does not run). */
@@ -1139,6 +1279,11 @@ export const personPageMethods = uiModule({
         if (!state) return;
         const personId = state.current.personId;
         const setRef = state.current.set;
+        if (key === 'privacy') {
+            const more = overlayEl()?.querySelector<HTMLElement>('.pp-more');
+            if (more) this.openWindowPrivacy(more, true);
+            return;
+        }
         if (setRef) {
             if (key === 'set-save') this.familyPagesWindowSave(setRef);
             else if (key === 'set-book') this.familyPagesWindowBook(setRef);
@@ -1163,6 +1308,9 @@ export const personPageMethods = uiModule({
         } else if (key === 'focus') {
             this.closePersonPage({ focus: false });
             this.runPersonMenuAction(personId, 'focus');
+        } else if (key === 'gift') {
+            // The guide opens over the page; the page stays under it.
+            this.showGiftTree({ personId });
         }
     },
 
@@ -1184,12 +1332,36 @@ export const personPageMethods = uiModule({
         // The whole fan on paper (§8.6), not the part zoomed into.
         fanZoom?.reset();
         document.body.classList.add('printing-person-page');
+        // Under protection the paper says so in its footer (spec 151 §5, §6): the page's title and kind, the mode.
+        const foot = this.windowPrintFooter();
         const done = (): void => {
             document.body.classList.remove('printing-person-page');
+            foot?.remove();
             window.removeEventListener('afterprint', done);
         };
         window.addEventListener('afterprint', done);
         window.print();
+    },
+
+    /**
+     * The print's footer under the window's protection (`@page` for the time of the print, removed after it):
+     * the title and the line under it as the window's header shows them, "protected: <mode>", the page number.
+     * None at Full details or without living people on the page.
+     */
+    windowPrintFooter(): HTMLStyleElement | null {
+        const overlay = overlayEl();
+        if (!overlay || !state) return null;
+        const mode = (state.current.set ? state.privacy?.pages : state.privacy?.person) ?? 'full';
+        const parts = ['#pp-title', '.pp-sub'].map(sel => overlay.querySelector(sel)?.textContent ?? '');
+        const css = windowPrintFooterCss(parts, mode, windowLiving);
+        if (!css) return null;
+        document.getElementById('pp-print-footer')?.remove();
+        const style = document.createElement('style');
+        style.id = 'pp-print-footer';
+        style.media = 'print';
+        style.textContent = css;
+        document.head.appendChild(style);
+        return style;
     },
 
     /** "Save as HTML" / "Share…" once the tree's photos came (spec 116 §8): the file is built with them. */
@@ -1234,37 +1406,30 @@ export const personPageMethods = uiModule({
             ? estimatePersonPageSize(full, fileOpts({ ...PERSON_PAGE_ALL_GROUPS }, 'full')).images : 0;
         const living = full.living.size > 0;
         const groups: PersonPageGroups = { ...PERSON_PAGE_ALL_GROUPS, ...(saved?.groups ?? {}) };
-        let privacy: PrivacyMode = personPageExportPrivacy(living, saved?.privacy);
+        // Remembered for this tree (personPageExport), else the Settings' default (spec 151 §6, K1.3).
+        let privacy: PrivacyMode = personPageExportPrivacy(living, saved?.privacy, SettingsManager.getOutputPrivacy());
         const shareOk = share && canShareFiles() && !isDesktop();
         const deviceShare = canShareFiles() && !isDesktop();
 
         const overlay = document.createElement('div');
         overlay.className = 'modal-overlay active';
         overlay.id = PERSON_PAGE_EXPORT_ID;
-        const pv = strings.privacy;
-        const modeLabel: Record<PrivacyMode, string> = {
-            full: pv.modeFull, initials: pv.modeInitials, anonymous: pv.modeAnonymous, minimal: pv.modeMinimal,
-        };
         const checks = shown.map(g => `
-            <label class="ppx-check" data-ppx-row="${g}"${LIVING_DROPS.has(g) ? ' data-ppx-drops' : ''}>
+            <label class="ppx-check" data-ppx-row="${g}">
                 <input type="checkbox" data-ppx-group="${g}"${groups[g] ? ' checked' : ''}>
                 <span class="ppx-check-label">${esc(X.group[g])}</span>
                 <span class="ppx-count">${full.counts[g]}</span>
             </label>`).join('');
-        // The privacy of the living leads (after the file name): the choice and the names it covers stay in view
-        // at the dialog's first height, the content groups (whose note says what the living lose) follow.
-        const privacyHtml = living ? `
-            <div class="ppx-sec">
-                <div class="ppx-label" id="ppx-privacy-h">${esc(X.privacy)}</div>
-                <div class="ppx-privacy sel-seg" role="radiogroup" aria-labelledby="ppx-privacy-h">
-                    ${PRIVACY_MODES.map(m => `<button type="button" class="segment-btn sel-opt" data-sel-form="seg" role="radio" data-ppx-privacy="${m}" aria-checked="false">${esc(modeLabel[m])}</button>`).join('')}
-                </div>
-                <p class="ppx-note">${esc(X.privacyWho(personPageLivingNames(full, DataManager.getData()).join(', ')))}</p>
-            </div>` : '';
+        // The protection of the living leads (after the file name, spec 151 §6): the block and the names it covers
+        // stay in view at the dialog's first height; a page without living people says so in one sentence.
+        const privacyHtml = `<div class="ppx-sec ppx-pv">${privacyBlockHtml({
+            name: 'ppx-privacy', mode: privacy, origin: saved?.privacy ? 'tree' : 'settings', heading: 'field', living: full.living.size,
+            extraHtml: living ? `<p class="ppx-note ppx-who">${esc(X.privacyWho(personPageLivingNames(full, DataManager.getData()).join(', ')))}</p>` : '',
+        })}</div>`;
         // Images and documents (§3.5): the source excerpts and image attachments together, the PDFs apart.
         const M = P.media;
         const mediaRow = (key: 'images' | 'pdf', label: string, on: boolean) => `
-            <label class="ppx-check" data-ppx-row="${key}" data-ppx-drops>
+            <label class="ppx-check" data-ppx-row="${key}">
                 <input type="checkbox" data-ppx-media="${key}"${on ? ' checked' : ''}>
                 <span class="ppx-check-label">${esc(label)}</span>
             </label>`;
@@ -1304,7 +1469,6 @@ export const personPageMethods = uiModule({
                         </label>${checks}
                     </div>
                     <p class="ppx-note ppx-always">${esc(X.always)}</p>
-                    <p class="ppx-note ppx-drops" id="ppx-drops" hidden>${esc(strings.privacy.dropsLivingOnly)}</p>
                 </div>
                 ${mediaHtml}
                 <div class="ppx-size">
@@ -1322,20 +1486,7 @@ export const personPageMethods = uiModule({
 
         let current: { page: PersonPageData; opts: PersonPageOptions } | null = null;
         const refresh = (): void => {
-            const drops = privacy !== 'full';
-            // The groups stay on: only the living lose them, the note says so.
-            for (const row of overlay.querySelectorAll<HTMLElement>('[data-ppx-row]')) {
-                const input = row.querySelector('input') as HTMLInputElement;
-                if (drops && row.hasAttribute('data-ppx-drops')) input.setAttribute('aria-describedby', 'ppx-drops');
-                else input.removeAttribute('aria-describedby');
-            }
-            (overlay.querySelector('#ppx-drops') as HTMLElement).hidden = !(drops && !!overlay.querySelector('[data-ppx-drops]'));
-            for (const b of overlay.querySelectorAll<HTMLElement>('[data-ppx-privacy]')) {
-                const on = b.dataset.ppxPrivacy === privacy;
-                b.classList.toggle('active', on);
-                b.setAttribute('aria-checked', String(on));
-                b.tabIndex = on ? 0 : -1;
-            }
+            // The groups stay on: only the living lose them (the block's sentence says the deceased stay whole).
             const opts = fileOpts({ ...groups }, privacy);
             const page = privacy === 'full'
                 ? preparePersonPageData(fileData(), opts, { ...ctx, protected: fullProt })
@@ -1402,8 +1553,12 @@ export const personPageMethods = uiModule({
             if (t === overlay || t.closest('[data-dismiss]') || t.closest('[data-ppx="close"]')) { this.closePersonPageExport(); return; }
             if (t.closest('[data-ppx="save"]')) { void saveFile(); return; }
             if (t.closest('[data-ppx="share"]')) { void shareFile(); return; }
-            const pb = t.closest<HTMLElement>('[data-ppx-privacy]');
-            if (pb) { privacy = pb.dataset.ppxPrivacy as PrivacyMode; refresh(); }
+        });
+        const pvBlock = overlay.querySelector<HTMLElement>('.ppx-pv .pv');
+        if (pvBlock) bindPrivacyBlock(pvBlock, (m) => {
+            privacy = m;
+            pvBlock.querySelector('.pv-origin')?.remove();
+            refresh();
         });
         overlay.addEventListener('change', (e) => {
             const tocBox = (e.target as HTMLElement).closest<HTMLInputElement>('[data-ppx-toc]');
@@ -1419,17 +1574,6 @@ export const personPageMethods = uiModule({
             if (!input) return;
             groups[input.dataset.ppxGroup as keyof PersonPageGroups] = input.checked;
             refresh();
-        });
-        // The privacy choice is a radio group: ←/→/↑/↓ move the choice.
-        overlay.addEventListener('keydown', (e) => {
-            const pb = (e.target as HTMLElement).closest<HTMLElement>('[data-ppx-privacy]');
-            if (!pb || !['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) return;
-            e.preventDefault();
-            const at = PRIVACY_MODES.indexOf(privacy);
-            const step = e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? -1 : 1;
-            privacy = PRIVACY_MODES[(at + step + PRIVACY_MODES.length) % PRIVACY_MODES.length];
-            refresh();
-            overlay.querySelector<HTMLElement>(`[data-ppx-privacy="${privacy}"]`)?.focus();
         });
         refresh();
         // Reduce the large attachment images meanwhile; the size and the file follow.

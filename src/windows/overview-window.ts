@@ -22,12 +22,15 @@
  *   so the UI asks here without importing the windows' start.
  */
 
+import type { WaitingScope } from '../research-waiting.js';
 import type { TreeId } from '../types.js';
 import type { LiveSession, OverviewViewing } from '../ui/research-ui.js';
 import { QUEUE_TASK_KINDS, RESEARCH_LINK_ACTIONS, imageNumber, type QueueTaskKind, type ResearchLinkAction } from '../research-link.js';
 import type { AsideDo } from '../research-aside.js';
 import { sanitizeTaskOrderWas, type TaskOrderWas } from '../research-directions-write.js';
 import { queueQuery, type QueueFilter } from '../research-queue-pages.js';
+import { calendarDay } from '../research-waiting-write.js';
+import type { KnowsHouseRow } from '../knows-houses.js';
 
 /** Raised when the snapshot's shape changes in a way an older window cannot read. */
 export const OVERVIEW_STATE_VERSION = 1;
@@ -89,6 +92,11 @@ export interface OverviewExtras {
      * verification offered (null: the research does not verify, or its bridge does not answer).
      */
     verify?: OverviewVerifyState | null;
+    /**
+     * The houses of the tree the research knows (spec 145 T9 §7, `knowsHousesNow`) as the main window reads them
+     * (its bridge's `GET /houses`); absent: none (no research with houses, a tree without houses).
+     */
+    houses?: KnowsHouseRow[];
     /** The group the evidence pill lights up in the main window's tree now: its kind and the pill's name (null: none). */
     highlight?: OverviewHighlight | null;
     /** Research for this tree has its group "Work outside the directions" (offLineSettingsOffered); absent: not. */
@@ -147,6 +155,44 @@ export interface OverviewResearchState {
     extras: OverviewExtras;
     /** The open tree is locked in the main window: nothing of its research is sent (the window says it is locked). */
     locked?: boolean;
+    /**
+     * The research's last status as the main window has it (`researchStatusOf`), and whether its bridge answers
+     * there now: the window reads its features (Accept proposals, a hypothesis decided in place, a device's sends)
+     * as the main window does. Its lists that the session carries are left out (null: no status there).
+     */
+    status?: OverviewStatusData | null;
+}
+
+/** The research's status as it crosses (`OverviewResearchState.status`). */
+export interface OverviewStatusData {
+    status: Record<string, unknown>;
+    up: boolean;
+}
+
+/** A status's lists the session carries already (`OverviewResearchState.session`): not sent twice. */
+const STATUS_IN_SESSION = ['waiting', 'queue', 'working', 'researches'] as const;
+
+/** The research's status as it crosses to the overview window (its lists the session carries left out). */
+export function overviewStatusData(status: object, up: boolean, secrets: readonly string[]): OverviewStatusData {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(status)) {
+        if ((STATUS_IN_SESSION as readonly string[]).includes(k)) continue;
+        const c = cloneSafe(v, secrets);
+        if (c !== undefined) out[k] = c;
+    }
+    return { status: out, up };
+}
+
+/**
+ * The status the overview window reads (null: none): the snapshot's, with the lists the session carries
+ * (empty without a session).
+ */
+export function overviewStatusFrom(state: OverviewResearchState, session: Pick<LiveSession, typeof STATUS_IN_SESSION[number]> | null): OverviewStatusData | null {
+    const st = state.status;
+    if (!st || typeof st !== 'object' || !st.status || typeof st.status !== 'object') return null;
+    const lists: Record<string, unknown> = {};
+    for (const k of STATUS_IN_SESSION) lists[k] = session?.[k] ?? [];
+    return { status: { ...st.status, ...lists }, up: st.up === true };
 }
 
 /** The parts of a bridge's address a snapshot never carries: the address itself and its token. */
@@ -301,8 +347,13 @@ export type OverviewAction =
     | { action: 'show-direction'; args: { directionId: string } }
     /** "{n} persons" of what a line found: those people lit up in the tree. */
     | { action: 'direction-found'; args: { directionId: string } }
-    /** A conflict's or hypothesis's row of "What the research knows": its person's research dialog. */
-    | { action: 'person-research'; args: { personId: string; conflict?: string; hypo?: string } }
+    /**
+     * A conflict's or hypothesis's row of "What the research knows": its person's research dialog (a tree
+     * satellite's too: at a hypothesis's variant, the research edges' section, the question).
+     */
+    | { action: 'person-research'; args: { personId: string; conflict?: string; hypo?: string; variant?: string; edge?: boolean; questions?: boolean } }
+    /** A house's row of "What the research knows" (spec 145 T9 §7): its page in the main window, at What is not known. */
+    | { action: 'open-house'; args: { houseId: string; section?: 'unknown' } }
     /** "Where evidence is missing": the tree overview's Data quality. */
     | { action: 'tree-overview'; args?: Record<string, never> }
     /** A place's questions of "Awaiting action" (the places dialog). */
@@ -354,10 +405,13 @@ export type OverviewAction =
     /** An answer to an item of "Awaiting action" (the outcome comes back: WaitingAnswerOutcome). */
     | { action: 'waiting-answer'; args: { itemId: string; text: string } }
     /** Mark an item sent, or back to do. */
-    | { action: 'waiting-sent'; args: { itemId: string } }
+    /** `day`: the day it went out ("2026-11-24", spec 149); `change`: a sent item's day changed. */
+    | { action: 'waiting-sent'; args: { itemId: string; day?: string; change?: true } }
     | { action: 'waiting-unsent'; args: { itemId: string } }
-    /** Mark a whole place's items sent. */
-    | { action: 'waiting-group-sent'; args: { group: string } }
+    /** Mark a whole place's items sent (`day`: the one day all of them went out). */
+    | { action: 'waiting-group-sent'; args: { group: string; day?: string } }
+    /** "Awaiting action" narrowed to a direction or a person (spec 150), or all of it again (`scope: null`, ✕). */
+    | { action: 'waiting-scope'; args: { scope: WaitingScope | null } }
     /** "Try again" in a row whose write was refused (§7). */
     | { action: 'waiting-retry'; args: { itemId: string } }
     /** "Retry with the agent" at an item (spec 089 §1.3): written by the main window (its toast), the outcome back (WaitingRetryResult | null). */
@@ -377,6 +431,11 @@ export type OverviewAction =
      * bridge (answered: AsideOutcome; the main window says it in its toast).
      */
     | { action: 'waiting-aside'; args: { itemId: string; do: AsideDo; image?: number } }
+    /**
+     * "Did this come from a family tree?" (1127): its preview read, or its answer written, by the main window
+     * through its bridge (answered: ImportAskOutcome; the main window says the answer in its toast).
+     */
+    | { action: 'waiting-import'; args: { itemId: string; do: 'preview' | 'import' | 'own' } }
     /** Ask the research (its terminal) to decide a hypothesis of "Awaiting action". */
     | { action: 'hypothesis-ask'; args: { hypothesisId: string; do: 'decide' | 'abandon' | 'keep-open'; variant?: string } }
     /** "Accept proposals (n)". */
@@ -401,18 +460,18 @@ export type OverviewActionId = OverviewAction['action'];
 export type OverviewActionArgs<T extends OverviewActionId> = Extract<OverviewAction, { action: T }>['args'];
 
 export const OVERVIEW_ACTION_IDS = [
-    'show-person', 'show-people', 'show-direction', 'direction-found', 'person-research', 'tree-overview', 'waiting-places', 'waiting-group-note',
+    'show-person', 'show-people', 'show-direction', 'direction-found', 'person-research', 'open-house', 'tree-overview', 'waiting-places', 'waiting-group-note',
     'waiting-images', 'line-edit', 'line-new', 'verify-bulk', 'offline-settings', 'books-settings', 'runs-settings',
     'hover-person', 'verify-stop', 'run-stop', 'highlight-end', 'follow-live', 'stop-follow', 'follow-tree', 'follow-view', 'follow-run', 'turn-on',
     'line-select', 'line-state', 'line-move', 'line-retry',
-    'waiting-answer', 'waiting-sent', 'waiting-unsent', 'waiting-group-sent', 'waiting-retry', 'waiting-agent-retry', 'waiting-group-agent-retry', 'waiting-file', 'waiting-audit', 'waiting-aside',
-    'hypothesis-ask', 'hypotheses-accept', 'answer-task', 'research-link',
+    'waiting-answer', 'waiting-sent', 'waiting-unsent', 'waiting-group-sent', 'waiting-scope', 'waiting-retry', 'waiting-agent-retry', 'waiting-group-agent-retry', 'waiting-file', 'waiting-audit', 'waiting-aside',
+    'waiting-import', 'hypothesis-ask', 'hypotheses-accept', 'answer-task', 'research-link',
     'queue-list', 'queue-order',
 ] as const satisfies readonly OverviewActionId[];
 
 /** Actions whose result shows in the main window: the overview window asks it to the front after them. */
 export const OVERVIEW_ACTIONS_TO_MAIN: ReadonlySet<OverviewActionId> = new Set<OverviewActionId>([
-    'show-person', 'show-people', 'show-direction', 'direction-found', 'person-research', 'tree-overview', 'waiting-places', 'waiting-group-note',
+    'show-person', 'show-people', 'show-direction', 'direction-found', 'person-research', 'open-house', 'tree-overview', 'waiting-places', 'waiting-group-note',
     'waiting-images', 'line-edit', 'line-new', 'verify-bulk', 'offline-settings', 'books-settings', 'runs-settings',
 ]);
 
@@ -475,8 +534,17 @@ export function readOverviewAction(action: unknown, args: unknown): OverviewActi
         case 'person-research': {
             if (!str(a.personId)) return null;
             if ((a.conflict !== undefined && !str(a.conflict)) || (a.hypo !== undefined && !str(a.hypo))) return null;
-            return { action, args: { personId: a.personId, ...(a.conflict ? { conflict: a.conflict as string } : {}), ...(a.hypo ? { hypo: a.hypo as string } : {}) } };
+            if ((a.variant !== undefined && !str(a.variant)) || (a.edge !== undefined && a.edge !== true) || (a.questions !== undefined && a.questions !== true)) return null;
+            return {
+                action, args: {
+                    personId: a.personId, ...(a.conflict ? { conflict: a.conflict as string } : {}), ...(a.hypo ? { hypo: a.hypo as string } : {}),
+                    ...(a.hypo && a.variant ? { variant: a.variant as string } : {}), ...(a.edge ? { edge: true } : {}), ...(a.questions ? { questions: true } : {}),
+                },
+            };
         }
+        case 'open-house':
+            if (!str(a.houseId) || (a.section !== undefined && a.section !== 'unknown')) return null;
+            return { action, args: { houseId: a.houseId, ...(a.section ? { section: 'unknown' as const } : {}) } };
         case 'tree-overview':
         case 'line-new':
         case 'verify-bulk':
@@ -522,15 +590,32 @@ export function readOverviewAction(action: unknown, args: unknown): OverviewActi
         }
         case 'waiting-answer':
             return str(a.itemId) && typeof a.text === 'string' ? { action, args: { itemId: a.itemId, text: a.text } } : null;
-        case 'waiting-sent':
+        case 'waiting-sent': {
+            if (!str(a.itemId)) return null;
+            const day = a.day === undefined ? undefined : calendarDay(a.day);
+            if (day === '' || (a.change !== undefined && (a.change !== true || !day))) return null;
+            return { action, args: { itemId: a.itemId, ...(day ? { day } : {}), ...(a.change === true ? { change: true as const } : {}) } };
+        }
         case 'waiting-unsent':
         case 'waiting-retry':
         case 'waiting-agent-retry':
         case 'answer-task':
             return str(a.itemId) ? { action, args: { itemId: a.itemId } } as OverviewAction : null;
-        case 'waiting-group-sent':
+        case 'waiting-group-sent': {
+            if (!str(a.group)) return null;
+            const day = a.day === undefined ? undefined : calendarDay(a.day);
+            return day === '' ? null : { action, args: { group: a.group, ...(day ? { day } : {}) } };
+        }
         case 'waiting-group-agent-retry':
             return str(a.group) ? { action, args: { group: a.group } } : null;
+        case 'waiting-scope': {
+            if (a.scope === null) return { action, args: { scope: null } };
+            const sc = a.scope as Record<string, unknown> | undefined;
+            if (!sc || typeof sc !== 'object' || typeof sc.name !== 'string' || sc.name.length > 200) return null;
+            if (sc.kind === 'line' && typeof sc.id === 'string' && /^G\d{1,9}$/.test(sc.id)) return { action, args: { scope: { kind: 'line', id: sc.id, name: sc.name } } };
+            if (sc.kind === 'person' && typeof sc.ref === 'string' && /^P\d{1,9}$/.test(sc.ref)) return { action, args: { scope: { kind: 'person', ref: sc.ref, name: sc.name } } };
+            return null;
+        }
         case 'waiting-audit':
             if (!str(a.itemId)) return null;
             if (a.do === 'fix') return str(a.expect) && a.expect.length <= 120 ? { action, args: { itemId: a.itemId, do: 'fix', expect: a.expect } } : null;
@@ -541,6 +626,8 @@ export function readOverviewAction(action: unknown, args: unknown): OverviewActi
             const n = imageNumber(a.image);
             return n !== null && a.image === n ? { action, args: { itemId: a.itemId, do: 'image', image: n } } : null;
         }
+        case 'waiting-import':
+            return str(a.itemId) && (a.do === 'preview' || a.do === 'import' || a.do === 'own') ? { action, args: { itemId: a.itemId, do: a.do } } : null;
         case 'waiting-file':
             return str(a.itemId) && isFile(a.file) ? { action, args: { itemId: a.itemId, file: a.file } } : null;
         case 'hypothesis-ask': {

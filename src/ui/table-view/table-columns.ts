@@ -31,6 +31,7 @@ import {
     researchCell, sourceImageCell, sourceResearchIdCell, unionResearchCell, unionResearchIdCell, type ResearchColumnId, type UnionResearchColumnId,
 } from './table-research.js';
 import { addedTime } from '../../person-lists-data.js';
+import { houseCell, type TableHouse } from './table-houses.js';
 import type { FieldKey } from '../../image-loads.js';
 import { imgStateOf } from '../image-slot.js';
 import { dateNumber, type CellName, type CellValue, type EventRow, type PersonRow, type RowType, type SourceRow, type TableContext, type TableModel, type TableRow, type UnionRow } from './table-model.js';
@@ -60,6 +61,8 @@ export interface ColumnDef {
      * offers it (setResearchOffer), else not in the catalog at all.
      */
     fromResearch: boolean;
+    /** The column needs a house in the tree (spec 145 T9 §5): offered only then (setHouseOffer). */
+    needsHouses?: boolean;
     /** Default width (px, desktop). */
     width: number;
     align: 'left' | 'right';
@@ -484,7 +487,7 @@ function personStatusCell(ctx: TableContext, p: Person): CellValue {
 // ---------------------------------------------------------------------------
 // The catalog
 
-type Def = Omit<ColumnDef, 'rowType' | 'computed' | 'unionScoped' | 'phase' | 'align' | 'kind' | 'fromResearch'> & Partial<Pick<ColumnDef, 'computed' | 'unionScoped' | 'kind' | 'align' | 'fromResearch'>>;
+type Def = Omit<ColumnDef, 'rowType' | 'computed' | 'unionScoped' | 'phase' | 'align' | 'kind' | 'fromResearch'> & Partial<Pick<ColumnDef, 'computed' | 'unionScoped' | 'kind' | 'align' | 'fromResearch' | 'needsHouses'>>;
 
 function cols(rowType: RowType, defs: Def[]): ColumnDef[] {
     return defs.map(d => {
@@ -571,6 +574,8 @@ export const PERSON_COLUMNS: readonly ColumnDef[] = cols('persons', [
         },
     },
     { id: 'bAddr', group: 'birth', label: 'bAddr', width: 180, get: (_c, r) => textCell(asPerson(r).birthAddress) },
+    // The birth house (spec 030 §15): the tree's house of the birth's place and address, a link to its page.
+    { id: 'house', group: 'birth', label: 'house', width: 190, computed: true, get: (c, r) => houseCell(c.houses().of(asPerson(r).birthPlace, asPerson(r).birthAddress)) },
     { id: 'bapDate', group: 'birth', label: 'bapDate', width: 120, kind: 'date', get: (c, r) => dateCell(c, firstEvent(asPerson(r), 'baptism')?.date) },
     { id: 'bapPlace', group: 'birth', label: 'bapPlace', width: 180, get: (_c, r) => textCell(firstEvent(asPerson(r), 'baptism')?.place) },
     { id: 'godparents', group: 'birth', label: 'godparents', width: 220, get: (c, r) => godparentsCell(c, asPerson(r)) },
@@ -770,6 +775,11 @@ export const UNION_COLUMNS: readonly ColumnDef[] = cols('unions', [
     { id: 'uResearchId', group: 'pair', label: 'researchId', width: 110, fromResearch: true, get: (c, r) => c.research ? unionResearchIdCell(asUnion(r).union) : emptyCell() },
     { id: 'wDate', group: 'wed', label: 'wDate', width: 124, kind: 'date', get: (c, r) => wedOf(r, dateCell(c, asUnion(r).union.startDate)) },
     { id: 'wPlace', group: 'wed', label: 'wPlace', width: 210, get: (_c, r) => wedOf(r, textCell(asUnion(r).union.startPlace)) },
+    // The marriage house (spec 145 T9 §5): the tree's house of the wedding's place and address, as an event's house reads it.
+    {
+        id: 'wHouse', group: 'wed', label: 'wHouse', width: 200, computed: true, needsHouses: true,
+        get: (c, r) => wedOf(r, houseCell(c.houses().of(asUnion(r).union.startPlace, asUnion(r).union.address))),
+    },
     { id: 'age1', group: 'wed', label: 'age1', width: 92, kind: 'age', computed: true, get: (c, r) => wedOf(r, partnerAge(c, r, 1)) },
     { id: 'rec1', group: 'wed', label: 'rec1', width: 100, get: (c, r) => wedOf(r, partnerRec(c, r, 1)) },
     { id: 'age2', group: 'wed', label: 'age2', width: 92, kind: 'age', computed: true, get: (c, r) => wedOf(r, partnerAge(c, r, 2)) },
@@ -795,6 +805,20 @@ export const UNION_COLUMNS: readonly ColumnDef[] = cols('unions', [
 // Events (§14.1)
 
 const asEvent = (row: TableRow): EventRow => row as EventRow;
+
+/**
+ * An event's house (spec 030 §15): its place and address — a birth's and a death's of its person, a wedding's of
+ * its union, any other event's own.
+ */
+function eventHouse(c: TableContext, r: EventRow): TableHouse | null {
+    const p = r.persons[0];
+    const address = r.source === 'birth' ? p?.birthAddress
+        : r.source === 'death' ? p?.deathAddress
+        : r.source === 'marriage' ? r.union?.address
+        : r.source === 'divorce' ? undefined
+        : (r.event as { address?: string } | null)?.address;
+    return c.houses().of(r.place, address);
+}
 
 /** An event's people as the cell lists them: a union's blood relative first (as Partner 1, §2b). */
 export function eventPersons(ctx: TableContext, row: EventRow): Person[] {
@@ -994,6 +1018,7 @@ export const EVENT_COLUMNS: readonly ColumnDef[] = cols('events', [
     { id: 'evWho', group: 'event', label: 'evWho', width: 210, get: (c, r) => whoCell(c, r) },
     { id: 'evDate', group: 'event', label: 'evDate', width: 120, kind: 'date', get: (c, r) => dateCell(c, asEvent(r).date) },
     { id: 'evPlace', group: 'event', label: 'evPlace', width: 210, get: (_c, r) => textCell(asEvent(r).place) },
+    { id: 'evHouse', group: 'event', label: 'evHouse', width: 190, computed: true, get: (c, r) => houseCell(eventHouse(c, asEvent(r))) },
     { id: 'evAge', group: 'event', label: 'evAge', width: 110, kind: 'age', computed: true, get: (c, r) => eventAgeCell(c, r) },
     { id: 'evValue', group: 'event', label: 'evValue', width: 180, get: (_c, r) => eventValueCell(r) },
     { id: 'godparents', group: 'participants', label: 'godparents', width: 250, get: (c, r) => participantsCell(c, r, 'godparent') },
@@ -1116,9 +1141,49 @@ export function setResearchOffer(next: Partial<Record<RowType, Iterable<string>>
     };
 }
 
-/** Whether the tree on screen offers a column (§16.1: a research column only in a research tree that has it). */
-export function columnOffered(col: ColumnDef): boolean {
+/** Whether the tree on screen has a house (spec 145 T9 §5: a column that needs one is offered only then). */
+let houseOffer = false;
+
+/** Set whether the tree on screen has a house (the view, before it reads its state, like setResearchOffer). */
+export function setHouseOffer(on: boolean): void {
+    houseOffer = on;
+}
+
+/** Whether the checks show (spec 153 §4: not in view mode): their columns, reliability, completeness and the cells' marks. */
+let checksOffer = true;
+
+/** Set whether the checks show (the view, before it reads its state, like setHouseOffer). */
+export function setChecksOffer(on: boolean): void {
+    checksOffer = on;
+}
+
+/** The checks show: the columns of Checks and Reliability, the completeness ones and the marks in cells. */
+export function checksOffered(): boolean {
+    return checksOffer;
+}
+
+/** A column of the checks (spec 153 §4): the groups Checks and Reliability and every completeness column. */
+function checkColumn(col: ColumnDef): boolean {
+    return col.group === 'checks' || col.group === 'rel' || (col.kind === 'percent' && /^comp$|Comp$/.test(col.id));
+}
+
+function offeredWith(col: ColumnDef, checks: boolean): boolean {
+    if (col.needsHouses && !houseOffer) return false;
+    if (!checks && checkColumn(col)) return false;
     return !col.fromResearch || offer[col.rowType].has(col.id);
+}
+
+/** Whether the tree on screen offers a column (§16.1: a research column only in a research tree that has it; a house column only with houses). */
+export function columnOffered(col: ColumnDef): boolean {
+    return offeredWith(col, checksOffer);
+}
+
+/**
+ * Whether a row type's state keeps a column: one offered, or a check's column that view mode only
+ * hides (spec 153 §4: the view keeps it, back in editing it is there again).
+ */
+export function columnKept(col: ColumnDef): boolean {
+    return offeredWith(col, true);
 }
 
 export function columnsOf(type: RowType): readonly ColumnDef[] {

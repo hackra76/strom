@@ -1,6 +1,6 @@
 import { test, expect, Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
-import { openApp, createFirstPerson, card } from './helpers.js';
+import { openApp, createFirstPerson, card, chooseExportPrivacy } from './helpers.js';
 
 /** Group titles and row titles of the export dialog, in DOM order (visible only). */
 async function exportMenuStructure(page: Page): Promise<{ group: string; rows: string[] }[]> {
@@ -38,9 +38,9 @@ test('export menu: groups in order with result-named rows (EN, CS, DE)', async (
     expect(descs.length).toBeGreaterThanOrEqual(7);
     for (const d of descs) expect(d.trim().length).toBeGreaterThan(0);
 
-    // The whole tree / current view / list switch, singular for one person (the person just made
-    // is in the ready-made list Added in the last 30 days, spec 084 §12).
-    await expect(page.locator('#export-scope .segment-btn')).toHaveText(['Whole tree', 'Current view only (1 person)', 'List of people']);
+    // The whole tree / current view / list / a person's family tree switch, singular for one person (the person just made
+    // is in the ready-made list Added in the last 30 days, spec 084 §12; a person's family tree: spec 093 §10).
+    await expect(page.locator('#export-scope .segment-btn')).toHaveText(['Whole tree', 'Current view only (1 person)', 'List of people', 'Person’s family tree…']);
 
     // Rows have no fill and no frame.
     const row = page.locator('#export-modal .menu-option').first();
@@ -55,7 +55,7 @@ test('export menu: groups in order with result-named rows (EN, CS, DE)', async (
         'sdílet', 'uložit a zálohovat', 'tisk a obraz', 'pro jiné programy',
     ]);
     expect(cs[2].rows).toEqual(['Plakát', 'Kniha rodu', 'Propojené stránky']);
-    await expect(page.locator('#export-scope .segment-btn')).toHaveText(['Celý strom', 'Jen aktuální pohled (1 osoba)', 'Seznam osob']);
+    await expect(page.locator('#export-scope .segment-btn')).toHaveText(['Celý strom', 'Jen aktuální pohled (1 osoba)', 'Seznam osob', 'Rodokmen osoby…']);
     await page.evaluate(() => window.Strom.UI.closeExportDialog());
 
     await page.evaluate(() => window.Strom.UI.setLanguage('de'));
@@ -69,7 +69,7 @@ test('export menu: groups in order with result-named rows (EN, CS, DE)', async (
 
 test('one Export…: whole tree by default, the view disables what cannot do it, remembered; view + JSON = the shown people', async ({ page }) => {
     await openApp(page);
-    await page.getByRole('button', { name: 'Try a sample tree' }).click();
+    await page.getByRole('button', { name: 'Try the small sample' }).click();
     await expect(card(page, 'Johan')).toBeVisible();
     const shown = await page.evaluate(() => [...window.Strom.TreeRenderer.getVisiblePersonIds()].sort());
     const total = await page.evaluate(() => Object.keys(window.Strom.DataManager.getData().persons).length);
@@ -90,8 +90,10 @@ test('one Export…: whole tree by default, the view disables what cannot do it,
 
     await view.click();
     await expect(view).toHaveAttribute('aria-checked', 'true');
-    await expect(gedcom).toBeDisabled();
-    await expect(gedcom.locator('.option-scope-note')).toHaveText('This format exports the whole tree');
+    // Every format takes the view (spec 093 §10); only Save to file stays with the whole tree.
+    await expect(gedcom).toBeEnabled();
+    await expect(modal.locator('.menu-option', { hasText: 'App with data' })).toBeEnabled();
+    await expect(modal.locator('.menu-option', { hasText: 'Family book' })).toBeEnabled();
     await expect(modal.locator('#export-backup-btn')).toBeEnabled();
     await expect(modal.locator('#export-backup-btn .option-desc:visible')).toHaveText('Only the people shown now, as a JSON file');
     await expect(modal.locator('.menu-option', { hasText: 'Poster' })).toBeEnabled();
@@ -105,7 +107,7 @@ test('one Export…: whole tree by default, the view disables what cannot do it,
     await modal.locator('#export-backup-btn').click();
     const pwd = page.locator('#export-password-modal');
     await expect(pwd).toBeVisible();
-    await pwd.locator('#export-privacy-mode').selectOption('full');
+    await chooseExportPrivacy(pwd, 'full');
     const [download] = await Promise.all([
         page.waitForEvent('download'),
         pwd.locator('#export-submit-btn').click(),
@@ -244,4 +246,83 @@ test('Spacing (Person card): absent from the settings by default, stored as dens
     await page.evaluate(() => window.Strom.UI.showSettingsDialog());
     await expect(row.locator('input[value="dense"]')).toBeChecked();
     await expect(row.locator('input[value="normal"]')).not.toBeChecked();
+});
+
+test('Protecting living people in outputs (Data and privacy, spec 151 §10): Initials by default, the four modes in order, remembered after a reload', async ({ page }) => {
+    await openApp(page);
+    const stored = () => page.evaluate(() => JSON.parse(localStorage.getItem('strom-settings') ?? '{}').outputPrivacy);
+    expect(await stored()).toBeUndefined();
+    await page.evaluate(() => window.Strom.UI.showSettingsDialog());
+    const row = page.locator('#settings-modal #output-privacy-setting');
+    // Right after Web photos in outputs, in Data and privacy.
+    await expect(page.locator('#settings-modal #output-web-photos-setting + #output-privacy-setting')).toHaveCount(1);
+    await expect(row.locator('.pv-t')).toHaveText('Protecting living people in outputs');
+    await expect(row.locator('.pv-h .help-mark')).toHaveAttribute('aria-label', /Protecting living people/);
+    await expect(row.locator('.pv-radio')).toHaveText(['Full details', 'Initials + birth year', 'Surname only', 'Hide names']);
+    await expect(row.locator('input[value="initials"]')).toBeChecked();
+    await expect(row.locator('.settings-desc').first()).toHaveText(/^Prefills export, sharing, the poster, the table and the house page\./);
+    await expect(row.locator('.settings-desc').nth(1)).toHaveText(/burial or cremation without a date of death means a deceased person\.$/);
+    await row.locator('input[value="minimal"]').check();
+    expect(await stored()).toBe('minimal');
+    await page.reload();
+    await page.evaluate(() => window.Strom.UI.showSettingsDialog());
+    await expect(row.locator('input[value="minimal"]')).toBeChecked();
+    await expect(row.locator('input[value="initials"]')).not.toBeChecked();
+    // The link of a block's origin opens Settings at this row.
+    await page.evaluate(() => window.Strom.UI.closeSettingsDialog());
+    await page.evaluate(() => window.Strom.UI.setLanguage('cs' as never));
+    await page.evaluate(() => window.Strom.UI.showSettingsDialog('privacy'));
+    await expect(row.locator('.pv-t')).toHaveText('Ochrana žijících ve výstupech');
+    await expect(row.locator('.pv-radio')).toHaveText(['Plná data', 'Iniciály + rok narození', 'Jen příjmení', 'Skrýt jména']);
+    await expect(row.locator('.pv-h .help-mark')).toHaveAttribute('aria-label', /Ochrana žijících osob/);
+    await expect(row.locator('input[value="minimal"]')).toBeFocused();
+    await page.evaluate(() => window.Strom.UI.setLanguage('en' as never));
+});
+
+test('House location in outputs (Data and privacy, spec 145 T10): Show by default, Hide remembered after a reload', async ({ page }) => {
+    await openApp(page);
+    const stored = () => page.evaluate(() => JSON.parse(localStorage.getItem('strom-settings') ?? '{}').outputHouseLocation);
+    expect(await stored()).toBeUndefined();
+    await page.evaluate(() => window.Strom.UI.showSettingsDialog());
+    const row = page.locator('#settings-modal #output-house-location-setting');
+    // Right after the protection of the living, in Data and privacy.
+    await expect(page.locator('#settings-modal #output-privacy-setting + #output-house-location-setting')).toHaveCount(1);
+    await expect(row.locator('.settings-name')).toHaveText('House location in outputs');
+    await expect(row.locator('.settings-radio')).toHaveText(['Show', 'Hide']);
+    await expect(row.locator('input[value="show"]')).toBeChecked();
+    await expect(row.locator('.settings-desc')).toHaveText(/^The saved house page, the family book, the family pages, the gift and the HTML export/);
+    await row.locator('input[value="hide"]').check();
+    expect(await stored()).toBe(false);
+    await page.reload();
+    await page.evaluate(() => window.Strom.UI.showSettingsDialog());
+    await expect(row.locator('input[value="hide"]')).toBeChecked();
+    await expect(row.locator('input[value="show"]')).not.toBeChecked();
+});
+
+test('the JSON export keeps "Encrypt with a password" inside the dialog body after a GEDCOM export closed by Escape (151)', async ({ page }) => {
+    await openApp(page);
+    await createFirstPerson(page, 'Jan', 'Novak');
+    const pwd = page.locator('#export-password-modal');
+    const rowInset = () => page.evaluate(() => {
+        const row = document.getElementById('export-encrypt-row')!.getBoundingClientRect();
+        const modal = document.querySelector('#export-password-modal .modal')!.getBoundingClientRect();
+        return { left: Math.round(row.left - modal.left), right: Math.round(modal.right - row.right) };
+    });
+    await page.evaluate(() => window.Strom.UI.exportTargetTreeJSON());
+    await expect(pwd.locator('#export-encrypt-row')).toBeVisible();
+    const first = await rowInset();
+    expect(first.left).toBeGreaterThan(0);
+    await page.keyboard.press('Escape');
+    await expect(pwd).toBeHidden();
+    // GEDCOM takes the encryption block out of the dialog; JSON puts it back.
+    await page.evaluate(() => window.Strom.UI.exportTargetTreeGedcom());
+    await expect(pwd).toBeVisible();
+    await expect(pwd.locator('#export-encrypt-row')).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await expect(pwd).toBeHidden();
+    await page.evaluate(() => window.Strom.UI.exportTargetTreeJSON());
+    await expect(pwd.locator('#export-encrypt-row')).toBeVisible();
+    expect(await rowInset()).toEqual(first);
+    // Before the images progress, as in the markup.
+    expect(await page.evaluate(() => document.getElementById('export-encrypt-block')!.nextElementSibling?.id)).toBe('export-images-progress');
 });

@@ -18,14 +18,15 @@ import {
     RESEARCH_LINK_ACTIONS, RESEARCH_TOOL_ACTIONS, RESEARCH_TOOL_GROUPS, ResearchLinkAction, ResearchReviewScope, ResearchStoryDo,
     ResearchToolAction, researchPersonRef, researchLinkMark, type ResearchActionMark,
     researchBridgeMark, researchDeviceAllows, researchDeviceState, type ResearchDeviceAction,
+    inShowcase, showcaseActionMark, showcaseOff, type ResearchShowcaseAction,
 } from '../research-link.js';
+import { showcaseOffAttrs } from './sample-why.js';
 import { uiModule } from './module.js';
 import { updateBusyText, researchHere, researchReachable, researchDevice } from './research-ui.js';
 import { PersonMenuAction } from './context-menu.js';
 import { personSubtitle } from './person-sources-ui.js';
 import { normalizeModal } from './modal-skeleton.js';
-import { researchSendMode } from './research-sync-ui.js';
-import { researchTrialTagHtml } from './research-tree-settings-ui.js';
+import { researchSendMode, isBlockSendAction } from './research-sync-ui.js';
 import { researchSendPreviewSkipped, exportReminderDue, lastExportAll, noteExportReminderShown } from '../research-device.js';
 import { exportDate } from './snapshots-ui.js';
 import { waitingTodoCount } from '../research-waiting.js';
@@ -116,10 +117,10 @@ interface SubmenuItem {
 /**
  * The research menu's content: the toolbar dropdown and the More sheet's page draw it alike.
  * The state block on top, at most six actions, "Other actions ⌄" (the now-and-then items, the
- * occasional ones quieter, opened in place), and the footer with "trial".
+ * occasional ones quieter, opened in place), and the footer with what the mark means.
  */
 interface ResearchMenuModel {
-    /** The tree is tied to a research: the footer with "trial". */
+    /** The tree is tied to a research: the footer (what the mark means, when an item carries it). */
     foot: boolean;
     /** The state blocks: the research's state (or following live), an older research. */
     blocks: string;
@@ -150,12 +151,14 @@ export interface ResearchSheetRow {
     id?: string;
     /** Grey, not run (a device without its computer, spec 094 §7). */
     disabled?: boolean;
+    /** Greyed in the showcase with this mark: in sight, a tap says why (sample-why.ts). */
+    showcase?: ResearchActionMark;
 }
 
 /** The More sheet's research group (a narrow window with a mouse): the state in one line and the frequent actions. */
 export interface ResearchSheetGroup {
     /** The state, when its block offers something: its title and first action. */
-    state?: { tone: string; title: string; action?: { label: string; asLink: boolean; research?: boolean; ai?: boolean; run: () => void } };
+    state?: { tone: string; title: string; action?: { label: string; asLink: boolean; research?: boolean; ai?: boolean; showcase?: ResearchActionMark; run: () => void } };
     rows: ResearchSheetRow[];
 }
 
@@ -186,6 +189,32 @@ const MENU_ITEM_ACTIONS: Readonly<Record<string, ResearchDeviceAction>> = {
     'research-item-verify': 'verify-bulk', 'research-item-tools': 'research-tools', 'research-item-undo': 'sync-undo',
     'research-item-tree-settings': 'tree-settings', 'research-item-setup': 'setup', 'research-item-undo-this': 'sync-undo-this',
 };
+
+/**
+ * "Research ›" of a person in the showcase (spec 143 K4.1): "Send to research" and "Ask the agent" greyed, each
+ * with its group's mark; a click, Enter or a tap says why (sample-why.ts) and runs nothing.
+ */
+export function showcasePersonResearchActions(): PersonMenuAction[] {
+    const r = strings.research;
+    const row = (action: string, what: ResearchShowcaseAction, label: string): PersonMenuAction[] => {
+        if (!showcaseOff(what)) return [];
+        const mark = showcaseActionMark(what);
+        return [{
+            action, label, disabled: true, showcase: what, external: mark !== 'none', badge: mark === 'agent' ? 'ai' : undefined,
+            ariaLabel: [label, mark === 'agent' ? r.aiBadge : '', mark !== 'none' ? r.opensInResearchSr : ''].filter(Boolean).join(', '),
+        }];
+    };
+    return [...row('research-send', 'send', strings.sync.sendButton), ...row('research-ask', 'chat', r.askAgent)];
+}
+
+/** The menu's rows of the showcase's main actions (spec 143 K4.1): drawn greyed with their marks, a click says why. */
+const SHOWCASE_MENU_OFF: ReadonlySet<string> = new Set(['research-item-send', 'research-item-chat', 'research-item-queue-work']);
+
+/** The showcase's attributes of a greyed row ('' : not one). */
+function itemShowcaseOff(item: SubmenuItem): string {
+    const action = MENU_ITEM_ACTIONS[item.id];
+    return action && SHOWCASE_MENU_OFF.has(item.id) ? showcaseOffAttrs(action, item.label) : '';
+}
 
 /** An item of the menu drawn here (always outside the device mode). */
 function itemAllowed(item: SubmenuItem): boolean {
@@ -231,8 +260,9 @@ function submenuItemHtml(item: SubmenuItem, desc = ''): string {
             + ` aria-label="${esc(item.link.label)}, ${esc(r.opensInResearchSr)}"${described} onclick="${call(item.link.method)}">`
             + `<span class="research-item-label">${esc(item.link.label)}</span>${researchActionMark(item.link.mark, { sr: false })}</div>`
         : '';
+    const off = itemShowcaseOff(item);
     return `<div class="tree-switcher-action${item.disabled ? ' is-disabled' : ''}${item.sub ? ' research-item--two' : ''}" id="${item.id}" role="menuitem" tabindex="0"`
-        + ` aria-label="${esc(itemAria(item))}"${item.title ? ` title="${esc(item.title)}"` : ''}${item.ext ? described : ''}${item.submenu ? ' aria-haspopup="menu"' : ''}${item.disabled ? ' aria-disabled="true"' : ` onclick="${itemCall(item)}"`}>`
+        + ` aria-label="${esc(itemAria(item))}"${item.title ? ` title="${esc(item.title)}"` : ''}${item.ext && !off ? described : ''}${item.submenu ? ' aria-haspopup="menu"' : ''}${off || (item.disabled ? ' aria-disabled="true"' : ` onclick="${itemCall(item)}"`)}>`
         + (item.dot ? '<span class="research-item-dot" aria-hidden="true"></span>' : '')
         + (item.sub
             ? `<span class="research-item-label research-item-label--two"><span>${esc(item.label)}</span><span class="research-item-sub">${esc(item.sub)}</span></span>`
@@ -335,6 +365,8 @@ export const researchActionsMethods = uiModule({
 
     /** The Research button and menu: a research tree on a computer, its data not locked. */
     researchMenuShown(): boolean {
+        // View mode (spec 153 §5): no research action is offered, the research's data stay readable.
+        if (DataManager.isBrowse()) return false;
         return researchReachable() && !DataManager.isLocked() && this.activeResearchId() !== null;
     },
 
@@ -375,8 +407,9 @@ export const researchActionsMethods = uiModule({
         const agentAway = capable && this.activeResearchAgentAway();
         // A research that tells what it has (1.12+): its state on top, sending straight; an archive says so beside its title.
         const syncBlock = block ? this.researchSyncBlockHtml(block, { tag: archive || agentAway ? strings.sync.archiveTag : undefined }) : '';
-        // Nothing that leads to an agent in an archive, while waiting for one, nor while the research's mode is not known here.
-        const noAgent = archive || agentAway || !this.activeResearchModeKnown();
+        // Nothing that leads to an agent in an archive, while waiting for one, while the research's mode is not known
+        // here, nor in the showcase `strom demo` made (spec 143 K2).
+        const noAgent = archive || agentAway || !this.activeResearchModeKnown() || this.activeResearchDemo();
         // Only loading from the research: nothing to send, no row for it.
         const sendOff = capable && !!ctx && researchSendMode(ctx.link) === 'off';
         // "Send changes…" opens "What will be sent" first; without the preview it sends at once (no dots).
@@ -598,13 +631,16 @@ export const researchActionsMethods = uiModule({
                 + (model.moreQuiet.length ? `<div class="research-menu-group is-quiet" role="group">${items(model.moreQuiet)}</div>` : '')
                 + '</div>'
             : '';
-        // Not an item: "trial" and what the mark means (the whole sentence as its title) — only "trial"
-        // when nothing in the menu carries the mark (menu 1020 D8).
+        // Not an item: what the mark means (the whole sentence as its title), only when an item in the menu
+        // carries the mark (menu 1020 D8).
         const anyExt = [...model.first, ...model.more, ...model.moreQuiet].some(i => i.ext || !!i.link) || model.blocks.includes('research-open-mark');
-        const foot = model.foot
-            ? `<div class="research-menu-foot" id="research-menu-foot" role="none"${anyExt ? ` title="${esc(desc)}"` : ''}>${researchTrialTagHtml(true)}`
-                + (anyExt ? `<span class="research-menu-foot-text">${researchOpenSvgMark(12)}${esc(r.footer)}</span>` : '') + '</div>'
-            : '';
+        // The showcase's snapshot continues nowhere: its own sentence in place of "continues in the research".
+        const foot = !model.foot ? ''
+            : inShowcase()
+                ? `<div class="research-menu-foot" id="research-menu-foot" role="none"><span class="research-menu-foot-text">${esc(strings.sample.whyTitle)}</span></div>`
+                : anyExt
+                    ? `<div class="research-menu-foot" id="research-menu-foot" role="none" title="${esc(desc)}"><span class="research-menu-foot-text">${researchOpenSvgMark(12)}${esc(r.footer)}</span></div>`
+                    : '';
         const only = model.onlyComputer ? `<div class="research-menu-only-computer" id="research-menu-only-computer" role="none">${esc(model.onlyComputer)}</div>` : '';
         return heading + model.blocks + first + more + only + foot;
     },
@@ -770,14 +806,14 @@ export const researchActionsMethods = uiModule({
         // An item done closes the menu (its own action may have opened a dialog already).
         menu.addEventListener('click', (e) => {
             const item = (e.target as Element | null)?.closest('[role="menuitem"]');
-            if (!item || item.matches('.research-trial-tag, .research-item-more, #research-item-tools, .research-tools-back, [data-action="cancelLoad"], [data-action="conflicts"], [aria-disabled="true"]')) return;
+            if (!item || item.matches('.research-item-more, #research-item-tools, .research-tools-back, [data-action="cancelLoad"], [data-action="conflicts"], [aria-disabled="true"]')) return;
             if (this.isResearchMenuOpen()) this.closeResearchMenu();
         });
         menu.addEventListener('keydown', (e) => this.researchMenuKeydown(e));
         // Tab out of it: the menu closes, focus goes on in the toolbar.
         wrap.addEventListener('focusout', (e) => {
             const next = e.relatedTarget as Node | null;
-            if (!next || wrap!.contains(next) || document.getElementById('research-trial-note')?.contains(next)) return;
+            if (!next || wrap!.contains(next)) return;
             if (this.isResearchMenuOpen()) this.closeResearchMenu();
         });
     },
@@ -873,7 +909,6 @@ export const researchActionsMethods = uiModule({
             menu!.classList.remove('active');
             btn?.setAttribute('aria-expanded', 'false');
             btn?.classList.remove('is-open');
-            this.closeResearchTrialNote();
         }
         // An action on the More sheet's research page closes the sheet too.
         if (sheetResearchBody()) this.hideBottomSheet();
@@ -941,6 +976,8 @@ export const researchActionsMethods = uiModule({
         const rows: ResearchSheetRow[] = items.filter(i => frequent.includes(i.id) && (!i.disabled || away)).sort((a, b) => order(a) - order(b)).map(i => ({
             label: i.label, count: i.count, ai: i.ai, ext: i.ext, ariaLabel: itemAria(i), value: i.val, id: `sheet-${i.id}`,
             ...(away && i.id !== 'research-item-batch' ? { disabled: true } : {}),
+            ...(SHOWCASE_MENU_OFF.has(i.id) && showcaseOff(MENU_ITEM_ACTIONS[i.id] as ResearchShowcaseAction)
+                ? { showcase: showcaseActionMark(MENU_ITEM_ACTIONS[i.id] as ResearchShowcaseAction) } : {}),
             run: () => ui[i.method](...(i.args ?? [])),
         }));
         // A batch going on (its sheet closed): its row first, back to its list.
@@ -953,7 +990,9 @@ export const researchActionsMethods = uiModule({
             rows,
             state: block && first ? { tone: block.tone, title: block.title,
                 action: { label: first.label, asLink: !!first.asLink, ...researchMarkFlags(this.researchSyncActionMark(first.action)),
-                    run: () => this.researchSyncAction(first.action) } } : undefined,
+                    run: () => this.researchSyncAction(first.action),
+                    // A send in the showcase: greyed with its own mark (as in the menu's state block).
+                    ...(isBlockSendAction(first.action) && showcaseOff('send') ? { showcase: this.researchSyncActionMark(first.action) } : {}) } } : undefined,
         };
     },
 
@@ -1101,12 +1140,23 @@ export const researchActionsMethods = uiModule({
     },
 
     /**
+     * The person's research id for a conflict's way into the research: as personResearchRef, and in the
+     * showcase too, where that way is drawn greyed and only says why (spec 143 K4.1).
+     */
+    personConflictRef(personId: PersonId): string | null {
+        if (inShowcase()) return this.activeResearchId() === null ? null : researchPersonRef(DataManager.getPerson(personId)?.refn);
+        return this.personResearchRef(personId);
+    },
+
+    /**
      * The research's actions for the person menu's "Research ›" (after "What
      * the research knows"): a person of a research tree, on a computer, with
      * the links announced. Nothing here changes the app, so it is offered on
      * locked people and read-only trees too.
      */
     personResearchActions(personId: PersonId): PersonMenuAction[] {
+        // The showcase (spec 143 K4.1): "Send to research" and "Ask the agent" in sight greyed with their marks.
+        if (inShowcase()) return showcasePersonResearchActions();
         // An archive has no agent: only "What the research knows" stays.
         if (!this.personResearchRef(personId) || this.activeResearchNoAgent()) return [];
         const r = strings.research;

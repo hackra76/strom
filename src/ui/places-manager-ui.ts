@@ -21,9 +21,10 @@
  */
 
 import { DataManager } from '../data.js';
+import { collectHouses } from '../houses.js';
 import { TreeRenderer } from '../renderer.js';
 import { strings, getCurrentLanguage } from '../strings.js';
-import { PersonId, PlaceGeo } from '../types.js';
+import { PersonId, PlaceGeo, StromData } from '../types.js';
 import {
     collectPlaces, orphanedPlaceKeys, placeKey, PlaceUsage, sortPlacesForManager, placeFilterText, placeMatchesFilter,
     readPlacesSort, knownStreets, townOfPlace, placeTownGroups, townHousePlaces, splitPlaceHouses, countPlaceUses,
@@ -54,6 +55,7 @@ import { uiModule } from './module.js';
 import { normalizeModal } from './modal-skeleton.js';
 import type { MapScope } from './map-ui.js';
 import { helpMark } from './help-mark.js';
+import { guardEdit } from './browse-mode-ui.js';
 
 /** From this many persons the cleanup's working state shows at once (its save runs past 120 ms, B43). */
 const CLEAN_AT_ONCE_PERSONS = 5000;
@@ -92,6 +94,13 @@ let managerKnown: KnownStreets = () => undefined;
 let managerYears = new Map<string, [number, number]>();
 /** The research's actions go (the research's bridge here), read once per draw. */
 let managerCanResearch = false;
+/** The towns (placeKey) with a numbered house of the tree, read once per draw ("Houses in this town ›"). */
+let managerHouseTowns = new Set<string>();
+
+/** The towns with a numbered house of the tree, by placeKey. */
+function houseTownKeys(data: StromData): Set<string> {
+    return new Set(collectHouses(data).map(h => h.townKey));
+}
 
 /** The dialog's place by key, as last drawn (the search of a row reads it). */
 export function managerPlaceUsage(key: string): PlaceUsage | undefined {
@@ -175,6 +184,8 @@ export const placesManagerMethods = uiModule({
      */
     showPlacesManager(focusKey?: string, parentDialogId?: string, scope?: MapScope,
         opts: { keepFilter?: boolean; unplaced?: boolean; focus?: PlaceFocus } = {}): void {
+        // View mode (spec 153 §6): Places is not offered.
+        if (!guardEdit('edit')) return;
         // Opened from the map (it follows the map's scope), the dialog shows that scope and changes it;
         // a redraw keeps what the open decided.
         if (!opts.keepFilter) managerFromMap = scope === undefined && !parentDialogId;
@@ -200,6 +211,8 @@ export const placesManagerMethods = uiModule({
         }
         placesView.usages = managerPlaces;
         managerYears = placeYearSpans(data);
+        managerHouseTowns = houseTownKeys(data);
+        this.placeHousesPrepare();
         const research = this.placesResearchContext();
         managerCanResearch = research.canResearch;
         if (!managerCanResearch) resetPlacesView();
@@ -304,6 +317,9 @@ export const placesManagerMethods = uiModule({
             if (placesView.menu && !(e.target as HTMLElement).closest('.places-more, .places-more-btn')) this.setPlacesMenu(false);
             const hist = (e.target as HTMLElement).closest<HTMLElement>('[data-place-hist]');
             if (hist) this.placesHistoryAction(hist.dataset.placeHist ?? '', hist.dataset.hkey ?? '');
+            const houses = (e.target as HTMLElement).closest<HTMLElement>('.place-town-houses');
+            if (houses?.dataset.town) this.showTownHouses(houses.dataset.town, 'places-modal');
+            else this.placeHousesClick(e.target as HTMLElement);
         };
         (overlay.querySelector('#places-close-x') as HTMLButtonElement).onclick = close;
         (overlay.querySelector('#places-close') as HTMLButtonElement).onclick = close;
@@ -416,6 +432,14 @@ export const placesManagerMethods = uiModule({
         return sortPlacesForManager(items, this.placesSort, getCurrentLanguage(), rank);
     },
 
+    /**
+     * "Houses in this town ›" of a town with a numbered house: opens the Houses window on it. The research's
+     * states of the town's houses (spec 030 K7.5) are in its "Family houses" line (placeHousesHtml, §5).
+     */
+    placeTownHousesHtml(town: string): string {
+        return `<button type="button" class="place-act place-town-houses" data-town="${this.escapeHtml(town)}">${this.escapeHtml(strings.houses.townHouses)}</button>`;
+    },
+
     renderPlaceGroup(g: DialogGroup, byKey: ReadonlyMap<string, ManagerPlace>): string {
         if (g.variant) return this.renderVariantGroup(g, g.variant, byKey);
         const m = strings.map;
@@ -431,6 +455,7 @@ export const placesManagerMethods = uiModule({
                        <span class="place-count">${this.escapeHtml(meta)}</span>
                        ${g.unplacedCount ? `<span class="place-unplaced-tag">${this.escapeHtml(m.unplacedN(g.unplacedCount))}</span>` : ''}
                    </div>
+                   ${managerHouseTowns.has(placeKey(g.town)) ? `${this.placeHousesHtml(g.town)}<div class="place-acts">${this.placeTownHousesHtml(g.town)}</div>` : ''}
                </div>`;
         const members = g.members.map(mem => byKey.get(mem.key)).filter((p): p is ManagerPlace => !!p);
         return `
@@ -543,7 +568,7 @@ export const placesManagerMethods = uiModule({
                 return;
             }
             const url = this.activeResearchLink('fixes');
-            if (url) this.launchResearchLink(url);
+            if (url) this.launchPlacesLink(url);
         };
     },
 
@@ -640,13 +665,14 @@ export const placesManagerMethods = uiModule({
 
     /** "Fix in the research": the research's terminal at its street-places fix. */
     openStreetPlacesFix(): void {
-        if (this.researchFixesNow()?.reply.fixes.some(f => f.id === STREET_PLACES_FIX)) {
+        // A satellite: the main window opens it (its research's list of fixes is the main window's).
+        if (!this.placesResearchContext().viaMain && this.researchFixesNow()?.reply.fixes.some(f => f.id === STREET_PLACES_FIX)) {
             this.runResearchFix(STREET_PLACES_FIX, 'open');
             return;
         }
         const extra = this.streetPlacesFixNow().fix?.paid ? { fixPaid: true } : {};
         const url = this.activeResearchLink('fixes', { fix: STREET_PLACES_FIX }, extra);
-        if (url) this.launchResearchLink(url, 'terminal', null, extra);
+        if (url) this.launchPlacesLink(url, null, extra);
     },
 
     /** On a device whose gateway starts the agent: the street-places fix's link when the fix is paid (K3.15), else null. */
@@ -751,6 +777,10 @@ export const placesManagerMethods = uiModule({
                 acts.push(`<button type="button" class="place-split-one place-act">${m.splitOne}</button>`);
             }
         }
+        // "Houses in this town ›": the Houses window on the town (spec 030 §1), for a town of a numbered house;
+        // its "Family houses" line under the place's head (§5).
+        const houseTown = !opts.sub && managerHouseTowns.has(placeKey(g ? g.town : p.usage.display)) ? (g ? g.town : p.usage.display) : null;
+        if (houseTown) acts.push(this.placeTownHousesHtml(houseTown));
         const cls = ['place-row'];
         if (!geo) cls.push('place-row-unplaced');
         if (opts.sub) cls.push('place-row-sub');
@@ -770,6 +800,7 @@ export const placesManagerMethods = uiModule({
                             <span class="place-count">${this.escapeHtml(meta)}</span>
                             ${g?.unplacedCount ? `<span class="place-unplaced-tag">${this.escapeHtml(m.unplacedN(g.unplacedCount))}</span>` : ''}
                         </div>
+                        ${houseTown ? this.placeHousesHtml(houseTown) : ''}
                         <div class="place-acts">${acts.join('')}</div>
                         <div class="place-rename-form" hidden>
                             <label class="place-field-label">${m.newName}

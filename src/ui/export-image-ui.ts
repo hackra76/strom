@@ -9,9 +9,10 @@ import { TreeManager } from '../tree-manager.js';
 import { TreeRenderer } from '../renderer.js';
 import { strings } from '../strings.js';
 import {
-    buildTreeSvg, computeBounds, escapeXml, PosterOptions, PosterFooterMeta, posterFooterHeight, POSTER_PADDING, posterPngScales, PNG_SCALE,
+    buildTreeSvg, computeBounds, escapeXml, PosterOptions, PosterFooterMeta, posterFooterHeight, POSTER_PADDING, PNG_SCALE,
 } from '../export-image.js';
-import { buildFanModel, buildFanPosterSvg, fanPosterGeometry, fanLineages } from '../fan-chart.js';
+import { buildFanModel, buildFanPosterSvg, fanPosterGeometry, fanLineages, FAN_SVG_TEXT_FLOOR_PX } from '../fan-chart.js';
+import { svgToPngDataUrl } from './svg-png.js';
 import { fanStyleFont } from '../fan-colors.js';
 import { fanMeasureFor } from '../fan-labels.js';
 import { assignFanRodColors } from '../fan-rod-assign.js';
@@ -24,7 +25,9 @@ import { runBusy, activatedElement, nextPaint } from './busy.js';
 import { imagesBeforeOutput } from './output-images.js';
 import { LayoutConfig, Person, StromData, TreeSpacing, ViewMode } from '../types.js';
 import { layoutConfigFor, personCardHeight } from '../layout-config.js';
-import { applyLivingPrivacy, PrivacyMode, presumedDeceasedSet } from '../privacy.js';
+import { applyLivingPrivacy, PrivacyMode, protectedPersonIds } from '../privacy.js';
+import { bindPrivacyBlock, privacyBlockHtml } from './privacy-block.js';
+import { MQ_MOBILE } from '../breakpoints.js';
 import { classifyBranches, BranchSet } from '../branch-colors.js';
 import { computeIndirectIds } from '../indirect.js';
 import { SettingsManager } from '../settings.js';
@@ -56,10 +59,55 @@ function posterFilename(ext: string): string {
     return `${safeFileName(TreeManager.getActiveTreeMetadata()?.name, 'family-tree')}.${ext}`;
 }
 
+/**
+ * The poster's protection of the living (spec 151 §4): the Settings' default
+ * at the first opening of the page, then kept while the page is open (null:
+ * not opened yet); `posterPrivacyTouched`: chosen by hand.
+ */
+let posterPrivacyChoice: PrivacyMode | null = null;
+let posterPrivacyTouched = false;
+
 function posterPrivacyMode(): PrivacyMode {
-    const sel = document.getElementById('poster-privacy-mode') as HTMLSelectElement | null;
-    const v = sel?.value;
-    return (v === 'initials' || v === 'anonymous' || v === 'minimal') ? v : 'full';
+    return posterPrivacyChoice ?? SettingsManager.getOutputPrivacy();
+}
+
+/**
+ * The poster's data and who is living in it (spec 151 §4, K1.1): the living
+ * as the mode says, the deceased whole with their sources; `living` the
+ * people the rule takes for living in the tree (the cards' † and marks are
+ * drawn only for the others).
+ */
+function posterData(): { data: StromData; living: ReadonlySet<string> } {
+    const full = DataManager.getData();
+    const year = new Date().getFullYear();
+    return {
+        data: applyLivingPrivacy(full, posterPrivacyMode(), year, { keepDeceasedSources: true }),
+        living: new Set<string>(protectedPersonIds(full, year)),
+    };
+}
+
+/** The people the poster of the current view prints (its cards, the fan's sectors, the timeline's rows). */
+function posterPersonIds(): string[] {
+    const mode = TreeRenderer.getViewMode();
+    if (mode === 'timeline') return [...TreeRenderer.getTimelinePersonIds({ output: true })];
+    if (mode === 'fan') {
+        const focusId = TreeRenderer.getFocusPersonId();
+        const model = focusId ? buildFanModel(DataManager.getData(), focusId, {
+            generations: TreeRenderer.getFanGenerations(),
+            shape: TreeRenderer.getFanShape(),
+            descGenerations: TreeRenderer.getFanDescGenerations(),
+        }) : null;
+        if (!model) return [];
+        return [model.focus, ...model.sectors.map(x => x.person), ...model.desc.map(x => x.person)]
+            .filter((p): p is Person => !!p).map(p => p.id);
+    }
+    return [...TreeRenderer.getPosterLayout({ spacing: SettingsManager.getPosterSpacing() }).positions.keys()];
+}
+
+/** The living people the poster of the current view prints (B2: none → one sentence, no choice). */
+function posterLivingCount(): number {
+    const living = new Set<string>(protectedPersonIds(DataManager.getData()));
+    return new Set(posterPersonIds().filter(id => living.has(id))).size;
 }
 
 /** What the poster will print, given the current view. */
@@ -131,10 +179,11 @@ interface PosterBuild {
  * longest text; with the height "by content" each card's own height) its date
  * and label columns, its lines and its fonts. Shared by the poster and the family book's tree page, so both
  * draw the cards the layout was made for. `data` is the (privacy-filtered)
- * data the cards are drawn from.
+ * data the cards are drawn from; `deceasedSet` the people drawn with † (the
+ * rule of the living, spec 151 K1.1: the poster's deceased).
  */
 export function treeCardDrawing(data: StromData, layout: ReturnType<typeof TreeRenderer.getPosterLayout>,
-    spacing: TreeSpacing = TreeRenderer.getLayoutSpacing()): {
+    spacing: TreeSpacing = TreeRenderer.getLayoutSpacing(), deceasedSet: Set<string> = new Set()): {
     cardConfig: LayoutConfig; drawing: PosterOptions;
 } {
     const mode = TreeRenderer.getViewMode();
@@ -168,7 +217,6 @@ export function treeCardDrawing(data: StromData, layout: ReturnType<typeof TreeR
             return [id as string, p && !p.isPlaceholder ? cardLines(p, data, fields) : []];
         }))
         : undefined;
-    const deceasedSet = presumedDeceasedSet(data);
     // The years under the name, as the screen says them ("1841 †" for one presumed dead).
     const cardYearsMap = custom && fields.years
         ? new Map([...layout.positions.keys()].map(id => {
@@ -334,11 +382,12 @@ async function posterBusy(work: () => void | Promise<void>, el: HTMLElement | nu
 const posterLook = new PosterLook(() => TreeRenderer.getFanLook());
 
 /** The poster of the current view; `look`: the fan's look of this output (default: the screen's). */
-function buildCurrentPoster(look?: FanLook): PosterBuild | null {
+/** `file`: the SVG file, read by zooming in — the fan names every sector, below the print minimum where needed (1129). */
+function buildCurrentPoster(look?: FanLook, file = false): PosterBuild | null {
     const mode = TreeRenderer.getViewMode();
     if (mode === 'map' || mode === 'table') return null; // not printable
 
-    const data = applyLivingPrivacy(DataManager.getData(), posterPrivacyMode());
+    const { data, living } = posterData();
     const meta = posterFooterMeta(mode, data);
 
     if (mode === 'timeline') {
@@ -396,9 +445,12 @@ function buildCurrentPoster(look?: FanLook): PosterBuild | null {
         // A highlighted family line prints as it is seen (spec 114 §7).
         const highlight = view?.getPrintHighlight() ?? null;
         const measure = fanMeasureFor(fanStyleFont(style));
+        // "Hide others" of a selection (spec 098 §11b): the sectors outside it as empty outlines, as on screen.
+        const keepOnly = TreeRenderer.getFanKeepOnly();
         const svg = buildFanPosterSvg(model, {
             ...(rodColors ? { rodColors } : {}),
             ...(highlight ? { highlight } : {}),
+            ...(keepOnly ? { keepOnly } : {}),
             esc: escapeXml,
             editable: false,
             addParentLabel: '',
@@ -410,9 +462,11 @@ function buildCurrentPoster(look?: FanLook): PosterBuild | null {
             ...(fanLook.portraits ? { portrait: (p: Person) => fanPhotoPortrait(p, false) } : {}),
             measure,
             mmPerPx: MM_PER_PX,
+            ...(file ? { textFloor: FAN_SVG_TEXT_FLOOR_PX } : {}),
             fontFaceCss: appFontFaceCss([...POSTER_SERIF_FACES, ...POSTER_LINE_FACES]),
         }, meta);
-        const geom = fanPosterGeometry(model, meta, { colorMode, style, measure, ...(rodColors ? { rodColors } : {}), ...(highlight ? { highlight } : {}) });
+        const geom = fanPosterGeometry(model, meta, { colorMode, style, measure, ...(rodColors ? { rodColors } : {}), ...(highlight ? { highlight } : {}),
+            ...(keepOnly ? { keepOnly } : {}) });
         return { svg, widthPx: geom.width, heightPx: geom.height, hasContent: geom.hasContent };
     }
 
@@ -421,13 +475,15 @@ function buildCurrentPoster(look?: FanLook): PosterBuild | null {
     const spacing = SettingsManager.getPosterSpacing();
     const layout = TreeRenderer.getPosterLayout({ spacing });
     if (layout.positions.size === 0) return null;
-    const { drawing } = treeCardDrawing(data, layout, spacing);
-    // Marriage-order pills numbered as on screen, from the unfiltered data (T13).
+    // † by the rule of the living (spec 151 K1.1), the same people the filter leaves whole.
+    const ids = [...layout.positions.keys()];
+    const deceased = new Set<string>(ids.filter(id => !living.has(id)));
+    const { drawing } = treeCardDrawing(data, layout, spacing, deceased);
+    // Marriage-order pills numbered as on screen, from the unfiltered data (T13): the order only, no text.
     // The status mark and the story's fold as the cards show them (spec 066 P4 §7), from the app's own data;
-    // under a living-privacy mode only for the people it leaves as they are (the presumed deceased).
+    // under a living-privacy mode only for the people it leaves as they are (the deceased by the rule).
     const privacy = posterPrivacyMode();
-    const deceased = privacy === 'full' ? null : presumedDeceasedSet(DataManager.getData());
-    const markIds = [...layout.positions.keys()].filter(id => !deceased || deceased.has(id));
+    const markIds = ids.filter(id => privacy === 'full' || deceased.has(id));
     const options: PosterOptions = { ...meta, ...drawing, orderData: DataManager.getData(),
         cardMarks: TreeRenderer.posterCardMarks(markIds) };
     const svg = buildTreeSvg(data, layout, options);
@@ -440,8 +496,8 @@ function buildCurrentPoster(look?: FanLook): PosterBuild | null {
  * whole (image-expand.ts) — an SVG in an <img> or a file reads no image from
  * the pool. Only the images the poster shows are read.
  */
-async function buildPosterOutput(look?: FanLook): Promise<PosterBuild | null> {
-    const poster = buildCurrentPoster(look);
+async function buildPosterOutput(look?: FanLook, file = false): Promise<PosterBuild | null> {
+    const poster = buildCurrentPoster(look, file);
     return poster ? { ...poster, svg: (await expandImageText(poster.svg)).data } : null;
 }
 
@@ -597,7 +653,32 @@ export const exportImageMethods = uiModule({
         document.querySelectorAll<HTMLInputElement>('input[name="poster-spacing"]').forEach(radio => {
             radio.checked = radio.value === current;
         });
+        // The protection of the living (spec 151 §4): the Settings' default at the page's first opening, then kept.
+        posterPrivacyChoice ??= SettingsManager.getOutputPrivacy();
+        this.renderPosterPrivacyBlock();
         this.updatePosterSheets();
+    },
+
+    /**
+     * The block "Protecting living people" of the poster (spec 151 §4): the
+     * full modes (the dialog is no narrow panel), the short ones on a phone;
+     * without living people in what it prints one sentence (B2).
+     */
+    renderPosterPrivacyBlock(): void {
+        const host = document.getElementById('poster-privacy-section');
+        if (!host) return;
+        const mode = posterPrivacyMode();
+        const fromSettings = !posterPrivacyTouched && mode === SettingsManager.getOutputPrivacy();
+        host.innerHTML = privacyBlockHtml({
+            name: 'poster-privacy', mode, origin: fromSettings ? 'settings' : null, heading: 'field',
+            living: posterLivingCount(), short: window.matchMedia(MQ_MOBILE).matches,
+        });
+        bindPrivacyBlock(host, (m) => {
+            posterPrivacyChoice = m;
+            posterPrivacyTouched = true;
+            host.querySelector('.pv-origin')?.remove();
+            this.updatePosterSheets();
+        });
     },
 
     /**
@@ -640,7 +721,7 @@ export const exportImageMethods = uiModule({
         const mode = TreeRenderer.getViewMode();
         const counts = new Map<TreeSpacing, number>();
         if (isTreePosterView(mode)) {
-            const meta = posterFooterMeta(mode, applyLivingPrivacy(DataManager.getData(), posterPrivacyMode()));
+            const meta = posterFooterMeta(mode, posterData().data);
             const { format, orientation } = posterPaper();
             for (const spacing of ['normal', 'dense'] as const) {
                 const geom = treePosterGeometry(spacing, meta);
@@ -669,7 +750,7 @@ export const exportImageMethods = uiModule({
         if (await imagesBeforeOutput(strings.photos.out.svg, { el }) === 'cancelled') return;
         if (await posterMemory() === 'cancel') return;
         await posterBusy(async () => {
-            const poster = await buildPosterOutput(posterLook.look());
+            const poster = await buildPosterOutput(posterLook.look(), true);
             if (!poster) {
                 this.showAlert(strings.poster.empty, 'warning');
                 return;
@@ -690,53 +771,15 @@ export const exportImageMethods = uiModule({
                 this.showAlert(strings.poster.empty, 'warning');
                 return;
             }
-            const svg = poster.svg;
-            const baseW = poster.widthPx;
-            const baseH = poster.heightPx;
-            // Too large even scaled down to a readable size: no PNG (an empty file before, N3);
-            // the dialog stays open with SVG and Print / PDF.
-            const scales = posterPngScales(baseW, baseH);
-            if (scales.length === 0) {
-                void this.showAlert(strings.poster.pngTooLarge, 'warning');
-                return;
-            }
-
             try {
-                const img = new Image();
-                img.width = baseW;
-                img.height = baseH;
-                await new Promise<void>((resolve, reject) => {
-                    img.onload = () => resolve();
-                    img.onerror = () => reject(new Error('SVG image load failed'));
-                    img.src = svgDataUrl(svg);
-                });
-
-                // A canvas the browser cannot make draws nothing and gives no image ("data:,"): the next scale.
-                let dataUrl = '';
-                let scale = 0;
-                for (const s of scales) {
-                    const canvas = document.createElement('canvas');
-                    canvas.width = Math.max(1, Math.floor(baseW * s));
-                    canvas.height = Math.max(1, Math.floor(baseH * s));
-                    const ctx = canvas.getContext('2d');
-                    if (!ctx) continue;
-                    ctx.fillStyle = '#ffffff';
-                    ctx.fillRect(0, 0, canvas.width, canvas.height);
-                    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-                    const url = canvas.toDataURL('image/png');
-                    // Freed at once: the next try (or the download) needs the memory.
-                    canvas.width = canvas.height = 0;
-                    if (url.startsWith('data:image/png')) {
-                        dataUrl = url;
-                        scale = s;
-                        break;
-                    }
-                }
-                // Never an empty file.
-                if (!dataUrl) {
+                // Too large even scaled down to a readable size, or no canvas holds it: no PNG (an empty
+                // file before, N3); the dialog stays open with SVG and Print / PDF.
+                const png = await svgToPngDataUrl(poster.svg, poster.widthPx, poster.heightPx);
+                if (!png) {
                     void this.showAlert(strings.poster.pngTooLarge, 'warning');
                     return;
                 }
+                const { dataUrl, scale } = png;
                 const a = document.createElement('a');
                 a.href = dataUrl;
                 a.download = posterFilename('png');

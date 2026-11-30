@@ -639,7 +639,9 @@ for (const locale of ['de-DE', 'pl-PL']) {
                     // Its placeholder shows whole, in full or its short form ("Suchen…"): de cut "Person
                     // suchen…" to "Person suche" (verification of 3.30.0). A computer's width has the full one.
                     expect(s.phShort, `${at}: the placeholder (${s.ph}) fits the field`).toBeLessThanOrEqual(0);
-                    if (width === 1440) expect(s.ph, `${at}: the full placeholder`).toBe(FULL_PLACEHOLDER[locale]);
+                    // In the wider font beside the Sample tag and its longer name ("Beispiel: Familie …", spec 143)
+                    // the full one does not fit even with the name capped and ＋ alone: only its short form, whole.
+                    if (width === 1440 && !what.includes('wider font')) expect(s.ph, `${at}: the full placeholder`).toBe(FULL_PLACEHOLDER[locale]);
                 }
             }
         }
@@ -800,7 +802,7 @@ test.describe('the tree switcher and the search field are equally high (T54 H4)'
 
             test('the same height and middle; folded to the magnifier, that is as high too', async ({ page }) => {
                 await openApp(page);
-                await page.getByRole('button', { name: 'Beispiel-Stammbaum ausprobieren' }).click();
+                await page.getByRole('button', { name: 'Kleines Beispiel ausprobieren' }).click();
                 await expect(page.locator('#toolbar-focus-name')).not.toHaveText('');
                 await settleLayout(page);
                 const h = await heights(page);
@@ -828,7 +830,7 @@ test.describe('Esc folds the search opened from the magnifier back to it', () =>
 
             test('the field closes, the magnifier has the focus, the query stays', async ({ page }) => {
                 await openApp(page);
-                await page.getByRole('button', { name: 'Beispiel-Stammbaum ausprobieren' }).click();
+                await page.getByRole('button', { name: 'Kleines Beispiel ausprobieren' }).click();
                 await expect(page.locator('#toolbar-focus-name')).not.toHaveText('');
                 await settleLayout(page);
                 // The search folded to the magnifier (fit step toolbar-squeeze-3).

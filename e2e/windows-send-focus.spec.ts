@@ -20,7 +20,7 @@ async function openMain(page: Page, context: BrowserContext): Promise<string> {
     await context.route('**://nominatim.openstreetmap.org/**', r => r.abort());
     await page.setViewportSize({ width: 1400, height: 900 });
     await openApp(page);
-    await page.getByRole('button', { name: 'Try a sample tree' }).click();
+    await page.getByRole('button', { name: 'Try the small sample' }).click();
     await expect(card(page, 'Johan')).toBeVisible();
     // Every new centre of the main window, and every choice on the windows' channel.
     await page.evaluate(() => {
@@ -98,8 +98,15 @@ test('arrow keys over the rows: one change of the centre, to the last row; one B
     await row(sat, keys[start]).click();
     await expect.poll(() => focusOf(page)).toBe(keys[start]);
     const n0 = (await focuses(page)).length;
-    for (let i = 0; i < 4; i++) await sat.keyboard.press('ArrowDown');
+    // The four presses in one task of the Table window: a run is choices closer than WINDOW_FOCUS_DELAY_MS
+    // (200 ms), and four keyboard.press round trips on a loaded CI runner came further apart than that
+    // (3.33.0-beta.12 shard 8: an extra centre at the second row, the retry too).
     const last = await sat.evaluate(() => {
+        for (let i = 0; i < 4; i++) {
+            const at = document.activeElement ?? document.body;
+            at.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', code: 'ArrowDown', bubbles: true, cancelable: true }));
+            at.dispatchEvent(new KeyboardEvent('keyup', { key: 'ArrowDown', code: 'ArrowDown', bubbles: true, cancelable: true }));
+        }
         const r = document.activeElement?.closest('.tv-row');
         return (r?.getAttribute('data-key') ?? '').slice(2);
     });

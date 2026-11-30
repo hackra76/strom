@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { readFileSync } from 'fs';
-import { openApp, createFirstPerson, card } from './helpers.js';
+import { openApp, createFirstPerson, card, choosePrivacyIn } from './helpers.js';
 
 test('export dialog: privacy select applies; JSON download hides living names with initials', async ({ page }) => {
     await openApp(page);
@@ -14,9 +14,9 @@ test('export dialog: privacy select applies; JSON download hides living names wi
 
     const pwd = page.locator('#export-password-modal');
     await expect(pwd).toBeVisible();
-    const privacy = pwd.locator('#export-privacy-mode');
+    const privacy = pwd.locator('#export-privacy-section input[value="initials"]');
     await expect(privacy).toBeVisible();
-    await privacy.selectOption('initials');
+    await privacy.check();
 
     const [download] = await Promise.all([
         page.waitForEvent('download'),
@@ -114,7 +114,12 @@ test('poster SVG applies the living-privacy filter', async ({ page }) => {
     await page.evaluate(() => window.Strom.UI.showPosterDialog());
     const poster = page.locator('#poster-modal');
     await expect(poster).toBeVisible();
-    await poster.locator('#poster-privacy-mode').selectOption('initials');
+    // The block of every output (spec 151 §4): the Settings' default, said so; the preview already protected.
+    const block = poster.locator('#poster-privacy-section');
+    await expect(block.locator('input[type="radio"][value="initials"]')).toBeChecked();
+    await expect(block.locator('.pv-origin')).toBeVisible();
+    await choosePrivacyIn(poster, '#poster-privacy-section', 'anonymous');
+    await expect(block.locator('.pv-origin')).toHaveCount(0);
 
     const [download] = await Promise.all([
         page.waitForEvent('download'),
@@ -122,12 +127,27 @@ test('poster SVG applies the living-privacy filter', async ({ page }) => {
     ]);
     const svg = readFileSync(await download.path(), 'utf-8');
     expect(svg).not.toContain('Alice');
-    expect(svg).toContain('A.');
+    expect(svg).toContain('Living person');
+
+    // The page keeps the choice while it is open (spec 151 §4).
+    await page.evaluate(() => window.Strom.UI.closePosterDialog());
+    await page.evaluate(() => window.Strom.UI.showPosterDialog());
+    await expect(block.locator('input[type="radio"][value="anonymous"]')).toBeChecked();
+});
+
+test('poster without living people: one sentence, no choice (spec 151 B2)', async ({ page }) => {
+    await openApp(page);
+    await createFirstPerson(page, 'Brannoc', 'Quillary', { gender: 'male', birthDate: '1801' });
+    await page.evaluate(() => window.Strom.UI.showPosterDialog());
+    const poster = page.locator('#poster-modal');
+    await expect(poster).toBeVisible();
+    await expect(poster.locator('#poster-privacy-section .pv-none')).toBeVisible();
+    await expect(poster.locator('#poster-privacy-section input[type="radio"]')).toHaveCount(0);
 });
 
 test('fan view: poster downloads an SVG containing fan sectors', async ({ page }) => {
     await openApp(page);
-    await page.getByRole('button', { name: 'Try a sample tree' }).click();
+    await page.getByRole('button', { name: 'Try the small sample' }).click();
     await expect(card(page, 'Johan')).toBeVisible();
 
     await page.locator('#view-mode-fan').click();
@@ -154,7 +174,7 @@ test('fan view: poster downloads an SVG containing fan sectors', async ({ page }
 
 test('fan view: the two-way poster names ancestors and descendants (1031)', async ({ page }) => {
     await openApp(page);
-    await page.getByRole('button', { name: 'Try a sample tree' }).click();
+    await page.getByRole('button', { name: 'Try the small sample' }).click();
     await expect(card(page, 'Johan')).toBeVisible();
     await page.locator('#view-mode-fan').click();
     await expect(page.locator('#fan-container .fan-svg')).toBeVisible();
@@ -169,7 +189,7 @@ test('fan view: the two-way poster names ancestors and descendants (1031)', asyn
 
 test('timeline view: poster downloads an SVG containing timeline bars', async ({ page }) => {
     await openApp(page);
-    await page.getByRole('button', { name: 'Try a sample tree' }).click();
+    await page.getByRole('button', { name: 'Try the small sample' }).click();
     await expect(card(page, 'Johan')).toBeVisible();
 
     await page.evaluate(() => window.Strom.UI.setDisplayViewMode('timeline'));
@@ -203,7 +223,7 @@ test('timeline view: tiled print decodes its tiles (no blank sheets)', async ({ 
     // width/height attributes → invalid XML → the tile <img> never decoded, so
     // the print preview showed blank sheets. Assert the tile image loads.
     await openApp(page);
-    await page.getByRole('button', { name: 'Try a sample tree' }).click();
+    await page.getByRole('button', { name: 'Try the small sample' }).click();
     await expect(card(page, 'Johan')).toBeVisible();
 
     await page.evaluate(() => window.Strom.UI.setDisplayViewMode('timeline'));
@@ -238,7 +258,7 @@ test('timeline view: tiled print decodes its tiles (no blank sheets)', async ({ 
 
 test('map view: poster export is honestly blocked and buttons are disabled', async ({ page }) => {
     await openApp(page);
-    await page.getByRole('button', { name: 'Try a sample tree' }).click();
+    await page.getByRole('button', { name: 'Try the small sample' }).click();
     await expect(card(page, 'Johan')).toBeVisible();
 
     await page.evaluate(() => window.Strom.UI.setDisplayViewMode('map'));
@@ -256,7 +276,7 @@ test('map view: poster export is honestly blocked and buttons are disabled', asy
 
 test('tiled print fires only after the tile image is decoded, adds an assembly guide and skips blank sheets', async ({ page }) => {
     await openApp(page);
-    await page.getByRole('button', { name: 'Try a sample tree' }).click();
+    await page.getByRole('button', { name: 'Try the small sample' }).click();
     await expect(page.locator('.person-card').first()).toBeVisible();
     // Capture the state at the moment print() is invoked (empty-pages fix).
     await page.evaluate(() => {
@@ -313,7 +333,7 @@ test.describe('poster spacing (1110)', () => {
 
     test('remembered at once, the screen untouched, a dense image lower than a normal one', async ({ page }) => {
         await openApp(page);
-        await page.getByRole('button', { name: 'Try a sample tree' }).click();
+        await page.getByRole('button', { name: 'Try the small sample' }).click();
         await expect(card(page, 'Johan')).toBeVisible();
         const gens = await page.evaluate(() => new Set([...window.Strom.TreeRenderer.getPosterLayout().positions.values()].map(p => p.y)).size);
         expect(gens).toBeGreaterThanOrEqual(3);
@@ -353,7 +373,7 @@ test.describe('poster spacing (1110)', () => {
 
     test('each option names the sheets its print takes, as the guide page counts them; none when both take as many', async ({ page }) => {
         await openApp(page);
-        await page.getByRole('button', { name: 'Try a sample tree' }).click();
+        await page.getByRole('button', { name: 'Try the small sample' }).click();
         await expect(card(page, 'Johan')).toBeVisible();
         await page.evaluate(() => window.Strom.UI.showPosterDialog());
         const modal = page.locator('#poster-modal');
@@ -412,7 +432,7 @@ test.describe('poster spacing (1110)', () => {
 
     test('the fan and the timeline lay out their own way: no spacing row', async ({ page }) => {
         await openApp(page);
-        await page.getByRole('button', { name: 'Try a sample tree' }).click();
+        await page.getByRole('button', { name: 'Try the small sample' }).click();
         await expect(card(page, 'Johan')).toBeVisible();
         await page.locator('#view-mode-fan').click();
         await expect(page.locator('#fan-container .fan-svg')).toBeVisible();

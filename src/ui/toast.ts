@@ -19,7 +19,7 @@
 
 import { strings } from '../strings.js';
 import { setResearchOpenLabel, researchBridgeAgentLabel } from './research-open-mark.js';
-import { watchToasts, whenFree } from '../toast-slot.js';
+import { watchToasts, whenFree, cancelWaiting, reconcile } from '../toast-slot.js';
 
 /** How a message shows (UI.showToast). */
 export interface ToastOptions {
@@ -39,6 +39,8 @@ export interface ToastOptions {
     /** A third one after them (an output's "Cancel" beside "Try again" and "Continue without", spec 116 §8). */
     third?: { label: string; run: () => void };
     hold?: boolean;
+    /** The actions under the sentence even when fewer than three (an offer with its "Not now"). */
+    actionsBelow?: boolean;
     /** A notice to be read: it stands 3 s at least before a newer toast takes its place (round 7 §53). */
     notice?: boolean;
     /** Said as an alert (`role="alert"`): something asked for did not happen. */
@@ -151,7 +153,7 @@ function fillToast(toast: HTMLElement, message: string, opts: ToastOptions, onAc
         toast.appendChild(actions);
         // Three actions (an output's "Try again · Continue without N photos · Cancel", spec 116 §8) do not fit
         // beside the sentence: the group goes under it, so the sentence keeps the toast's width.
-        if (acts.length >= 3) toast.classList.add('toast--actions-below');
+        if (acts.length >= 3 || opts.actionsBelow) toast.classList.add('toast--actions-below');
     }
     if (opts.closable) {
         const close = document.createElement('button');
@@ -340,6 +342,21 @@ export function putToast(message: string, duration: number, opts: ToastOptions):
     mount(toast, opts);
     setHide(toast, duration, opts);
     return toast;
+}
+
+/**
+ * Every message on the screen and waiting goes at once (a running progress toast stays): after a switch of the
+ * app's state (view mode on or off) their actions (Undo, Edit) are stale, and the switch's own message shows at
+ * once instead of waiting for their 3 s (toast-slot.ts).
+ */
+export function clearMessageToasts(): void {
+    if (typeof document === 'undefined') return;
+    cancelWaiting('message');
+    for (const t of document.querySelectorAll<HTMLElement>('body > .toast, body > .undo-toast')) {
+        if (t.classList.contains('toast--progress') && t.dataset.ended === undefined) continue;
+        t.remove();
+    }
+    reconcile();
 }
 
 /** A message at the bottom, when it is its turn (see UI.showToast); the handle changes or closes it. */

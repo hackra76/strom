@@ -54,6 +54,7 @@ import { sourcePlaceKey } from '../source-location.js';
 import { sameFileRecord } from './id-match.js';
 import { checkMergeResult, isAncestorOrSelf } from './merge-check.js';
 import { MARRIAGE_EVENT_ID, allShareCopies, joinSameShareCopies, shareIdMaker, tidyShares, treeShareIds } from '../shared-events.js';
+import { mergeIncomingHouses } from '../houses.js';
 
 // ==================== BACKUP ====================
 
@@ -507,6 +508,13 @@ export async function executeMerge(givenState: MergeState): Promise<MergeResult>
             if (next.length > 0) mergedData.surnameVariants = next;
         }
 
+        // What was said about houses: the incoming tree's joins and splits
+        // come along where ours says nothing against them; ours keeps names.
+        if (state.incomingData.houses && Object.keys(state.incomingData.houses).length > 0) {
+            const houses = mergeIncomingHouses(mergedData.houses, state.incomingData.houses);
+            if (houses) mergedData.houses = houses;
+        }
+
         // Clear focus settings - new tree should start fresh
         delete mergedData.lastFocusPersonId;
         delete mergedData.lastFocusDepthUp;
@@ -534,8 +542,10 @@ export async function executeMerge(givenState: MergeState): Promise<MergeResult>
         /** A merged person of the tree takes the import's details (see MergeState.joinedDetails). */
         const takeDetails = state.joinedDetails !== 'none';
         const detailOptions = { notesOnlyWhenEmpty: state.joinedDetails === 'empty' };
+        // A protected file's living (spec 151 §13): their names and dates in the file are not theirs.
+        const protectedIncoming = new Set<PersonId>(state.protectedIncoming ?? []);
         const joinDetails = (existingPerson: Person, incoming: Person, conflicts: FieldConflict[]): void => {
-            if (!takeDetails) return;
+            if (!takeDetails || protectedIncoming.has(incoming.id)) return;
             const asked = state.joinedDetails === 'empty' ? conflicts.map(c => ({ ...c, resolution: 'keep_existing' as const })) : conflicts;
             mergePersonData(existingPerson, shared(incoming), asked, mapping.persons, state.incomingData.persons, detailOptions);
         };

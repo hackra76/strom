@@ -12,7 +12,7 @@ import {
     ResearchLinkAction, LiveWaiting, LiveIntake, ResearchAccepts, sanitizeResearchLinks, sanitizeWaiting, asideWaiting, sanitizeBooksAside, WAITING_GROUPS_FEATURE, sanitizeUpdate, sanitizeIntake, sanitizeBusy, LiveBusy,
     sanitizeAccepts, parseLiveBridge, researchDeviceState, deviceBridgeBase, isResearchHead, researchLinkScheme, DEFAULT_RESEARCH_SCHEME,
     ResearchTreeKind, ResearchTreeState, sanitizeTreeKind, sanitizeTreeState,
-    researchConflictRef, sanitizeResearchClient, type SyncConflictSent,
+    researchConflictRef, sanitizeResearchClient, type SyncConflictSent, showcaseResearchKnown, showcaseBridgeBase,
 } from './research-link.js';
 import { ResearchConflict, ResearchSend } from './types.js';
 import type { NotWrittenItem } from './research-changes.js';
@@ -115,11 +115,18 @@ export function noteResearchWaiting(
     items: readonly LiveWaiting[],
     extra: { update?: { version: string } | null; busy?: LiveBusy; lastIntake?: LiveIntake | null; features?: readonly string[] | null } = {}
 ): void {
+    // A showcase's research (spec 143 K4): its snapshot is read from the page, nothing of it kept as waiting here.
+    if (showcaseResearchKnown(researchId)) return;
     try {
         const groups = !!extra.features?.includes(WAITING_GROUPS_FEATURE);
         // A file of a book's inbox set aside is kept as the research said it (made an item again when read).
         const aside = items.flatMap(w => (w.kind === 'aside' && w.aside ? [w.aside] : []));
-        const kept = items.filter(w => w.kind !== 'aside').map(w => ({
+        // A question about a send of the app (1127) is kept as the research said it (read again only with it).
+        const imports = items.flatMap(w => (w.kind === 'import' && w.importAsk ? [{
+            id: w.id, what: w.what, at: w.at, kind: w.kind, section: w.section, ...(w.group ? { group: w.group } : {}),
+            ...(w.order !== undefined ? { order: w.order } : {}), ...w.importAsk,
+        }] : []));
+        const kept = items.filter(w => w.kind !== 'aside' && w.kind !== 'import').map(w => ({
             id: w.id, what: w.what, at: w.at, ...(w.person ? { person: w.person } : {}),
             // An archive's question keeps what answers it there, and its terms.
             ...(w.kind === 'permission' && w.host ? { kind: w.kind, host: w.host, on: w.on } : {}),
@@ -135,8 +142,9 @@ export function noteResearchWaiting(
             } : {}),
         }));
         localStorage.setItem(WAITING_KEY + researchId, JSON.stringify({
-            items: kept,
+            items: [...kept, ...imports],
             ...(aside.length > 0 ? { aside } : {}),
+            ...(imports.length > 0 ? { imports: true } : {}),
             ...(groups ? { groups: true } : {}),
             at: new Date().toISOString(),
             ...(extra.update ? { update: extra.update } : {}),
@@ -162,11 +170,11 @@ export function storedResearchWaiting(researchId: string, now = Date.now()): Sto
     try {
         const raw = localStorage.getItem(WAITING_KEY + researchId);
         if (!raw) return null;
-        const parsed = JSON.parse(raw) as { items?: unknown; aside?: unknown; groups?: unknown; at?: unknown; update?: unknown; busy?: unknown; lastIntake?: unknown };
+        const parsed = JSON.parse(raw) as { items?: unknown; aside?: unknown; groups?: unknown; imports?: unknown; at?: unknown; update?: unknown; busy?: unknown; lastIntake?: unknown };
         const at = typeof parsed.at === 'string' ? Date.parse(parsed.at) : NaN;
         if (!Number.isFinite(at) || now - at > WAITING_MAX_AGE_MS) return null;
         return {
-            items: [...sanitizeWaiting(parsed.items, parsed.groups === true), ...asideWaiting({ aside: sanitizeBooksAside(parsed.aside) })],
+            items: [...sanitizeWaiting(parsed.items, parsed.groups === true, false, false, false, false, parsed.imports === true), ...asideWaiting({ aside: sanitizeBooksAside(parsed.aside) })],
             at,
             update: sanitizeUpdate(parsed.update),
             ...(sanitizeBusy(parsed.busy) ? { busy: sanitizeBusy(parsed.busy)! } : {}),
@@ -193,18 +201,21 @@ export interface StoredResearchBridge {
     tree?: StoredResearchTree;
 }
 
-/** `tree.kind` and `tree.state` of the last status, each only when the bridge said it. */
+/** `tree.kind`, `tree.state` and `tree.demo` of the last status, each only when the bridge said it. */
 export interface StoredResearchTree {
     kind?: ResearchTreeKind;
     state?: ResearchTreeState;
+    /** The showcase `strom demo` made (spec 143 K2): its tag, nothing of the agent's. */
+    demo?: true;
 }
 
 function storedTree(value: unknown): StoredResearchTree | undefined {
     if (!value || typeof value !== 'object') return undefined;
-    const v = value as { kind?: unknown; state?: unknown };
+    const v = value as { kind?: unknown; state?: unknown; demo?: unknown };
     const kind = sanitizeTreeKind(v.kind);
     const state = sanitizeTreeState(v.state);
-    return kind || state ? { ...(kind ? { kind } : {}), ...(state ? { state } : {}) } : undefined;
+    const demo = v.demo === true;
+    return kind || state || demo ? { ...(kind ? { kind } : {}), ...(state ? { state } : {}), ...(demo ? { demo: true as const } : {}) } : undefined;
 }
 
 /**
@@ -214,6 +225,7 @@ function storedTree(value: unknown): StoredResearchTree | undefined {
  * window it becomes then talks to the bridge.
  */
 export function hasStoredResearchBridge(researchId: string): boolean {
+    if (showcaseResearchKnown(researchId)) return true;
     try {
         const raw = localStorage.getItem(BRIDGE_KEY + researchId);
         if (!raw) return !!deviceTreeBridge(researchId);
@@ -231,6 +243,8 @@ function deviceTreeBridge(researchId: string): StoredResearchBridge | null {
 export function storedResearchBridge(researchId: string): StoredResearchBridge | null {
     // Another window of the app (spec 097 K1.3): only the main window talks to a bridge.
     if (bridgelessWindow) return null;
+    // A showcase (spec 143 K4): its snapshot answers in the page; nothing of it is stored as a bridge.
+    if (showcaseResearchKnown(researchId)) return { base: showcaseBridgeBase(researchId), accepts: null, head: '' };
     try {
         const raw = localStorage.getItem(BRIDGE_KEY + researchId);
         if (!raw) return deviceTreeBridge(researchId);
@@ -245,6 +259,8 @@ export function storedResearchBridge(researchId: string): StoredResearchBridge |
 }
 
 function writeBridge(researchId: string, value: StoredResearchBridge): void {
+    // A showcase's bridge is its snapshot in the page: never kept as a bridge of this computer.
+    if (showcaseResearchKnown(researchId)) return;
     try {
         localStorage.setItem(BRIDGE_KEY + researchId, JSON.stringify({
             base: value.base,
@@ -339,8 +355,14 @@ export function noteResearchBridgeStatus(researchId: string, accepts: ResearchAc
 }
 
 /** The tree as a status says it (`tree.kind`, `tree.state`), for noteResearchBridgeStatus. */
-export function researchTreeOfStatus(status: { treeKind?: ResearchTreeKind; treeState?: ResearchTreeState }): StoredResearchTree {
-    return { ...(status.treeKind ? { kind: status.treeKind } : {}), ...(status.treeState ? { state: status.treeState } : {}) };
+export function researchTreeOfStatus(status: { treeKind?: ResearchTreeKind; treeState?: ResearchTreeState; treeDemo?: true }): StoredResearchTree {
+    return { ...(status.treeKind ? { kind: status.treeKind } : {}), ...(status.treeState ? { state: status.treeState } : {}),
+        ...(status.treeDemo ? { demo: true as const } : {}) };
+}
+
+/** The research is the showcase `strom demo` made, as its last status said (spec 143 K2; read from storage only). */
+export function storedResearchDemo(researchId: string | null | undefined): boolean {
+    return !!researchId && storedResearchBridge(researchId)?.tree?.demo === true;
 }
 
 // ==================== "WHAT WILL BE SENT" FIRST (per tree, this browser) ====================

@@ -243,6 +243,18 @@ describe('edits from a satellite', () => {
         expect(last(sat.of('status'))).toMatchObject({ live: true, readOnly: true });
     });
 
+    it('View mode goes to the satellites in the status, and edits from them are refused (spec 153 §11)', async () => {
+        const sat = await connect();
+        expect(last(sat.of('status'))?.browse).toBeUndefined();
+        vi.spyOn(DataManager, 'isBrowse').mockReturnValue(true);
+        await settle(1500);
+        expect(last(sat.of('status'))).toMatchObject({ browse: true, readOnly: true });
+        sat.bus.post({ type: 'edit', windowId: sat.id, editId: 'e9', treeId: TREE, baseRevision: registry.revision, json: '{"persons":{},"partnerships":{}}', label: 'x' });
+        await settle();
+        expect(last(sat.of('edit-result'))).toMatchObject({ ok: false, reason: 'read-only' });
+        expect(DataManager.getAllPersons()).toHaveLength(1);
+    });
+
     it('while following a research a satellite\'s change of the lists alone is taken: only the lists, a list\'s step undone (N2)', async () => {
         const sat = await connect();
         DataManager.setLiveTree(TREE);
@@ -493,6 +505,22 @@ describe('links and research actions from other windows', () => {
             expect.objectContaining({ to: 'sat-r', reqId: 'r2', items: [] }),
         ]);
         expect(other.of('research-menu')).toHaveLength(0);
+    });
+
+    it('a satellite\'s research action runs for this tree; one for another tree (switched meanwhile) does not run and has no outcome', async () => {
+        const sat = listener(hub, 'sat-a');
+        const handler = vi.fn(() => 'done');
+        registry.setResearchActionHandler(handler);
+        sat.bus.post({ type: 'research-action', action: 'verify-person', args: { personId: 'p1' }, reqId: 'a1', treeId: TREE });
+        sat.bus.post({ type: 'research-action', action: 'verify-person', args: { personId: 'p1' }, reqId: 'a2', treeId: 'another-tree' as TreeId });
+        sat.bus.post({ type: 'research-action', action: 'places-queue', args: { places: ['Brodek'] }, treeId: 'another-tree' as TreeId });
+        await settle();
+        expect(handler).toHaveBeenCalledTimes(1);
+        expect(handler).toHaveBeenCalledWith('verify-person', { personId: 'p1' }, 'sat-a');
+        expect(sat.of('research-action-result')).toEqual([
+            expect.objectContaining({ to: 'sat-a', reqId: 'a1', result: 'done' }),
+            expect.objectContaining({ to: 'sat-a', reqId: 'a2', result: null }),
+        ]);
     });
 
     it('wait for their handler, then go to it once', async () => {

@@ -15,7 +15,7 @@
 import { mediaSourceId, personMedia, personMediaById, placePersonId } from './media.js';
 import { unionPhotoCaption } from './union-photo.js';
 import { StromData, Person, PersonId, Partnership, PartnershipId, Source, SourceExcerpt, LifeEvent, EventParticipant, Story, Attachment, PlaceGeo, FactStatus } from './types.js';
-import { applyLivingPrivacy, stripResearchWork, isLivingPerson, inferBirthUpperBounds, PrivacyMode } from './privacy.js';
+import { applyLivingPrivacy, stripResearchWork, isLivingPerson, inferBirthUpperBounds, PRIVACY_ORDER, PrivacyMode } from './privacy.js';
 import { computePersonLifeline, LifelinePoint } from './timeline.js';
 import {
     computePersonHistory, HistoryPayload, PersonHistoryEnv, LifelineHistoryItem, historySourceLabel, interleaveHistory, residencePoints, HISTORY_KINDS,
@@ -37,6 +37,7 @@ import { isPendingImageUrl } from './research-image-refs.js';
 import { imageMetaOf } from './image-meta.js';
 import { imgGlyphHtml, imgStateAttr, type ImgState } from './ui/image-slot.js';
 import { nameSourceCodes, storyBasisBodyHtml, storyBasisEmpty, storyBasisHead, storyBasisShown, storyBasisWords, storyFactText } from './story-sources.js';
+import { marriageOrderClash } from './marriage-order.js';
 import { storyProseHtml, coupleStories, coupleStoryYears, splitProseLead, partnershipsInOrder, partnershipSortKey } from './story-text.js';
 import { excerptImageUrl } from './excerpts.js';
 import { personSourceRows, lifeEventLabel, coupleEventLabelIn, PersonSourceRow } from './person-sources.js';
@@ -59,6 +60,10 @@ import { sourcePlaceLine } from './source-location.js';
 import { SharedWithLine, sharedIndexOf, sharedWithLine, sharedWithLineHtml } from './shared-with-line.js';
 import { type DerivedParticipation, derivedParticipations, derivedRoleLabel, derivedRoleWord, derivedEventWord } from './derived-participations.js';
 import { cleanEmails } from './person-contact.js';
+import { houseLabel } from './houses.js';
+import { houseOfAddress, personHouses, treeHouseIndex, type PersonHouse, type TreeHouseIndex } from './person-houses.js';
+import type { HouseId } from './types.js';
+import { houseOutputs, type HouseOutputs } from './house-events.js';
 
 // ─── Interface (ZADANI §2.6) ────────────────────────────────────────────────
 
@@ -85,6 +90,8 @@ export interface PersonPageSetLinks {
     /** The whole tree's small lines: their block on "Other families" (`{slug}--{name}`), with the row's label. */
     rodAnchor?: ReadonlyMap<RodId, string>;
     rodAnchorLabel?: (label: string) => string;
+    /** The houses with a page in the set (spec 030 §13): their addresses and the Houses row lead there. */
+    houseSlug?: ReadonlyMap<HouseId, string>;
 }
 
 export interface PersonPageGroups {
@@ -107,17 +114,14 @@ export const PERSON_PAGE_ALL_GROUPS: Readonly<PersonPageGroups> = Object.freeze(
 /** The export's privacy of living people when no choice is remembered (K2.4). */
 export const PERSON_PAGE_DEFAULT_PRIVACY: PrivacyMode = 'initials';
 
-/** The export dialog's privacy choices, in its order. */
-export const PERSON_PAGE_PRIVACY_MODES: readonly PrivacyMode[] = ['full', 'initials', 'anonymous', 'minimal'];
-
 /**
  * The privacy the export dialog starts with: full data when nobody on the
  * page is living (there is nothing to protect), else the remembered choice,
- * else initials + birth year.
+ * else `fallback` (the Settings' default; initials + birth year).
  */
-export function personPageExportPrivacy(living: boolean, saved: PrivacyMode | undefined): PrivacyMode {
+export function personPageExportPrivacy(living: boolean, saved: PrivacyMode | undefined, fallback: PrivacyMode = PERSON_PAGE_DEFAULT_PRIVACY): PrivacyMode {
     if (!living) return 'full';
-    return saved && PERSON_PAGE_PRIVACY_MODES.includes(saved) ? saved : PERSON_PAGE_DEFAULT_PRIVACY;
+    return saved && PRIVACY_ORDER.includes(saved) ? saved : fallback;
 }
 
 export interface PersonPageOptions {
@@ -139,6 +143,16 @@ export interface PersonPageOptions {
     groups: PersonPageGroups;
     /** The window is always 'full'. */
     privacy: PrivacyMode;
+    /**
+     * A set of family pages without houses (spec 145 T6, the option Houses
+     * "Without houses"): no row Houses, an address as a plain place.
+     */
+    noHouses?: boolean;
+    /**
+     * The houses with an approved story (spec 145 T4): under the person's story a link to each house the person
+     * lived in that has one (the window: the bridge's detail of the house; a set: the house's page there shows it).
+     */
+    houseStory?: (id: HouseId) => boolean;
     /**
      * Initial state of the switches (the page's default: all on): the timeline's
      * History / Children's events (they apply to the life chart too) and the
@@ -209,10 +223,18 @@ export interface PersonPageContext {
     history?: { payload: HistoryPayload; env?: PersonHistoryEnv };
     /** Texts of research tasks about the person waiting outside the queue. */
     waiting?: readonly string[];
+    /** How many items of "Awaiting action" name the person, while the research is followed (spec 150 K2.3). */
+    waitingOpen?: number;
     /** Last change of the tree (ISO), for the window's footer. */
     changedAt?: string;
+    /** "Person check ›" in the app (spec 091 §1): a tree with a research; `last` the day of the person's last check. */
+    health?: { last: string | null };
     /** Read-only mode or a locked person: no links into the research. */
     readOnly?: boolean;
+    /** View mode (spec 153 §3): no "differs from the research" badge, no "Awaiting action" link, no "Person check". */
+    browse?: boolean;
+    /** The person may be edited here (not read-only, the person and the tree not locked): the window's edit links (spec 152 §2). */
+    canEdit?: boolean;
     /** A tree already protected once for many pages (protectPersonPageTree; a set of pages, §8). */
     protected?: ProtectedPersonPageTree;
 }
@@ -228,6 +250,10 @@ export interface ProtectedPersonPageTree {
     /** The lineages, computed on the data before protection (names stay whole; §3.4 decides per row). */
     lineages: LineageIndex;
     rodLabels: ReadonlyMap<RodId, string>;
+    /** The protected tree's houses (spec 030 §12), worked out at the first page that asks (treeHouseIndex). */
+    houseIndex?: TreeHouseIndex;
+    /** Its houses with history as outputs show them and their events (spec 030 §13), at the first page that asks. */
+    houseOutputs?: HouseOutputs;
 }
 
 /** One person's page, ready to render. */
@@ -247,9 +273,19 @@ export interface PersonPageData {
     /** The research is still looking for a place's history. */
     historyPending: boolean;
     waiting: readonly string[];
+    /** "Awaiting action · N ›" in the app (spec 150 K2.3); 0: not drawn. */
+    waitingOpen: number;
+    /** "Person check ›" (spec 091 §1), in the app only; null: not drawn. */
+    health: { last: string | null } | null;
     storyDraft: boolean;
     changedAt?: string;
     readOnly: boolean;
+    /** View mode (PersonPageContext.browse). */
+    browse?: boolean;
+    /** The window's edit links are drawn (mode 'app' and the person editable, spec 152 §2); never in a file or print. */
+    canEdit: boolean;
+    /** The person's marriages are in an order set by hand that goes against their dates (the window's quiet note, spec 152 §4). */
+    marriageClash: boolean;
     /** What each content group holds (for the export dialog: a group with 0 is not offered). */
     counts: PersonPageGroupCounts;
     /**
@@ -280,6 +316,12 @@ export interface PersonPageData {
      * privacy is left out), whole names in print. None: no shared event.
      */
     shared?: ReadonlyMap<string, SharedWithLine>;
+    /**
+     * The person's houses (spec 030 §12) with the person's years there, and
+     * the house of each address of the tree (place + address → house), read on
+     * the protected tree. None: no house of the tree.
+     */
+    houses?: { list: readonly PersonHouse[]; index: TreeHouseIndex };
 }
 
 /** The people of the Ancestors fan and how many of them the rings show. */
@@ -495,7 +537,7 @@ export function protectPersonPageTree(data: StromData, privacy: PrivacyMode, now
 function familyOf(tree: StromData, person: Person) {
     const parents = person.parentIds.filter(id => tree.persons[id] && !tree.persons[id].isPlaceholder);
     // §4.5: a union without a wedding date by its first child (or first event), after a dated one of that year.
-    const unions = partnershipsInOrder(tree, person.partnerships.map(id => tree.partnerships[id]).filter((u): u is Partnership => !!u));
+    const unions = partnershipsInOrder(tree, person.partnerships.map(id => tree.partnerships[id]).filter((u): u is Partnership => !!u), person.id);
     const children = sortByBirth(person.childIds.filter(id => tree.persons[id] && !tree.persons[id].isPlaceholder), tree);
     const sibs = new Set<PersonId>();
     for (const pid of parents) for (const c of tree.persons[pid]?.childIds ?? []) {
@@ -511,7 +553,7 @@ function relativeView(p: Person, withEvents: boolean): Person {
         partnerships: [...p.partnerships], parentIds: [...p.parentIds], childIds: [...p.childIds],
     };
     for (const k of ['titleBefore', 'titleAfter', 'marriedSurname', 'marriedFirstName', 'primaryName', 'birthDate', 'birthPlace',
-        'deathDate', 'deathPlace', 'isDeceased'] as const) {
+        'deathDate', 'deathPlace', 'isDeceased', 'marriageOrderManual'] as const) {
         if (p[k] !== undefined) (keep as unknown as Record<string, unknown>)[k] = p[k];
     }
     // A child's burial and marriages are rows of the parent's timeline.
@@ -548,8 +590,9 @@ export function preparePersonPageData(data: StromData, opts: PersonPageOptions, 
     if (!src) {
         return {
             personId: id, lang: opts.lang, privacy: opts.privacy, groups, research: opts.research, tree,
-            living: new Set(), history: [], historyPending: false, waiting: [], storyDraft: false,
-            readOnly: !!ctx.readOnly, counts: { history: 0, childEvents: 0, excerpts: 0, materials: 0, pdf: 0, sources: 0, research: 0 },
+            living: new Set(), history: [], historyPending: false, waiting: [], waitingOpen: 0, health: null, storyDraft: false,
+            readOnly: !!ctx.readOnly, browse: !!ctx.browse, canEdit: false, marriageClash: false,
+            counts: { history: 0, childEvents: 0, excerpts: 0, materials: 0, pdf: 0, sources: 0, research: 0 },
             participations: [], places: [], geo: {}, rod: null, ancestors: null,
         };
     }
@@ -668,22 +711,43 @@ export function preparePersonPageData(data: StromData, opts: PersonPageOptions, 
         const g = full.places?.[pt.placeKey];
         if (g) geo[pt.placeKey] = { lat: g.lat, lon: g.lon };
     }
+    // The person's houses (spec 030 §12): from the whole protected tree, once per protected tree.
+    const houseIndex = prot.houseIndex ?? (prot.houseIndex = treeHouseIndex(full));
+    const houseList = houseIndex.houses.length && !opts.noHouses ? personHouses(houseIndex, id) : [];
     const page: PersonPageData = {
         personId: id, lang: opts.lang, privacy: opts.privacy, groups, research: opts.research, tree, living,
         history, historyPending: groups.research && historyPending,
         waiting: groups.research ? [...(ctx.waiting ?? [])] : [],
+        waitingOpen: groups.research && !ctx.browse ? ctx.waitingOpen ?? 0 : 0,
+        health: groups.research && opts.mode === 'app' && !ctx.browse && ctx.health ? ctx.health : null,
         storyDraft: groups.research && prot.drafts.has(id) && !!person.story?.text?.trim(),
         ...(ctx.changedAt ? { changedAt: ctx.changedAt } : {}),
         readOnly: !!ctx.readOnly,
+        browse: !!ctx.browse,
+        canEdit: opts.mode === 'app' && !!ctx.canEdit,
+        // On the data as it is (the page's tree may hide a living child's birth under privacy).
+        marriageClash: opts.mode === 'app' && marriageOrderClash(data, id).clash,
         counts: { history: 0, childEvents: 0, excerpts: 0, materials: 0, pdf: 0, sources: 0, research: 0 },
         participations, places, geo,
         // A lineage's name is a surname: with initials or hidden names a living person's row is left out (§3.4).
         rod: rodRowShown(opts.privacy, prot.living.has(id)) ? personRodRowValue(prot.lineages, prot.rodLabels, id, opts.lang) : null,
         ancestors,
         ...(shared.size ? { shared } : {}),
+        ...(houseIndex.byAddress.size && !opts.noHouses ? { houses: { list: houseList, index: houseIndex } } : {}),
     };
     page.counts = countGroups(page);
     return page;
+}
+
+/** The protected tree's houses with history as outputs show them and their events (spec 030 §13), once per tree. */
+export function protectedHouseOutputs(prot: ProtectedPersonPageTree, now: Date): HouseOutputs {
+    if (prot.houseOutputs) return prot.houseOutputs;
+    return (prot.houseOutputs = houseOutputs(prot.tree, protectedHouseIndex(prot).houses, now));
+}
+
+/** The protected tree's houses and the house of each address (spec 030 §12), once per tree. */
+export function protectedHouseIndex(prot: ProtectedPersonPageTree): TreeHouseIndex {
+    return prot.houseIndex ?? (prot.houseIndex = treeHouseIndex(prot.tree));
 }
 
 /** Of an ancestor only what the fan draws: names, dates, sex and the links to the known parents. */
@@ -971,6 +1035,46 @@ function placeLink(c: Ctx, place: string | undefined): string {
     return esc(p);
 }
 
+/**
+ * A link to a house of the tree (spec 030 §12): a button the window opens the
+ * house page by (`data-pp-house`), an anchor to the house's page in a set
+ * that has it (a button `data-sp-open` in the set's window), else null.
+ */
+function houseLinkHtml(c: Ctx, id: HouseId, inner: string, title: string, section?: 'story'): string | null {
+    const attrs = ` title="${esc(title)}"`;
+    if (c.app && c.opts.links === 'app') {
+        const sec = section ? ` data-pp-house-sec="${section}"` : '';
+        return `<button type="button" class="pp-link pp-house-link" data-pp-house="${esc(id)}"${sec}${attrs}>${inner}</button>`;
+    }
+    const slug = setLinksOf(c.opts)?.houseSlug?.get(id);
+    if (!slug) return null;
+    if (c.app) return `<button type="button" class="pp-link pp-house-link" data-sp-open="page:${esc(slug)}"${attrs}>${inner}</button>`;
+    return `<a class="pp-link pp-house-link" href="#${esc(slug)}"${attrs}>${inner}</a>`;
+}
+
+/** An event's address: the link to its house when it is a house of the tree (spec 030 §12), else text. */
+function houseAddressHtml(c: Ctx, place: string | undefined, address: string): string {
+    const index = c.page.houses?.index;
+    const id = index ? houseOfAddress(index, place, address) : null;
+    const house = id ? index!.houses.find(h => h.id === id) : undefined;
+    if (!house) return esc(address);
+    return houseLinkHtml(c, house.id, esc(houseLabel(address)), c.S.houses.integration.houseTip(house.text)) ?? esc(address);
+}
+
+/** The Places section's row "Houses" (spec 030 §12): the person's houses with the years there; '' without one. */
+function housesRowHtml(c: Ctx): string {
+    const list = c.page.houses?.list ?? [];
+    if (!list.length) return '';
+    const I = c.S.houses.integration;
+    const items = list.map(h => {
+        const years = h.from === undefined ? '' : h.from === h.to ? String(h.from) : `${h.from}–${h.to}`;
+        const link = houseLinkHtml(c, h.id, esc(I.houseLink(houseLabel(h.text))), `${h.town} ${h.text}`);
+        const what = link ? `${esc(h.town)} ${link}` : esc(`${h.town} ${houseLabel(h.text)}`);
+        return `<li class="pp-house">${what}${years ? ` <span class="pp-house-y">${esc(years)}</span>` : ''}</li>`;
+    }).join('');
+    return `<div class="pp-houses"><span class="pp-houses-k">${esc(I.ppHouses)}</span><ul class="pp-houses-list">${items}</ul></div>`;
+}
+
 /** ` id="…"` for the first timeline row of a chart anchor ('' when given out already). */
 function anchorAttr(c: Ctx, id: string): string {
     if (!id || c.anchors.has(id)) return '';
@@ -1084,6 +1188,10 @@ function researchItems(page: PersonPageData, lang: Language, c?: Ctx): ResearchI
         out.tips.push(`<strong>${esc(item.yearLabel ?? String(item.year))} · ${esc(kind)}:</strong> <span${item.tipLang && item.tipLang !== lang ? ` lang="${esc(item.tipLang)}"` : ''}>${esc(stripResearchIds(item.tip).text)}</span>`);
     }
     if (page.historyPending) out.pending.push(esc(P.historyPending));
+    // Into the overview's "Awaiting action", narrowed to the person (spec 150 K2.3): it stays in the app, no mark.
+    if (c && c.app && page.waitingOpen > 0) {
+        out.pending.push(`<button type="button" class="pp-act pp-waiting-open" data-pp-action="research:waiting">${esc(P.waitingOpen(page.waitingOpen))}</button>`);
+    }
     for (const w of page.waiting) out.pending.push(`${esc(P.waiting)} ${esc(stripResearchIds(w).text)}`);
     if (page.storyDraft) out.pending.push(esc(P.storyDraft));
     const edge = person.research?.edge;
@@ -1640,7 +1748,15 @@ function familyTreeHtml(c: Ctx): string {
     const core = !(d.parents.length || d.unions.length || d.solo.length) ? ''
         : upright ? familyTreeRailHtml(c, d, true) : familyTreeDesktopBothHtml(c, d) + familyTreeRailHtml(c, d);
     const tree = any ? `<div class="pp-fam pp-wide">${core}${familyTreeMoreHtml(c, d)}</div>` : '';
-    return section('family', c.P.sec.family, `${tree}${blocks}`);
+    // The order of the marriages (spec 152 §2): the window's link with two marriages or more, the person editable;
+    // its quiet note when the order set by hand goes against the dates. Never in a file or print.
+    const inWindow = c.app && c.opts.links === 'app';
+    const link = inWindow && c.page.canEdit && d.unions.length >= 2
+        ? `<button type="button" class="pp-act" data-pp-action="marriage-order">${esc(c.P.marriageOrderLink)}</button>` : '';
+    const head = link ? `<div class="pp-sec-head"><h2>${esc(c.P.sec.family)}</h2>${link}</div>` : '';
+    const note = inWindow && c.page.marriageClash && d.unions.length >= 2
+        ? `<p class="mo-ppnote"><span class="mo-dot" aria-hidden="true"></span>${esc(c.S.marriageOrder.clashPage)}</p>` : '';
+    return section('family', c.P.sec.family, `${note}${tree}${blocks}`, head);
 }
 
 /**
@@ -1695,7 +1811,7 @@ function familyPageBlocksHtml(c: Ctx): string {
         out.push(block(F.fam.parents, '', lines));
     }
     // The person's own families, in their order.
-    const unions = partnershipsInOrder(tree, p.partnerships.map(id => tree.partnerships[id]).filter((u): u is Partnership => !!u));
+    const unions = partnershipsInOrder(tree, p.partnerships.map(id => tree.partnerships[id]).filter((u): u is Partnership => !!u), p.id);
     let own = 0;
     for (const u of unions) {
         const other = real(u.person1Id === p.id ? u.person2Id : u.person1Id);
@@ -1827,9 +1943,17 @@ function section(key: PersonPageSection['key'], title: string, body: string, hea
 
 // ── Story, notes ──
 
-/** A story not approved yet is shown too, marked as a draft (as the story reader does). */
+/**
+ * A story not approved yet is shown too, marked as a draft in the app's own window (as the story reader does).
+ * An output (the file, print, the family pages) prints a draft as the story (spec 145 T8, Milan 28. 11.: the draft is
+ * the researcher's word that it is not to be rewritten, not a mark for readers).
+ */
+function storyDraftTagged(c: Ctx): boolean {
+    return c.app && c.opts.links === 'app';
+}
+
 function draftTag(c: Ctx, st: Story): string {
-    return st.status === 'draft' ? ` <span class="pp-draft-tag">${esc(c.S.story.statusDraft)}</span>` : '';
+    return st.status === 'draft' && storyDraftTagged(c) ? ` <span class="pp-draft-tag">${esc(c.S.story.statusDraft)}</span>` : '';
 }
 
 /**
@@ -1883,11 +2007,11 @@ export function coupleChapterLinkLabel(u: Partnership, lang: Language): string {
     return getStringsForLang(lang).personPage.story.link;
 }
 
-/** The tooltip and accessible name of that link: "Story of the marriage: {title}" ({name} and {name} without one), a draft marked. */
-export function coupleChapterLinkTip(ch: CoupleChapterData, lang: Language): string {
+/** The tooltip and accessible name of that link: "Story of the marriage: {title}" ({name} and {name} without one), a draft marked in the app. */
+export function coupleChapterLinkTip(ch: CoupleChapterData, lang: Language, draftTag = true): string {
     const S = getStringsForLang(lang);
     const what = ch.title || (ch.partnerShort ? S.story.couple(ch.selfShort, ch.partnerShort) : ch.selfShort);
-    return S.personPage.story.treeTip(what, ch.draft);
+    return S.personPage.story.treeTip(what, ch.draft && draftTag);
 }
 
 /** What a couple's chapter shows, from the person's side (coupleChapterHtml renders it). */
@@ -1925,6 +2049,8 @@ export interface CoupleChapterContext {
     partnerHtml: string;
     /** Under the prose (inside the fold when folded), e.g. the story's basis. */
     basisHtml?: string;
+    /** The app's own window: a draft is tagged (an output prints it as the story, spec 145 T8). */
+    draftTag?: boolean;
     /** Two or more chapters on the page (own story + marriages): the tinted surface and the double monogram. */
     tint: boolean;
 }
@@ -1963,7 +2089,7 @@ export function coupleChapterHtml(ch: CoupleChapterData, cx: CoupleChapterContex
     const pair = ch.partnerName ? S.story.couple(ch.selfName, ch.partnerName) : ch.selfName;
     const mono = !cx.tint ? '' : `<span class="pp-ch-mono" aria-hidden="true"><span>${esc(ch.selfInitials || '?')}</span>`
         + (ch.partnerName ? `<span>${esc(ch.partnerInitials || '?')}</span>` : '') + `</span>`;
-    const tag = ch.draft ? ` <span class="pp-draft-tag">${esc(S.story.statusDraft)}</span>` : '';
+    const tag = ch.draft && cx.draftTag ? ` <span class="pp-draft-tag">${esc(S.story.statusDraft)}</span>` : '';
     const head = `<div class="pp-ch-head">${mono}<div class="pp-ch-headtext">`
         + `<p class="pp-kicker pp-ch-kicker">${esc(P.story.couple(ch.years))}</p>`
         + (ch.title ? `<p class="pp-ch-pair">${esc(pair)}</p>` : '')
@@ -2019,7 +2145,28 @@ function coupleChapterLinkHtml(c: Ctx, u: Partnership): string {
     const ch = label ? coupleChapterData(c.tree, c.person, shown, c.page.lang) : null;
     if (!ch) return '';
     const inner = `<span class="pp-ft-story-l">${esc(label)}</span><span class="pp-ft-story-s" aria-hidden="true">↓</span>`;
-    return storyJumpHtml(c, u.id, label, 'pp-ft-story', coupleChapterLinkTip(ch, c.page.lang), inner);
+    return storyJumpHtml(c, u.id, label, 'pp-ft-story', coupleChapterLinkTip(ch, c.page.lang, storyDraftTagged(c)), inner);
+}
+
+/**
+ * Under the person's story (spec 145 T4): "House No. N ›" for each house the person lived in that has an approved
+ * story, leading to the house's story (its text is not repeated here); '' without one, or in a file without the
+ * house's page.
+ */
+function storyHousesHtml(c: Ctx): string {
+    const has = c.opts.houseStory;
+    if (!has) return '';
+    const I = c.S.houses.integration;
+    const seen = new Set<HouseId>();
+    const links: string[] = [];
+    for (const h of c.page.houses?.list ?? []) {
+        if (seen.has(h.id)) continue;
+        seen.add(h.id);
+        if (!has(h.id)) continue;
+        const link = houseLinkHtml(c, h.id, esc(I.houseLink(houseLabel(h.text))), I.houseTip(h.text), 'story');
+        if (link) links.push(link);
+    }
+    return links.length ? `<p class="pp-story-houses">${links.join(' ')}</p>` : '';
 }
 
 function storyHtml(c: Ctx): string {
@@ -2053,7 +2200,7 @@ function storyHtml(c: Ctx): string {
         ch.ids.forEach(id => c.ids.add(id));
         const uid = u.id.replace(/[^\w-]/g, '_');
         body += coupleChapterHtml(ch, {
-            lang: c.page.lang, mode: c.opts.mode,
+            lang: c.page.lang, mode: c.opts.mode, draftTag: storyDraftTagged(c),
             // After the person's own story a chapter folds to its first paragraph; alone it is whole.
             foldable: !!own, open: isOpen(c, coupleChapterFoldKey(u.id)),
             // Every chapter on the page counts (round 2): the tone from two.
@@ -2062,6 +2209,7 @@ function storyHtml(c: Ctx): string {
             basisHtml: storyBasisHtml(c, u.story!, `basis-${uid}`, `pp-basis-${uid}`),
         });
     }
+    body += storyHousesHtml(c);
     return section('story', P.sec.story, body, head);
 }
 
@@ -2207,7 +2355,7 @@ function detailsLine(c: Ctx, pt: LifelinePoint, merged?: LifelinePoint): string 
     const note = pt.kind === 'event' && ev?.note?.trim() && !pt.detail ? ev.note.trim()
         : pt.kind === 'marriage' ? u?.note?.trim() : '';
     if (note) parts.push(esc(translateDataText(stripResearchIds(note).text, c.page.lang)));
-    if (pt.details?.address) parts.push(esc(pt.details.address));
+    if (pt.details?.address) parts.push(houseAddressHtml(c, pt.place, pt.details.address));
     if (!parts.length) return '';
     const line = parts.join(' · ');
     const plainLen = line.replace(/<[^>]*>/g, '').length;
@@ -2767,7 +2915,7 @@ function excerptEvent(c: Ctx, sid: string): { event: PersonPageCaptionEvent | nu
  */
 function couplePhotoItems(c: Ctx): GalleryItem[] {
     if (!c.page.groups.materials) return [];
-    const unions = partnershipsInOrder(c.tree, c.person.partnerships.map(id => c.tree.partnerships[id]).filter((u): u is Partnership => !!u));
+    const unions = partnershipsInOrder(c.tree, c.person.partnerships.map(id => c.tree.partnerships[id]).filter((u): u is Partnership => !!u), c.person.id);
     const out: GalleryItem[] = [];
     for (const u of unions) {
         const src = safeImage(u.photo);
@@ -3236,11 +3384,16 @@ function researchHtml(c: Ctx, items: ResearchItems, rows: PersonSourceRow[]): st
         + group(P.research.pending, items.pending) + group(P.research.hypotheses, items.hypotheses)
         + group(P.research.certainty, certainty)
         + group(P.research.ids, ids, ' pp-ids');
-    if (!body) return '';
+    // The person's tree check (spec 091 §1): the app's window only, not the saved page (not the person's content).
+    const health = c.app && c.page.health
+        ? `<p class="pp-health"><button type="button" class="pp-act" data-pp-action="health:person">${esc(c.S.health.pageRow)}</button>`
+            + (c.page.health.last ? ` <span class="pp-health-last">${esc(c.S.health.pageLast(c.page.health.last))}</span>` : '') + '</p>'
+        : '';
+    if (!body && !health) return '';
     const head = `<span class="pp-sum-main"><span class="pp-h2-text">${esc(P.sec.research)}</span></span>` + foldState(`${P.expand} ▸`, `${P.collapse} ▾`);
     const intro = `<span class="pp-research-intro">${esc(P.research.intro)}</span>`;
     return `<section class="pp-sec pp-sec--research" id="pp-sec-research">`
-        + fold(c, { key: 'research', id: 'pp-research', cls: 'pp-research', head, heading: true, after: intro, body })
+        + fold(c, { key: 'research', id: 'pp-research', cls: 'pp-research', head, heading: true, after: intro, body: body + health })
         + `</section>`;
 }
 
@@ -3363,12 +3516,21 @@ export function prefixPageIds(html: string, prefix: string, keep: ReadonlySet<st
             `${open}${css.replace(/#([A-Za-z][\w-]*)/g, (m, id: string) => (ids.has(id) ? `#${prefix}--${id}` : m))}${close}`);
 }
 
+/**
+ * The page's header alone (the portrait, the name, the facts): the view
+ * mode's person detail (spec 153 §2), without the research's badges.
+ */
+export function personPageHeaderHtml(page: PersonPageData, opts: PersonPageOptions): string {
+    const c = makeCtx(page, opts);
+    return c ? headerHtml(c, null) : '';
+}
+
 function personPageBodyHtml(page: PersonPageData, opts: PersonPageOptions): string {
     const c = makeCtx(page, opts);
     if (!c) return '<article class="pp"></article>';
     const rows = personSourceRows(page.tree, page.personId, c.S, { stories: true }).filter(r => page.tree.sources?.[r.source.id]);
     const items = researchItems(page, page.lang, c);
-    const differs = page.groups.research ? { birth: items.differsBirth, death: items.differsDeath } : null;
+    const differs = page.groups.research && !page.browse ? { birth: items.differsBirth, death: items.differsDeath } : null;
     const footer = footerHtml(c);
     const cls = ['pp', opts.toggles.history ? '' : 'pp-no-history', opts.toggles.childEvents ? '' : 'pp-no-kids'].filter(Boolean).join(' ');
     const open = `<article class="${cls}" data-pp-close="${esc(c.P.close)}">`;
@@ -3413,7 +3575,10 @@ function personPageBodyHtml(page: PersonPageData, opts: PersonPageOptions): stri
     const boxes = portraitLightbox(c, safeImage(c.person.photo)) + lightboxHtml(c);
     // Last: every image of the page is registered by now.
     const styles = imgStyles(c);
-    const content = `${summary}${family}${ancestors}${story}${question}${places}${mapPathRow}${timeline}${gallery}${people}${notes}${sources}${research}`;
+    // The person's houses (spec 030 §12): a row of the Places section, a row of its own without the section.
+    const houses = housesRowHtml(c);
+    const placesWithHouses = houses && places ? places.replace(/<\/section>$/, `${houses}</section>`) : places || houses;
+    const content = `${summary}${family}${ancestors}${story}${question}${placesWithHouses}${mapPathRow}${timeline}${gallery}${people}${notes}${sources}${research}`;
     // The file's contents on a phone and in a narrow window (§0.7): a fold under the header.
     const tocM = opts.toc && !c.app ? tocFoldHtml(personPageTocItems(content, page.lang), page.lang) : '';
     return `${open}${styles}${header}${tocM}${content}${footer}${boxes}</article>`;

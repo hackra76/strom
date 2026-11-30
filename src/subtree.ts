@@ -20,6 +20,7 @@ import { placeRecordsFor } from './place-records.js';
 import { placeAliasesFor } from './place-groups.js';
 import { pruneImportOrigin } from './import-origin.js';
 import { subsetForSubtree } from './person-lists-data.js';
+import { housesFor } from './houses.js';
 
 /**
  * The people a subtree of `seedIds` keeps: the seeds plus the glue — for any
@@ -93,6 +94,15 @@ export function extractSubtree(data: StromData, seedIds: ReadonlySet<PersonId>):
         partnerships[uid] = copy;
         persons[union.person1Id]?.partnerships.push(uid);
         persons[union.person2Id]?.partnerships.push(uid);
+    }
+    // Each person's unions in the person's own order (an order of the
+    // marriages set by hand is that order, spec 152); with one marriage
+    // left there is no order to keep.
+    for (const [id, copy] of Object.entries(persons) as [PersonId, Person][]) {
+        const own = data.persons[id]?.partnerships ?? [];
+        const rank = new Map(own.map((uid, i) => [uid, i]));
+        copy.partnerships.sort((a, b) => ((rank.get(a) ?? Infinity) - (rank.get(b) ?? Infinity)) || 0);
+        if (copy.partnerships.length < 2) delete copy.marriageOrderManual;
     }
 
     // 4. Prune the source catalog to citations that still exist.
@@ -188,6 +198,9 @@ export function extractSubtree(data: StromData, seedIds: ReadonlySet<PersonId>):
     // links to people left behind go (pruneImportOrigin).
     if (data.imports?.length) result.imports = structuredClone(data.imports);
     pruneImportOrigin(result);
+    // What was said about houses (spec 030): only the houses the part still has.
+    const houses = housesFor(result, data.houses);
+    if (houses) result.houses = houses;
     return result;
 }
 
@@ -227,4 +240,11 @@ function collectSubtreePlaceKeys(data: StromData): Set<string> {
         u.events?.forEach(ev => add(ev.place));
     }
     return keys;
+}
+
+/** The tree narrowed to an export scope's people (the view, a person's family tree; spec 093 §10), opening on its person. */
+export function scopedExportData(data: StromData, scoped: { ids: ReadonlySet<PersonId>; defaultPersonId?: PersonId }): StromData {
+    const out: StromData = { ...extractSubtree(data, scoped.ids), version: data.version };
+    if (scoped.defaultPersonId && out.persons[scoped.defaultPersonId]) out.defaultPersonId = scoped.defaultPersonId;
+    return out;
 }

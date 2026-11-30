@@ -3,6 +3,7 @@
  * Handles tree CRUD operations and storage via IndexedDB
  */
 
+import { forgetShowcaseResearch } from './showcase-bridge.js';
 import {
     TreeId,
     TreeMetadata,
@@ -15,7 +16,7 @@ import {
     PartnershipId,
     Person,
     Partnership,
-    
+    TreeSampleMark,
     LastFocusedMarker,
 } from './types.js';
 import { generateTreeId, uniqueIdSuffix } from './ids.js';
@@ -43,7 +44,7 @@ import { fillResearchConfirmedValues, hasUnvaluedResearchConfirmations } from '.
 import { requestPersistentStorage } from './persistence.js';
 import { newTieSendMode } from './research-sync.js';
 import { isResearchOwner, researchCopyOrigin, planSharedTieRepair, researchOriginalOf, transferResearchTie } from './research-owner.js';
-import { importOriginOf } from './tree-row.js';
+import { importOriginOf, treeSampleKind, type TreeSampleKind } from './tree-row.js';
 import { asciiSlug } from './filenames.js';
 import { browserMediaFingerprint } from './browser-media.js';
 import { looksLikeSampleTree } from './demo-sample.js';
@@ -406,6 +407,20 @@ class TreeManagerClass {
     /**
      * Set tree visibility
      */
+    /** The tree is in view mode (spec 153): read only until Edit. */
+    isViewModeTree(id: TreeId): boolean {
+        return this.index.trees.find(t => t.id === id)?.viewMode === true;
+    }
+
+    /** Turn view mode on or off for a tree (a metadata choice, no edit of its data). */
+    setViewModeTree(id: TreeId, on: boolean): void {
+        const tree = this.index.trees.find(t => t.id === id);
+        if (!tree || (tree.viewMode === true) === on) return;
+        if (on) tree.viewMode = true;
+        else delete tree.viewMode;
+        this.saveIndex();
+    }
+
     /** Are automatic backups on for this tree (default yes)? */
     isAutoBackupEnabled(id: TreeId): boolean {
         return this.index.trees.find(t => t.id === id)?.autoBackups !== false;
@@ -536,6 +551,7 @@ class TreeManagerClass {
         const idx = this.index.trees.findIndex(t => t.id === id);
         if (idx === -1) return false;
         const researchId = this.index.trees[idx].research?.id;
+        const showcase = !!this.index.trees[idx].sample;
 
         // Remove from the index FIRST: a save still queued for this tree
         // checks the index and skips, so it cannot resurrect the record after
@@ -555,6 +571,8 @@ class TreeManagerClass {
             await deleteHistoryStore(researchId);
             await deleteQualityBridgeRecord(researchId);
             await deleteSurnamesBridgeRecord(researchId);
+            // A showcase's research (spec 143 K4): its snapshot goes with its last tree.
+            if (showcase) forgetShowcaseResearch(researchId);
         }
         forgetPoolScope(id);
 
@@ -1322,6 +1340,11 @@ class TreeManagerClass {
         }
     }
 
+    /** The tree's latest write failed and none of its writes landed since (e.g. no room left). */
+    hasFailedWrite(id: TreeId): boolean {
+        return this.failedWrites.has(id);
+    }
+
     /** Put a state on the tree's write queue (see saveTreeData). */
     private queueWrite(id: TreeId, entry: { data: StromData; base: ResearchBase | null }): void {
         this.queuedWrites.set(id, (this.queuedWrites.get(id) ?? 0) + 1);
@@ -1899,7 +1922,7 @@ class TreeManagerClass {
 
     findTreeByExportId(exportId: string): TreeMetadata | null {
         return this.index.trees.find(t =>
-            t.sourceExportId === exportId || t.lastExportId === exportId
+            t.sourceExportId === exportId || t.lastExportId === exportId || t.sample?.exportId === exportId
         ) || null;
     }
 
@@ -2136,6 +2159,32 @@ class TreeManagerClass {
         tree.demo = true;
         delete tree.researchAdoptToken;
         this.saveIndex();
+    }
+
+    /**
+     * Mark a tree as the showcase (spec 143): what it keeps of its file's
+     * header, and the showcase's export id as the tree's source, so the next
+     * opening of the same showcase finds it (findTreeByExportId) and only
+     * switches to it. An update of the showcase marks it again with its new
+     * version. Never the bundled sample (TreeMetadata.demo): that one has no
+     * research at all.
+     */
+    markSampleTree(treeId: TreeId, header: TreeSampleMark): void {
+        const tree = this.index.trees.find(t => t.id === treeId);
+        if (!tree || tree.demo) return;
+        tree.sample = { exportId: header.exportId, lang: header.lang, sampleVersion: header.sampleVersion, asOf: header.asOf };
+        tree.sourceExportId = header.exportId;
+        delete tree.researchAdoptToken;
+        this.saveIndex();
+    }
+
+    /**
+     * Which sample a tree is, for its "Sample" tag: the showcase (opened
+     * from a showcase file), the bundled sample of the Berg family, or none.
+     */
+    sampleKindOf(treeId: TreeId | null | undefined): TreeSampleKind | null {
+        const tree = treeId ? this.index.trees.find(t => t.id === treeId) : undefined;
+        return tree ? treeSampleKind(tree) : null;
     }
 
     /**

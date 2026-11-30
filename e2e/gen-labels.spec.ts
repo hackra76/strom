@@ -3,7 +3,7 @@ import { openApp, createFirstPerson, card } from './helpers.js';
 
 test('generation labels survive zooming out a step or two', async ({ page }) => {
     await openApp(page);
-    await page.getByRole('button', { name: 'Try a sample tree' }).click();
+    await page.getByRole('button', { name: 'Try the small sample' }).click();
     await expect(page.locator('.person-card').first()).toBeVisible();
     // (The topmost band's label may be legitimately hidden when it would land
     // on that band's cards under the toolbar — see the line-mode test below.)
@@ -27,7 +27,7 @@ test('line mode: band names sit on the boundary rules and never collide with car
     // between two generation rows, so it can never land on a card.
     await page.setViewportSize({ width: 390, height: 844 });
     await openApp(page);
-    await page.getByRole('button', { name: 'Try a sample tree' }).click();
+    await page.getByRole('button', { name: 'Try the small sample' }).click();
     await expect(page.locator('.person-card').first()).toBeVisible();
 
     // The overlay runs in line mode (the shipped default) and shows labels.
@@ -93,7 +93,7 @@ test('no left-fade veil: the focus card at the left edge keeps full opacity', as
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto('/strom.html');
     await expect(page.locator('.toolbar')).toBeVisible();
-    await page.getByRole('button', { name: 'Try a sample tree' }).click();
+    await page.getByRole('button', { name: 'Try the small sample' }).click();
     await expect(page.locator('.person-card').first()).toBeVisible();
 
     // Focus the first root person and enter the descendants view (mobile tab).
@@ -133,12 +133,14 @@ test('no left-fade veil: the focus card at the left edge keeps full opacity', as
 
 test('a band name lies over a connector line with a halo, beneath the cards: the bus on its boundary stays whole beside the name (T11, phone, fit to screen)', async ({ page }) => {
     // A mother with a marriage and a family without a father, focus on the
-    // fatherless child: the line runs from the mother's card bottom sideways
-    // along the band boundary to the child, right where the phone pins the
-    // FOCUSED GENERATION name. The opaque name used to cut that stretch out;
-    // lying beneath the line, the line then ran through the letters. Now the
-    // name is above the line with a halo in the canvas colour (like a map
-    // label) and still beneath every card.
+    // fatherless child: a sideways connector runs along the band boundary
+    // right where the phone pins the FOCUSED GENERATION name (since the
+    // order of marriages, spec 152, the "?" family stands after the marriage,
+    // so it is the marriage's bus to its children that lies there). The
+    // opaque name used to cut that stretch out; lying beneath the line, the
+    // line then ran through the letters. Now the name is above the line with
+    // a halo in the canvas colour (like a map label) and still beneath every
+    // card.
     await page.setViewportSize({ width: 390, height: 844 });
     await openApp(page);
     await createFirstPerson(page, 'Lumíra', 'Kapradinova', { gender: 'female' });
@@ -171,25 +173,20 @@ test('a band name lies over a connector line with a halo, beneath the cards: the
     await expect(page.locator('#gen-labels')).not.toHaveClass(/panning/);
 
     const probe = await page.evaluate(() => {
-        const centreX = (first: string) => {
-            const el = Array.from(document.querySelectorAll('.person-card'))
-                .find(c => c.querySelector('.name-text')?.textContent?.includes(first))!;
-            const r = el.getBoundingClientRect();
-            return r.left + r.width / 2;
-        };
-        const a = centreX('Lumíra'), b = centreX('Sabinka');
-        const lo = Math.min(a, b), hi = Math.max(a, b);
-        // The sideways stretch of the line to Sabinka.
-        const seg = Array.from(document.querySelectorAll('#tree-lines line:not(.gen-guide-line)'))
+        // A sideways connector (not a band rule) and the shown band name lying on it.
+        const segs = Array.from(document.querySelectorAll('#tree-lines line:not(.gen-guide-line)'))
             .map(l => l.getBoundingClientRect())
-            .find(r => r.height < 1 && Math.abs(r.left - lo) < 2 && Math.abs(r.right - hi) < 2);
-        if (!seg) return { error: 'no sideways line between Lumíra and Sabinka' };
-        // The band name lying on it.
-        const label = Array.from(document.querySelectorAll('#gen-labels .gen-label'))
+            .filter(r => r.height < 1 && r.width > 1);
+        if (!segs.length) return { error: 'no sideways connector line' };
+        const labels = Array.from(document.querySelectorAll('#gen-labels .gen-label'))
             .filter(el => (el as HTMLElement).style.display !== 'none')
-            .map(el => el.getBoundingClientRect())
-            .find(r => r.top <= seg.top && r.bottom >= seg.top && r.left < seg.right && r.right > seg.left);
-        if (!label) return { error: 'no band name over the line' };
+            .map(el => el.getBoundingClientRect());
+        let seg: DOMRect | undefined, label: DOMRect | undefined;
+        for (const s of segs) {
+            label = labels.find(r => r.top <= s.top && r.bottom >= s.top && r.left < s.right && r.right > s.left);
+            if (label) { seg = s; break; }
+        }
+        if (!seg || !label) return { error: 'no band name over the line' };
         const x = (Math.max(seg.left, label.left) + Math.min(seg.right, label.right)) / 2;
         // Make lines and names hit-testable to see which one is painted on top.
         const style = document.createElement('style');
@@ -266,7 +263,7 @@ test('a band name lies over a connector line with a halo, beneath the cards: the
 test('the halo covers a band name whole, word gaps included: a line under the name never shows between its words (P4)', async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await openApp(page);
-    await page.getByRole('button', { name: 'Try a sample tree' }).click();
+    await page.getByRole('button', { name: 'Try the small sample' }).click();
     await expect(page.locator('.person-card').first()).toBeVisible();
     await expect(page.locator('#gen-labels.gen-labels--line')).toBeAttached();
     await expect(page.locator('#gen-labels:not(.panning) .gen-label:visible').first()).toBeVisible();

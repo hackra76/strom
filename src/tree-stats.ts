@@ -16,7 +16,7 @@
  *   from `StatsContext.labels`; without them a neutral form is written.
  */
 
-import type { CoupleEventType, Partnership, Person, PersonId, PlaceRecord, StromData } from './types.js';
+import type { CoupleEventType, HouseId, Partnership, Person, PersonId, PlaceRecord, StromData } from './types.js';
 import type { LineageIndex } from './lineage.js';
 import { directLineIds } from './search-scope.js';
 import { selectionPersonIds, type SelectionRef } from './view-selection.js';
@@ -25,6 +25,7 @@ import { ageBirthDate } from './recorded-age.js';
 import { birthYearOf, deathAgeOf, deathDateOf } from './tree-overview.js';
 import { feminineFormIn, isGapOnlyName, surnameKey, withSurnameRules } from './surnames.js';
 import { knownStreets, placeKey, townOfPlace } from './places.js';
+import { collectHouses, houseLabel, houseTitle, livedAtHouse, type TreeHouse } from './houses.js';
 import { placeAliasMap, placeRecordOf, variantGroupKey, type PlaceGroupContext } from './place-groups.js';
 import type { BridgePlaces } from './places-bridge.js';
 import type { KnownStreets } from './streets.js';
@@ -34,16 +35,25 @@ import { tableCsvField } from './ui/table-view/table-export.js';
 // ==================== types (§0.2) ====================
 
 export type StatsTopic = 'firstNames' | 'surnames' | 'birthPlaces' | 'deathPlaces' | 'marriagePlaces'
-    | 'occupations' | 'religions' | 'deathAge' | 'firstMarriageAge' | 'firstChildAge' | 'childrenPerCouple' | 'births';
+    | 'occupations' | 'religions' | 'deathAge' | 'firstMarriageAge' | 'firstChildAge' | 'childrenPerCouple' | 'births' | 'houses';
 
 export type StatsGroupId = 'names' | 'places' | 'life' | 'time';
 
 export const STATS_GROUPS: readonly { id: StatsGroupId; topics: readonly StatsTopic[] }[] = [
     { id: 'names', topics: ['firstNames', 'surnames'] },
-    { id: 'places', topics: ['birthPlaces', 'deathPlaces', 'marriagePlaces'] },
+    { id: 'places', topics: ['birthPlaces', 'deathPlaces', 'marriagePlaces', 'houses'] },
     { id: 'life', topics: ['occupations', 'religions', 'deathAge', 'firstMarriageAge', 'firstChildAge', 'childrenPerCouple'] },
     { id: 'time', topics: ['births'] },
 ];
+
+/**
+ * The groups and topics of a tree: Houses (spec 030 §15) only in a tree with
+ * a house (a fact with a house number); the others always.
+ */
+export function statsGroupsOf(data: StromData, ctx: StatsContext): { id: StatsGroupId; topics: readonly StatsTopic[] }[] {
+    const houses = (ctx.houses ??= collectHouses(data)).length > 0;
+    return STATS_GROUPS.map(g => houses ? g : { id: g.id, topics: g.topics.filter(t => t !== 'houses') });
+}
 
 /** Every topic in the order of the groups. */
 export const STATS_TOPICS: readonly StatsTopic[] = STATS_GROUPS.flatMap(g => g.topics);
@@ -59,11 +69,13 @@ export interface StatsOptions {
     level: 'town' | 'district' | 'country';
     /** §3: births by decade or by month. */
     births: 'decade' | 'month';
+    /** Houses (spec 145 T9): a row per house or per town. */
+    houseGroup: 'house' | 'town';
 }
 
 /** A new window's options (§0.3). */
 export const DEFAULT_STATS_OPTIONS: Readonly<StatsOptions> = {
-    sex: 'male', names: 'first', surnames: 'birth', level: 'town', births: 'decade',
+    sex: 'male', names: 'first', surnames: 'birth', level: 'town', births: 'decade', houseGroup: 'house',
 };
 
 /** 'value' only for topics of ordered groups (age, decade, month, number of children). */
@@ -101,6 +113,12 @@ export interface StatsRow {
     ids: PersonId[];
     /** "No district known" / "no country known" (§6): shown dimmed, always last. */
     muted?: boolean;
+    /** The tie of the order by value: houses by town, then number (collectHouses' order). */
+    rank?: number;
+    /** Houses by house (spec 145 T9): the house, the years of its facts and its number as the label ends with it ("čp. 16"). */
+    house?: { id: HouseId; period?: { from: number; to: number }; no?: string };
+    /** Houses by town (spec 145 T9): the town's key and its houses with a person of the scope. */
+    town?: { key: string; name: string; houses: number };
 }
 
 export interface StatsTable {
@@ -118,6 +136,15 @@ export interface StatsTable {
     occurrences: number;
     /** §6: the level choice applies (a hierarchy of places and a place of the topic with a record). */
     hasLevels: boolean;
+    /** Houses (spec 030 §15): the house one family held longest, and how many houses with history somebody married into. */
+    houses?: HouseStats;
+}
+
+export interface HouseStats {
+    longest?: { id: string; title: string; years: number };
+    marriedIn: { houses: number; of: number };
+    /** The houses with a person of the scope, those with history among them, and their towns (spec 145 T9). */
+    summary: { houses: number; withHistory: number; towns: number };
 }
 
 /** Words for values of ordered groups and of the level (§3, §6); the window passes them in the app's language. */
@@ -141,6 +168,8 @@ export interface StatsContext {
     /** The language for lowercasing names and comparing labels (default: the runtime's). */
     lang?: string;
     labels?: StatsValueLabels;
+    /** The tree's houses, read at the first table of houses. */
+    houses?: TreeHouse[];
 }
 
 /** The context of a tree: its place groups, streets and whether it has a hierarchy of places. */
@@ -158,13 +187,17 @@ export function statsContext(data: StromData, opts: { live?: BridgePlaces | null
 /** Topics whose values are ordered groups: sorted by value by default, "A–Z" not offered. */
 const VALUE_TOPICS: ReadonlySet<StatsTopic> = new Set<StatsTopic>(['deathAge', 'firstMarriageAge', 'firstChildAge', 'childrenPerCouple', 'births']);
 
-/** Whether a topic's values are ordered groups (sort by value instead of A–Z). */
-export function isValueTopic(topic: StatsTopic): boolean {
+/**
+ * Whether a topic's values are ordered groups (sort by value instead of
+ * A–Z). Houses by house sort by their period (spec 145 T9); by town A–Z.
+ */
+export function isValueTopic(topic: StatsTopic, opts?: Pick<StatsOptions, 'houseGroup'>): boolean {
+    if (topic === 'houses') return (opts?.houseGroup ?? 'house') === 'house';
     return VALUE_TOPICS.has(topic);
 }
 
-export function defaultSort(topic: StatsTopic, _opts: StatsOptions): StatsSort {
-    return VALUE_TOPICS.has(topic) ? 'value' : 'count';
+export function defaultSort(topic: StatsTopic, opts: StatsOptions): StatsSort {
+    return isValueTopic(topic, opts) ? 'value' : 'count';
 }
 
 // ==================== scope (§7) ====================
@@ -752,6 +785,77 @@ function birthRows(data: StromData, ids: readonly PersonId[], opts: StatsOptions
 
 // ==================== the table ====================
 
+/**
+ * Houses (spec 030 §15): a house's row counts the people of the scope with a
+ * birth, marriage, census, residence or death there (a person under each of
+ * the houses); "Not given" are those at none. Under the table the house one
+ * family held longest and the share of the houses with history somebody
+ * married into (of those with a person of the scope).
+ *
+ * By town (spec 145 T9) a row is a town: the people of the scope at any of
+ * its houses, each once, and how many of its houses have one. A house's row
+ * carries the house and its period (sorted by it, then town and number).
+ */
+function houseRows(data: StromData, ids: readonly PersonId[], ctx: StatsContext, group: StatsOptions['houseGroup']): StatsTable {
+    const houses = ctx.houses ??= collectHouses(data);
+    const t = new Tally();
+    const scope = new Set<PersonId>();
+    for (const id of ids) if (realPerson(data, id)) scope.add(id);
+    const housed = new Set<PersonId>();
+    let longest: HouseStats['longest'];
+    const marriedIn = { houses: 0, of: 0 };
+    const summary = { houses: 0, withHistory: 0, towns: 0 };
+    const byId = new Map<string, { house: TreeHouse; rank: number }>();
+    const towns = new Map<string, { names: Map<string, number>; houses: number; people: Set<PersonId> }>();
+    houses.forEach((h, rank) => {
+        const here = [...livedAtHouse(h)].filter(id => scope.has(id));
+        if (!here.length) return;
+        summary.houses++;
+        if (h.overThreshold) summary.withHistory++;
+        const title = houseTitle(h);
+        for (const id of here) housed.add(id);
+        if (group === 'town') {
+            let town = towns.get(h.townKey);
+            if (!town) towns.set(h.townKey, town = { names: new Map(), houses: 0, people: new Set() });
+            town.names.set(h.ref.town, (town.names.get(h.ref.town) ?? 0) + h.facts.length);
+            town.houses++;
+            for (const id of here) town.people.add(id);
+        } else {
+            byId.set(h.id, { house: h, rank });
+            for (const id of here) t.add(h.id, title, [id], { order: h.period?.from ?? Number.MAX_SAFE_INTEGER });
+        }
+        if (h.familyYears !== undefined && h.familyYears > 0 && (!longest || h.familyYears > longest.years)) longest = { id: h.id, title, years: h.familyYears };
+        if (h.overThreshold) {
+            marriedIn.of++;
+            if (h.marriedIn.length) marriedIn.houses++;
+        }
+    });
+    const townNames = new Map<string, string>();
+    for (const [key, town] of towns) {
+        const name = mostUsed(town.names);
+        townNames.set(key, name);
+        // Each person once: one add per person of the town.
+        for (const id of town.people) t.add(key, name, [id]);
+    }
+    summary.towns = group === 'town' ? towns.size : new Set([...byId.values()].map(v => v.house.townKey)).size;
+    for (const id of scope) {
+        t.units++;
+        if (housed.has(id)) t.known++; else t.addNone([id]);
+    }
+    const table = t.table('houses');
+    for (const row of table.rows) {
+        const h = byId.get(row.key);
+        if (h) {
+            row.rank = h.rank;
+            row.house = { id: h.house.id, ...(h.house.period ? { period: { ...h.house.period } } : {}), no: houseLabel(h.house.text) };
+            continue;
+        }
+        const town = towns.get(row.key);
+        if (town) row.town = { key: row.key, name: townNames.get(row.key) ?? row.label, houses: town.houses };
+    }
+    return { ...table, houses: { ...(longest ? { longest } : {}), marriedIn, summary } };
+}
+
 /** The frequency table of a topic over the people of a scope (scopePersonIds). */
 export function statsTable(data: StromData, ids: readonly PersonId[], topic: StatsTopic, opts: StatsOptions, ctx: StatsContext): StatsTable {
     switch (topic) {
@@ -767,6 +871,7 @@ export function statsTable(data: StromData, ids: readonly PersonId[], topic: Sta
         case 'firstChildAge': return firstChildAgeRows(data, ids, ctx);
         case 'childrenPerCouple': return childrenPerCoupleRows(data, ids, ctx);
         case 'births': return birthRows(data, ids, opts, ctx);
+        case 'houses': return houseRows(data, ids, ctx, opts.houseGroup ?? 'house');
     }
 }
 
@@ -783,7 +888,7 @@ export function sortRows(rows: readonly StatsRow[], sort: StatsSort, lang: strin
     const by: (a: StatsRow, b: StatsRow) => number = sort === 'count'
         ? (a, b) => b.count - a.count || byName(a, b)
         : sort === 'name' ? byName
-            : (a, b) => a.order - b.order || byName(a, b);
+            : (a, b) => a.order - b.order || (a.rank ?? 0) - (b.rank ?? 0) || byName(a, b);
     return [...rows].sort((a, b) => Number(!!a.muted) - Number(!!b.muted) || by(a, b));
 }
 
@@ -818,6 +923,8 @@ export interface StatsCsvTexts {
     total: string;
     /** The rows are a search's matches: no "Not given" line. */
     searching?: boolean;
+    /** A column after the value (houses: the period, or a town's number of houses; spec 145 T9). */
+    extra?: { head: string; cell: (row: StatsRow) => string };
 }
 
 const BOM = '\uFEFF';
@@ -831,12 +938,14 @@ const BOM = '\uFEFF';
  * quoted, so "24,1" stays a number for a spreadsheet.
  */
 export function statsCsv(table: StatsTable, rows: readonly StatsRow[], t: StatsCsvTexts, lang: string): string {
-    const lines: string[][] = [[tableCsvField(t.desc)], t.head.map(tableCsvField)];
+    const extra = t.extra;
+    const withExtra = (cells: string[], value: string): string[] => extra ? [cells[0], value, ...cells.slice(1)] : cells;
+    const lines: string[][] = [[tableCsvField(t.desc)], withExtra(t.head.map(tableCsvField), extra ? tableCsvField(extra.head) : '')];
     for (const r of rows) {
         const share = rowShare(table, r);
-        lines.push([tableCsvField(r.label), String(r.count), share === null ? '' : shareText(share, lang)]);
+        lines.push(withExtra([tableCsvField(r.label), String(r.count), share === null ? '' : shareText(share, lang)], extra ? tableCsvField(extra.cell(r)) : ''));
     }
-    if (!t.searching && table.noneCount > 0) lines.push([tableCsvField(t.none), String(table.noneCount), '']);
-    lines.push([tableCsvField(t.total), String(table.units), '']);
+    if (!t.searching && table.noneCount > 0) lines.push(withExtra([tableCsvField(t.none), String(table.noneCount), ''], ''));
+    lines.push(withExtra([tableCsvField(t.total), String(table.units), ''], ''));
     return BOM + lines.map(l => l.join(';')).join('\r\n') + '\r\n';
 }

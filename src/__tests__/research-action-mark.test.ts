@@ -10,7 +10,7 @@ import {
     RESEARCH_LINK_ACTIONS, RESEARCH_LINK_MARKS, RESEARCH_ACTION_MARKS, researchLinkMark, researchUrlMark, researchSchemeUrl,
     RESEARCH_BRIDGE_ACTIONS, RESEARCH_BRIDGE_MARKS, researchBridgeMark, setResearchDeviceState, researchDeviceAllows,
     researchDeviceMark, deviceAllows, deviceActionOfBridgeWrite, noteResearchDeviceRefused, researchDeviceLinkAllows,
-    researchDeviceAgentLink, DEVICE_AGENT_START, DEVICE_AGENT_BRIDGE,
+    researchDeviceAgentLink, DEVICE_AGENT_START, DEVICE_AGENT_BRIDGE, houseImportLink, houseSearchLink, houseChatLink,
 } from '../research-link.js';
 import { researchActionLabel, researchBridgeActionLabel, researchBridgeAgentLabel, researchLinkFlags } from '../ui/research-open-mark.js';
 import { syncActionMark } from '../ui/research-sync-ui.js';
@@ -51,6 +51,40 @@ describe('the map of research actions to their marks', () => {
         expect(researchLinkMark('fixes')).toBe('terminal');
         expect(researchLinkMark('fixes', { fixPaid: true })).toBe('agent');
         expect(researchLinkMark('fixes', { fixPaid: true, fixDo: 'undo' })).toBe('terminal');
+    });
+
+    it('marks a house\'s history (spec 030 §2.10): asked for is the agent\'s, taking one\'s own research over only the terminal', () => {
+        expect(researchLinkMark('house')).toBe('agent');
+        expect(researchLinkMark('house', { houseDo: 'search' })).toBe('agent');
+        expect(researchLinkMark('house', { houseDo: 'import' })).toBe('terminal');
+        const link = houseImportLink(TREE)!;
+        expect(link).toBe(`strom-research://house?tree=${TREE}&do=import`);
+        expect(researchUrlMark(link)).toBe('terminal');
+        expect(researchLinkFlags(link)).toEqual({ research: true, ai: false });
+        expect(houseImportLink(TREE, 'strom-research-beta')).toBe(`strom-research-beta://house?tree=${TREE}&do=import`);
+        expect(houseImportLink('not a tree')).toBeNull();
+        expect(researchSchemeUrl('house', { tree: TREE })).toBeNull();
+        // Part 2 (§4.5): a house asked for — the terminal says the estimate, the agent works on a yes.
+        const search = houseSearchLink(TREE, 'belokamen|16', ['belokamen|4'])!;
+        expect(search).toBe(`strom-research://house?tree=${TREE}&house=belokamen%7C16&do=search&with=belokamen%7C4`);
+        expect(researchUrlMark(search)).toBe('agent');
+        expect(researchLinkFlags(search)).toEqual({ research: true, ai: true });
+        expect(researchSchemeUrl('house', { tree: TREE, houseDo: 'search' })).toBeNull();
+        expect(researchSchemeUrl('house', { tree: TREE, houseDo: 'import', house: 'belokamen|16' })).toBeNull();
+    });
+
+    it('marks talking a house over with the agent (spec 145 T2): AI + terminal, one house, no with', () => {
+        expect(researchLinkMark('house', { houseDo: 'chat' })).toBe('agent');
+        const chat = houseChatLink(TREE, 'belokamen|16')!;
+        expect(chat).toBe(`strom-research://house?tree=${TREE}&house=belokamen%7C16&do=chat`);
+        expect(researchUrlMark(chat)).toBe('agent');
+        expect(researchLinkFlags(chat)).toEqual({ research: true, ai: true });
+        expect(houseChatLink(TREE, 'belokamen|16', 'strom-research-beta')).toBe(`strom-research-beta://house?tree=${TREE}&house=belokamen%7C16&do=chat`);
+        // Always one house: a chat with `with` is refused, as is one without a house.
+        expect(researchSchemeUrl('house', { tree: TREE, house: 'belokamen|16', houseDo: 'chat', houseWith: ['belokamen|4'] })).toBeNull();
+        expect(researchSchemeUrl('house', { tree: TREE, houseDo: 'chat' })).toBeNull();
+        expect(houseChatLink(TREE, 'belokamen')).toBeNull();
+        expect(houseChatLink('not a tree', 'belokamen|16')).toBeNull();
     });
 
     it('marks the state block\'s actions by the link they launch', () => {
@@ -135,6 +169,21 @@ describe('the map of research actions to their marks', () => {
         expect(bulk).not.toContain('research-open-mark');
         expect(researchBridgeActionLabel(strings.verify.scan, 'fact-confirm')).toBe(strings.verify.scan);
         expect(researchBridgeActionLabel(strings.verify.stop, 'verify-stop')).toBe(strings.verify.stop);
+        // The story of a house (spec 145 T4): the agent writes it, its task on top of the queue, through the bridge.
+        expect(RESEARCH_BRIDGE_MARKS['house-story']).toBe('bridgeAgent');
+        const story = researchBridgeActionLabel(strings.houses.writeStory, 'house-story');
+        expect(story).toContain('research-ai-badge');
+        expect(story).not.toContain('research-open-mark');
+        // The tree check's AI part (spec 091 §3, §6): its run is the agent's through the bridge, the AI badge alone;
+        // stopping it and deciding a finding are the research's code: nothing.
+        expect(RESEARCH_BRIDGE_MARKS['health-run']).toBe('bridgeAgent');
+        const run = researchBridgeActionLabel(strings.health.startCheck, 'health-run');
+        expect(run).toContain('research-ai-badge');
+        expect(run).not.toContain('research-open-mark');
+        expect(RESEARCH_BRIDGE_MARKS['health-stop']).toBe('none');
+        expect(RESEARCH_BRIDGE_MARKS['audit-decide']).toBe('none');
+        expect(researchBridgeActionLabel(strings.health.runStop, 'health-stop')).toBe(strings.health.runStop);
+        expect(researchBridgeActionLabel(strings.health.fAccept, 'audit-decide')).toBe(strings.health.fAccept);
     });
 });
 
@@ -161,7 +210,8 @@ describe('on a device of the home network (spec 094 §6)', () => {
         for (const a of ['open', 'chat', 'work', 'places', 'history', 'story', 'review', 'sessions', 'experiment', 'setup',
             'update', 'fixes', 'doctor', 'seal', 'archive', 'finish', 'task', 'new', 'research', 'sync-undo', 'verify',
             'verify-bulk', 'material-sort', 'run-limit', 'read-document', 'devices', 'research-tools', 'tree-settings',
-            'load-version', 'direction-new', 'direction-work', 'conflict-agent'] as const) expect(researchDeviceAllows(a)).toBe(false);
+            'load-version', 'direction-new', 'direction-work', 'conflict-agent', 'house-story',
+            'health-run', 'health-stop', 'audit-decide'] as const) expect(researchDeviceAllows(a)).toBe(false);
         // A decision only once the gateway announces it in status.device.actions.
         for (const a of ['conflict', 'hypothesis', 'hypotheses', 'sync-undo-this'] as const) expect(researchDeviceAllows(a)).toBe(false);
         expect(deviceAllows('conflict', ['conflict.decide'])).toBe(true);

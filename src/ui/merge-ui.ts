@@ -54,6 +54,7 @@ import { lifeEventLabel } from '../person-sources.js';
 import { formatFlexDate } from '../dates.js';
 import { sharedEventMarkSvg } from '../icons.js';
 import { dialogScopeSource } from './search-scope-ui.js';
+import { guardEdit } from './browse-mode-ui.js';
 
 export const mergeUiMethods = uiModule({
     // ---- PENDING MERGES ----
@@ -243,6 +244,8 @@ export const mergeUiMethods = uiModule({
      * chosen (a possible duplicate the research takes for one person).
      */
     showPersonMergeDialog(keepId: PersonId, otherId?: PersonId): void {
+        // View mode (spec 153 §0): the tree does not change.
+        if (!guardEdit('edit')) return;
         const person = DataManager.getPerson(keepId);
         if (!person) return;
 
@@ -603,11 +606,11 @@ export const mergeUiMethods = uiModule({
         }
         if (this.dialogStack.length > 0) {
             const parentDialog = this.dialogStack[this.dialogStack.length - 1];
-            if (parentDialog === 'tree-validation-modal') {
+            if (parentDialog === 'tree-health-modal') {
                 // Back to the tree check it was opened from (it stays on the stack), redrawn: the pair may be one person now.
                 this.openDialogById(parentDialog);
-                const treeId = this.treeValidationOpenFor();
-                if (treeId) void this.refreshTreeValidationDialog(treeId);
+                const treeId = this.healthErrorsOpenFor();
+                if (treeId) void this.refreshHealthErrors(treeId);
                 return;
             }
             this.dialogStack.pop();

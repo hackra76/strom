@@ -213,7 +213,7 @@ describe('measure', () => {
 
 describe('content of the sectors (spec 118 §5)', () => {
     const placed = (o: Partial<Person> = {}) => person({
-        firstName: 'Ilsa', lastName: 'Quellmayer', gender: 'female', birthDate: '1888-11-22', deathDate: '1960-01-25',
+        firstName: 'Ilsa', lastName: 'Quellmoser', gender: 'female', birthDate: '1888-11-22', deathDate: '1960-01-25',
         birthPlace: 'Kessenau, okres Dolní Lhota', deathPlace: 'Tálov', ...o,
     });
 
@@ -239,7 +239,7 @@ describe('content of the sectors (spec 118 §5)', () => {
         setLanguage('cs');
         const l = fit(placed(), box(400, 80), { content: 'places' })!;
         expect(l.level).toBe(0);
-        expect(texts(l)).toEqual(['Ilsa Quellmayer', '* 22. 11. 1888 Kessenau', '† 25. 1. 1960 Tálov']);
+        expect(texts(l)).toEqual(['Ilsa Quellmoser', '* 22. 11. 1888 Kessenau', '† 25. 1. 1960 Tálov']);
         // The dates' rows as the years: lighter and smaller than the name.
         expect(l.rows.slice(1).every(r => !r.bold && r.fs < l.rows[0].fs)).toBe(true);
     });
@@ -278,7 +278,7 @@ describe('no text overflows its sector (spec 118 §5, large fans)', { timeout: 6
     /** A complete pedigree of `gens` rings, everybody with dates and places. */
     function pedigree(gens: number): StromData {
         const persons: Record<string, Person> = {};
-        const names = ['Laroulek', 'Quellmayer', 'Oberwaldenburger-Kreuzfeldt', 'Ostružník', 'Kvítek'];
+        const names = ['Laroulek', 'Quellmoser', 'Oberwaldenburger-Kreuzfeldt', 'Ostružník', 'Kvítek'];
         for (let n = 1; n < 2 ** (gens + 1); n++) {
             const g = Math.floor(Math.log2(n));
             const born = 2000 - 27 * g;
@@ -334,4 +334,75 @@ describe('no text overflows its sector (spec 118 §5, large fans)', { timeout: 6
             expect(outer.some(s => fitFanSectorLabel(s.person!, s, 0.6, { base: sizes.base, min: sizes.min, content: 'places', measure })?.label.level === 0)).toBe(false);
         });
     }
+});
+
+describe('an SVG file names every sector, below the print minimum where needed (1129)', () => {
+    const sizes = fanPrintSizes(0.26);
+    const FLOOR = 1;
+    const LINE = 1.18;
+    /** A complete pedigree of ten rings (fictional names, one double surname). */
+    function pedigree(gens: number): StromData {
+        const persons: Record<string, Person> = {};
+        const names = ['Laroulek', 'Zwirnhaber', 'Oberwaldenburger-Kreuzfeldt', 'Ostružník', 'Kvítek'];
+        for (let n = 1; n < 2 ** (gens + 1); n++) {
+            const born = 2000 - 27 * Math.floor(Math.log2(n));
+            persons[`a${n}`] = person({
+                id: `a${n}` as PersonId, gender: n === 1 || n % 2 === 0 ? 'male' : 'female',
+                firstName: n % 2 === 0 ? 'Bohumil Karel' : 'Anna', lastName: names[n % names.length],
+                parentIds: n < 2 ** gens ? [`a${2 * n}`, `a${2 * n + 1}`] as PersonId[] : [],
+                birthDate: `${born}-11-22`, deathDate: `${born + 60}-01-25`,
+            });
+        }
+        return { persons, partnerships: {} } as unknown as StromData;
+    }
+    const opts = (g: number, floor?: number) => ({
+        base: fanBaseSize(sizes, 'anc', g), min: sizes.min, yearsDrop: sizes.yearsDrop, measure, ...(floor != null ? { floor } : {}),
+    });
+    const d = pedigree(10);
+
+    for (const shape of ['half', 'full'] as const) {
+        it(`${shape} fan of ten rings at the poster's scale: every sector named, inside its box; the named ones as in print`, () => {
+            const model = buildFanModel(d, 'a1' as PersonId, { generations: 10, shape })!;
+            const ppu = 3;
+            let below = 0;
+            for (const s of model.sectors) {
+                const at = `a${s.ahnentafel}`;
+                const print = fitFanSectorLabel(s.person!, s, ppu, opts(s.generation));
+                const file = fitFanSectorLabel(s.person!, s, ppu, opts(s.generation, FLOOR));
+                expect(file, at).not.toBeNull();
+                // Print keeps what fits at its minimum; the file the same wherever print names the sector.
+                if (print) { expect(file, at).toEqual(print); continue; }
+                below++;
+                const r = file!;
+                expect(r.label.rows.every(row => row.fs >= FLOOR - 1e-9 && row.fs < sizes.min), at).toBe(true);
+                // No text past its box (so none over the neighbouring sector).
+                expect(Math.max(...r.label.rows.map(row => measure(row.text, row.fs, row.bold))), at).toBeLessThanOrEqual(r.box.len + 1e-6);
+                expect(r.label.rows.reduce((a, row) => a + row.fs * LINE, 0), at).toBeLessThanOrEqual(r.box.cross + 1e-6);
+                // At least the given name and the surname's initial where the ring is long enough.
+                expect(r.label.level, at).toBeLessThanOrEqual(6);
+            }
+            if (shape === 'half') expect(below).toBe(512 + 1024);
+        });
+    }
+
+    it('a short narrow box: the initials (or a cut surname), never nothing; nothing only below the floor', () => {
+        const p = person({ firstName: 'Bohumil', lastName: 'Oberwaldenburger' });
+        const s = { r1: 300, r2: 306, lo: 40, hi: 40.3 };
+        const ppu = 3;
+        expect(fitFanSectorLabel(p, s, ppu, opts(10))).toBeNull();
+        const r = fitFanSectorLabel(p, s, ppu, opts(10, FLOOR))!;
+        expect(r).not.toBeNull();
+        expect(r.label.level).toBeGreaterThanOrEqual(6);
+        expect(measure(r.label.rows[0].text, r.label.rows[0].fs, true)).toBeLessThanOrEqual(r.box.len + 1e-6);
+        // A sector thinner than the floor's line stays without text, its title says who it is.
+        expect(fitFanSectorLabel(p, { ...s, hi: 40.01 }, ppu, opts(10, FLOOR))).toBeNull();
+    });
+
+    it('prefers the given name and the surname\'s initial, smaller, to the initials', () => {
+        const p = person({ firstName: 'Jan', lastName: 'Laroulek' });
+        // Long enough for "Jan L." only well below the size at which "J. L." fits.
+        const s = { r1: 300, r2: 305, lo: 40, hi: 40.6 };
+        const r = fitFanSectorLabel(p, s, 3, opts(10, FLOOR))!;
+        expect(r.label.rows.map(x => x.text).join(' ')).toMatch(/^Jan/);
+    });
 });

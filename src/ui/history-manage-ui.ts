@@ -32,12 +32,14 @@ import {
 import { HISTORY_ALIGN_FEATURE, researchLinkMark } from '../research-link.js';
 import { historyKindSvg } from '../history-symbols.js';
 import { HISTORY_MANAGE_DIALOG_ID } from './history-ui.js';
+import { HISTORY_STEP_ACTION, satMainForward } from '../windows/window-sat-research.js';
 import { mapUndoBody } from './history-map-ui.js';
 import { uiModule } from './module.js';
 import { undoInToast } from './toast.js';
 import { historyOriginPendKey } from './history-kinds-ui.js';
 import { endPend, isPend, pendAttrs, pendRefusalHtml, pendStatusHtml, startPend, type PendRefusal } from './switch-pend.js';
 import { busyButtonHtml, busySpinHtml, runBusy } from './busy.js';
+import { guardEdit } from './browse-mode-ui.js';
 
 /**
  * A row's link in text ("Search again", "Map automatically", §5, 5b): its 12 px slot drawn from the start, so
@@ -175,6 +177,15 @@ export const historyManageMethods = uiModule({
      * (Settings, the person card); Close returns there.
      */
     openHistoryManage(opts: { tab?: ManageTab; place?: string; region?: string } = {}): void {
+        // A satellite with the main window open: the manager is the main window's (its bridge writes every row's
+        // step); it opens there, at the same tab, place or region, and the main window comes forward.
+        const main = satMainForward();
+        if (main) {
+            main.run(HISTORY_STEP_ACTION, {
+                step: 'manage', ...(opts.tab ? { tab: opts.tab } : {}), ...(opts.place ? { place: opts.place } : {}), ...(opts.region ? { region: opts.region } : {}),
+            }, true);
+            return;
+        }
         const modal = document.getElementById(HISTORY_MANAGE_DIALOG_ID);
         if (!modal) return;
         const reopen = modal.classList.contains('active');
@@ -212,6 +223,8 @@ export const historyManageMethods = uiModule({
 
     /** A menu or link opening it (string arguments for inline handlers). */
     openHistoryManageFrom(from: string): void {
+        // View mode (spec 153 §6): History of places is not offered (H4, H5).
+        if (!guardEdit('edit')) return;
         if (from === 'legend') this.closeLifelineHistoryPopups();
         if (from === 'hidden') this.openHistoryManage({ tab: 'hidden' });
         else this.openHistoryManage({ tab: 'regions' });
@@ -235,7 +248,8 @@ export const historyManageMethods = uiModule({
         const env: ManageEnv = {
             lang: lang(),
             features,
-            bridgeUp: !!status && !!ctx.base,
+            // A satellite: the main window's bridge, as the main window mirrors it.
+            bridgeUp: !!status && (!!ctx.base || ctx.viaMain),
             queue: ctx.queue,
             ...(status?.treeState ? { treeState: status.treeState } : {}),
             ...(status?.experiments ? { searchOn: status.experiments.history } : {}),
@@ -510,6 +524,13 @@ export const historyManageMethods = uiModule({
         return out;
     },
 
+    /** "Houses in this town (N) ›" of a place whose town has family houses (spec 030 §5): the Houses window on it. */
+    historyManageHousesLink(r: PlaceRow): string {
+        if (r.under) return '';
+        const n = this.townFamilyHouseCount(r.name);
+        return n ? `<button type="button" class="link hm-row-link hm-houses" data-hm="houses" data-key="${esc(r.key)}" data-town="${esc(r.name)}">${esc(strings.houses.familyHouses.townLink(n))}</button>` : '';
+    },
+
     historyManagePlaceRow(r: PlaceRow, group: string): string {
         const h = strings.history;
         const busy = view.busy.has(`place:${r.key}`);
@@ -532,6 +553,7 @@ export const historyManageMethods = uiModule({
             + (r.events !== null && group === 'all' ? `<span class="hm-p-count">${r.events}</span>` : '')
             + (assign ? `<button type="button" class="hm-assign" data-hm="assign" data-key="${esc(r.key)}">${esc(h.assign)}</button>` : '')
             + (find ? `<button type="button" class="link hm-row-link" data-hm="find" data-key="${esc(r.key)}">${esc(h.placeFind)}</button>` : '')
+            + this.historyManageHousesLink(r)
             + (actions.length ? `<button type="button" class="hm-dots" data-hm="menu" data-kind="place" data-key="${esc(r.key)}" aria-haspopup="menu" aria-expanded="false" aria-label="${esc(h.more)}"${rowBusyAttrs(busy)}>${rowDotsInner(busy)}</button>` : '')
             + '</div>'
             + (note ? this.historyManageNote(`place:${r.key}`, note) : '');
@@ -822,6 +844,7 @@ export const historyManageMethods = uiModule({
             case 'showAgain': this.historyManageShowAgain(key); return;
             case 'assign': this.historyManagePlaceHook('assign')?.(key); return;
             case 'find': this.historyManagePlaceHook('find')?.(key); return;
+            case 'houses': if (el.dataset.town) this.showTownHouses(el.dataset.town, HISTORY_MANAGE_DIALOG_ID); return;
             // Working from the click until the research answers (B192): one send however often it is asked.
             case 'placeAgain': void runBusy(el, () => this.historyPlaceSearchAgain(key), { label: strings.busy.sending, kind: 'write' }); return;
             case 'restoreHidden': this.historyManageRestoreHidden(Number(el.dataset.index)); return;

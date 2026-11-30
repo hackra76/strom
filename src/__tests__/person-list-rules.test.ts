@@ -39,7 +39,7 @@ function person(pid: string, firstName: string, lastName: string, gender: Person
 }
 
 /**
- * Four generations, all made up. Viktor Ostrovid + Ilsa Quellmayer have
+ * Four generations, all made up. Viktor Ostrovid + Ilsa Quellmoser have
  * Konstantin (a miller of Mlýnky) and Lena; Oskar Talvanen + Mira Fennimar
  * have Brita. Konstantin + Brita have Ada, Emil and little Pavla (died at 3).
  * Ada married Nils Brodwick, their son Tomas. Lena lives in Horní Vranice.
@@ -49,7 +49,7 @@ function family(): StromData {
     const res = (place: string) => ({ id: `r-${place}`, type: 'residence', place }) as unknown as NonNullable<Person['events']>[number];
     const persons: Record<string, Person> = {
         viktor: person('viktor', 'Viktor', 'Ostrovid', 'male', { birthDate: '1800', deathDate: '1850', birthPlace: 'Vrbatín', partnerships: [uid('u1')], childIds: [id('konst'), id('lena')] }),
-        ilsa: person('ilsa', 'Ilsa', 'Quellmayer', 'female', { birthDate: '~1805', deathDate: '1870', partnerships: [uid('u1')], childIds: [id('konst'), id('lena')] }),
+        ilsa: person('ilsa', 'Ilsa', 'Quellmoser', 'female', { birthDate: '~1805', deathDate: '1870', partnerships: [uid('u1')], childIds: [id('konst'), id('lena')] }),
         oskar: person('oskar', 'Oskar', 'Talvanen', 'male', { birthDate: '1810', partnerships: [uid('u2')], childIds: [id('brita')] }),
         mira: person('mira', 'Mira', 'Fennimar', 'female', { partnerships: [uid('u2')], childIds: [id('brita')] }),
         konst: person('konst', 'Konstantin', 'Ostrovid', 'male', {
@@ -361,6 +361,24 @@ describe('§8 the rule in words', () => {
         setLanguage(lang);
         expect(customLabel({ v: 1, root })).toBe(text);
         expect(listRuleLabel({ id: 'l', name: 'L', dynamic: false, sort: 'old', updated: '', custom: { v: 1, root, auto: true } })).toBe(text);
+    });
+});
+
+describe('§8 the words of an except and of a family one way', () => {
+    // An except in its own case (cs "kromě žijících", not "kromě žijící"); no "0 generations up" for a family only down.
+    const root: RuleGroup = all(
+        fam('j', { personName: 'Jorun Talvanen', up: 0, down: 2, spouses: 'spouses' }),
+        not(cond({ t: 'cond', c: 'alive', p: { value: 'living' } })),
+        not(cond({ t: 'cond', c: 'gender', p: { value: 'male' } })),
+    );
+    it.each([
+        ['cs', 'Rodina: Jorun Talvanen, 2 generace dolů a manžely · kromě žijících nebo mužů'],
+        ['en', 'Family: Jorun Talvanen, 2 generations down and spouses · except the living or men'],
+        ['de', 'Familie: Jorun Talvanen, 2 Generationen nach unten und Ehepartnern · außer Lebenden oder Männern'],
+        ['pl', 'Rodzina: Jorun Talvanen, 2 pokolenia w dół i małżonkami · oprócz żyjących lub mężczyzn'],
+    ] as const)('%s', (lang, text) => {
+        setLanguage(lang);
+        expect(customLabel({ v: 1, root })).toBe(text);
     });
 });
 

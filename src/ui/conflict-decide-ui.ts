@@ -12,7 +12,9 @@
 import { activatedElement } from './busy.js';
 import { startTreeLoad, currentTreeLoad, countGedcomPersons, type TreeLoadRun } from './tree-load-progress.js';
 import { keepTableViews } from '../table-views-data.js';
+import { keepHouses } from '../houses.js';
 import { researchActionLabel } from './research-open-mark.js';
+import { showcaseOffAttrs } from './sample-why.js';
 import { DataManager } from '../data.js';
 import { TreeManager } from '../tree-manager.js';
 import { strings, getCurrentLanguage } from '../strings.js';
@@ -21,7 +23,7 @@ import { FactPart, PartnershipId, PersonId, ResearchConflict, ResearchConflictVa
 import { formatFlexDate } from '../dates.js';
 import { parseGedcom, convertToStrom } from '../ged-parser.js';
 import {
-    researchConflictRef, ResearchConflictTake, ResearchHeader, parseLiveBridge, readResearchHeader, stabilizeIds, keepContacts, keepEventShares, keepTitles, keepMarriedSurname, keepSurnameVariants, keepLineageOverrides, researchHasTitles,
+    researchConflictRef, ResearchConflictTake, ResearchHeader, parseLiveBridge, readResearchHeader, stabilizeIds, keepContacts, keepEventShares, keepTitles, keepMarriedSurname, keepMarriageOrder, keepSurnameVariants, keepLineageOverrides, researchHasTitles,
     researchLinkMark, researchPersonRef,
 } from '../research-link.js';
 import { keepImports } from '../import-origin.js';
@@ -40,6 +42,7 @@ import {
 import { readResearchTreeFile, researchDateLabel } from './research-ui.js';
 import { researchSendMode } from './research-sync-ui.js';
 import { uiModule } from './module.js';
+import { personResearchArgs, satMainForward } from '../windows/window-sat-research.js';
 
 const DIALOG_ID = 'person-research-modal';
 
@@ -128,7 +131,7 @@ export const conflictDecideMethods = uiModule({
         const sendFirst = (!state || state.kind === 'error') && mode !== 'none' && this.researchConflictSendFirst(personId, c);
         return conflictCardView({
             mode, state, sendFirst,
-            links: this.researchLinkAvailable('conflict') && this.personResearchRef(personId) !== null,
+            links: this.researchLinkAvailable('conflict') && this.personConflictRef(personId) !== null,
             noAgent: this.activeResearchNoAgent(),
         });
     },
@@ -250,7 +253,7 @@ export const conflictDecideMethods = uiModule({
             notice = `
                 <div class="prc-notice prc-notice--${n.tone}" role="status">
                     <span class="prc-notice-text">${esc(text)}</span>${n.action ? `
-                    <button type="button" class="prc-notice-action" data-notice-action="${n.action}" data-focus="notice">${researchActionLabel(label, n.action === 'decide' ? researchLinkMark('conflict', { conflictDo: 'decide' }) : 'none')}</button>` : ''}
+                    <button type="button" class="prc-notice-action" data-notice-action="${n.action}" data-focus="notice"${n.action === 'decide' ? showcaseOffAttrs('conflict', label) : ''}>${researchActionLabel(label, n.action === 'decide' ? researchLinkMark('conflict', { conflictDo: 'decide' }) : 'none')}</button>` : ''}
                 </div>`;
         }
 
@@ -294,7 +297,10 @@ export const conflictDecideMethods = uiModule({
                         ? `<i class="busy-spin" aria-hidden="true"></i>${esc(k.busy)}`
                         : esc(keepWords ?? (which === 'user' ? k.keep : k.take))}</button>`;
                 } else if (view.choices === 'links') {
-                    choice = `<button type="button" class="prc-choice" data-conflict="${esc(id)}" data-do="decide" data-take="${which}" data-focus="choice-${which}"${off ? ' disabled' : ''}${view.notes ? ` aria-describedby="${noteId}"` : ''}>${researchActionLabel(keepWords ?? (which === 'user' ? k.keepLink : k.takeLink), researchLinkMark('conflict', { conflictDo: 'decide' }))}</button>`;
+                    const label = keepWords ?? (which === 'user' ? k.keepLink : k.takeLink);
+                    // The showcase (spec 143 K4.1): greyed with its mark, a click says why.
+                    const sc = showcaseOffAttrs('conflict', label, view.notes ? noteId : '');
+                    choice = `<button type="button" class="prc-choice" data-conflict="${esc(id)}" data-do="decide" data-take="${which}" data-focus="choice-${which}"${sc || `${off ? ' disabled' : ''}${view.notes ? ` aria-describedby="${noteId}"` : ''}`}>${researchActionLabel(label, researchLinkMark('conflict', { conflictDo: 'decide' }))}</button>`;
                 }
                 const note = !kind && view.notes && view.choices !== 'none'
                     ? `<p class="prc-note" id="${noteId}">${esc(which === 'user' ? (devices ? k.keepNoteFrom(devices.user, devices.research) : k.keepNote) : this.researchConflictTakeNote(c, devices))}</p>` : '';
@@ -339,8 +345,8 @@ export const conflictDecideMethods = uiModule({
         const toAgent = view.agent;
         const links = view.researchLinks || toAgent ? `
             <div class="person-research-conflict-actions prc-links">${view.researchLinks ? `
-                <button type="button" class="link-button" data-conflict="${esc(id)}" data-do="decide" data-focus="link-decide">${researchActionLabel(r.decide, researchLinkMark('conflict', { conflictDo: 'decide' }))}</button>` : ''}${toAgent ? `
-                <button type="button" class="link-button person-research-agent" data-conflict="${esc(id)}" data-do="agent" data-focus="link-agent"
+                <button type="button" class="link-button" data-conflict="${esc(id)}" data-do="decide" data-focus="link-decide"${showcaseOffAttrs('conflict', r.decide)}>${researchActionLabel(r.decide, researchLinkMark('conflict', { conflictDo: 'decide' }))}</button>` : ''}${toAgent ? `
+                <button type="button" class="link-button person-research-agent" data-conflict="${esc(id)}" data-do="agent" data-focus="link-agent"${showcaseOffAttrs('conflict-agent', r.leaveToAgent)}
                     aria-label="${esc(`${r.leaveToAgent}, ${r.aiBadge}, ${r.opensInResearchSr}`)}">${researchActionLabel(r.leaveToAgent, researchLinkMark('conflict', { conflictDo: 'agent' }), { sr: false })}</button>` : ''}
             </div>` : '';
 
@@ -408,6 +414,14 @@ export const conflictDecideMethods = uiModule({
      * deciding (a second ask meanwhile does nothing), then the answer.
      */
     async decideResearchConflict(personId: PersonId, conflictId: string, take: ResearchConflictTake): Promise<void> {
+        // A window of its own (no bridge here): the edit form's panel leads to the conflict's card in the main
+        // window, decided there through its bridge (the main window forward).
+        const main = satMainForward();
+        if (main) {
+            this.closeResearchConflictPanel({ focus: false });
+            main.run('person-research', personResearchArgs(personId, { conflict: conflictId }), true);
+            return;
+        }
         if (this.researchConflictCardState(conflictId)?.kind === 'busy') return;
         const c = this.researchConflictsShown(personId).find(x => researchConflictRef(x.id) === conflictId);
         if (!c) return;
@@ -732,7 +746,7 @@ export const conflictDecideMethods = uiModule({
         const link = this.researchSyncLink()?.link;
         const here = DataManager.getData();
         const features = link ? this.researchStatusOf(link.id)?.features : null;
-        return stabilizeIds(keepContacts(keepEventShares(keepTableViews(keepImports(keepLineageOverrides(keepSurnameVariants(keepMarriedSurname(keepTitles(data, here, features, researchHasTitles(link, features)), here, features), here), here), here, features), here), here, features), here, features), here);
+        return stabilizeIds(keepHouses(keepContacts(keepEventShares(keepTableViews(keepImports(keepLineageOverrides(keepSurnameVariants(keepMarriageOrder(keepMarriedSurname(keepTitles(data, here, features, researchHasTitles(link, features)), here, features), here, features), here), here), here, features), here), here, features), here, features), here), here);
     },
 
     /** A card's notice action: try the same side again, send the tree, load the research's version, decide in the research. */

@@ -7,7 +7,7 @@ const notWrittenPl = (n: number): string =>
 /** Polish past-tense ending by sex: '' (man), 'a' (woman), '(a)' (not given). */
 const sexEndPl = (sex: string | undefined): string => sex === 'female' ? 'a' : sex === 'male' ? '' : '(a)';
 
-export const plPart2: Pick<StringsType, 'crop' | 'portrait' | 'importImages' | 'imageViewer' | 'attachments' | 'duplicates' | 'minimap' | 'legend' | 'bulk'
+export const plPart2: Pick<StringsType, 'crop' | 'portrait' | 'importImages' | 'outputWebPhotos' | 'outputHouseLocation' | 'imageViewer' | 'attachments' | 'duplicates' | 'minimap' | 'legend' | 'bulk'
     | 'name' | 'person' | 'titles' | 'spacing' | 'marriageOrder' | 'genLabels' | 'branchColors' | 'tour' | 'anniversaries' | 'releaseNotes'
     | 'familyWizard' | 'pwa' | 'fileAccess' | 'sync' | 'researchUpdate' | 'researchImages' | 'treeSettings' | 'media'
     | 'mediaQueue' | 'batch'> = {
@@ -79,6 +79,35 @@ export const plPart2: Pick<StringsType, 'crop' | 'portrait' | 'importImages' | '
     },
 
     // Import filter: leave images out
+    // House location in outputs (spec 145 T10): Settings › Data and privacy, and each output's switch.
+    outputHouseLocation: {
+        setting: 'Położenie domów w wynikach',
+        show: 'Pokaż',
+        hide: 'Ukryj',
+        settingHint: 'Zapisana strona domu, księga rodu, strony rodzinne, prezent i eksport HTML pokazują, gdzie stoją domy: wycinki mapy, współrzędne i odnośniki do innych map. Każdy z nich może to zmienić. Dom z ręcznie ukrytym położeniem pozostaje bez niego.',
+        switch: 'Położenie i mapa domu',
+        switchHint: 'Wycinki warstw mapy jako obrazy w pliku, punkt, współrzędne i odnośniki do innych map; wyłączone: tylko miejscowość.',
+        housesSwitch: 'Położenie i mapa domów',
+        housesSwitchHint: 'Wycinek dzisiejszej mapy z punktem każdego domu, współrzędne i pewność dopasowania numeru; wyłączone: tylko miejscowość. Dom z ręcznie ukrytym położeniem pozostaje bez niego.',
+        dataSwitchHint: 'Współrzędne domów trafiają do pliku; wyłączone: tylko miejscowość. Dom z ręcznie ukrytym położeniem pozostaje bez nich.',
+        handHidden: 'Położenie domu jest ukryte ręcznie; plik poda tylko miejscowość.',
+    },
+
+    // Web photos in outputs (spec 145 T8, 1129): the houses' and towns' pictures put into the saved file, loaded from the web or only linked.
+    outputWebPhotos: {
+        setting: 'Zdjęcia z internetu w wynikach',
+        embed: 'Osadź w pliku',
+        load: 'Wczytaj z internetu',
+        link: 'Tylko odnośnik',
+        settingHint: 'Zapisana strona domu, księga rodzinna i strony rodzinne pokazują zdjęcia domów i miejscowości na wolnej licencji. Osadź w pliku: pobierane przy zapisie (ok. 800 px), więc widać je także bez internetu; zdjęcie, którego nie udało się pobrać, wczytuje się z internetu. Wczytaj z internetu: wczytują się przy otwarciu pliku; bez internetu zostaje podpis z odnośnikiem. Tylko odnośnik: podpis i odnośnik.',
+        bookSwitch: 'Zdjęcia domów z internetu',
+        // The saved house page's dialog (spec 151 §7): the switch's hint.
+        fileHint: 'Wczytują się przy otwarciu pliku; bez internetu zostaje podpis z odnośnikiem.',
+        // The same with Embed in file (1129).
+        fileHintEmbed: 'Przy zapisie trafiają do pliku; zdjęcie, którego nie udało się pobrać, wczytuje się z internetu przy otwarciu pliku.',
+        bookSwitchHint: 'Włączone: zdjęcia domów i miejscowości na wolnej licencji trafiają do zapisanego pliku (z opcją Wczytaj z internetu lub gdy pobranie się nie uda, wczytują się z internetu; bez internetu zostaje podpis z odnośnikiem). Wyłączone: tylko podpis i odnośnik. To samo ustawienie jest w Ustawieniach → Dane.',
+    },
+
     importImages: {
         label: 'Importuj obrazy (wycinki, załączniki, zdjęcia)',
         size: (mb: string) => `≈ ${mb} MB`,
@@ -201,6 +230,21 @@ export const plPart2: Pick<StringsType, 'crop' | 'portrait' | 'importImages' | '
     // The marriage-order pill in the dense spacing: the marriage's number only (the bubble says it all)
     marriageOrder: {
         short: (n: number) => `∞ ${n}`,
+        // The order of a person's marriages set by hand (spec 152)
+        title: 'Kolejność małżeństw',
+        dialogTitle: (name: string) => `Kolejność małżeństw: ${name}`,
+        stateAuto: 'Kolejność: według dat',
+        stateManual: 'Kolejność: ułożona ręcznie',
+        byDates: 'Według dat',
+        moveUp: (name: string) => `Przesuń w górę: ${name}`,
+        moveDown: (name: string) => `Przesuń w dół: ${name}`,
+        position: (name: string, n: number, m: number) => `${name}: ${n}. z ${m}`,
+        clash: 'Kolejność nie zgadza się z datami ślubów.',
+        clashPage: 'Małżeństwa ułożone ręcznie · Kolejność nie zgadza się z datami ślubów.',
+        clashDetail: (later: { n: number; partner: string; when: string }, earlier: { n: number; partner: string; when: string }, more: number) =>
+            `${later.n}. ${later.partner} (${later.when}) dopiero po ${earlier.n}. ${earlier.partner} (${earlier.when})${more > 0 ? ` … i jeszcze ${more}` : ''}`,
+        endFrom: (y: string) => `koniec ${y}`,
+        added: 'Dodano na koniec ręcznie ułożonej kolejności.',
     },
 
     // Sticky generation labels
@@ -793,8 +837,6 @@ export const plPart2: Pick<StringsType, 'crop' | 'portrait' | 'importImages' | '
         handoffFamilies: (n: number) => plPl(n, 'rodzina', 'rodziny', 'rodzin'),
         handoffSources: (n: number) => plPl(n, 'źródło', 'źródła', 'źródeł'),
         handoffCounts: (p: number, f: number, s: number) => `${nPl(p, 'osoba', 'osoby', 'osób')} · ${nPl(f, 'rodzina', 'rodziny', 'rodzin')} · ${nPl(s, 'źródło', 'źródła', 'źródeł')}`,
-        trialTag: 'okres próbny',
-        trialSentence: 'Badanie działa w okresie próbnym. Aplikacja przed każdym wczytaniem jego wersji zapisuje kopię zapasową. Dla bezpieczeństwa warto od czasu do czasu wyeksportować wszystkie drzewa.',
         principles: ['Główne jest drzewo w aplikacji.', 'Badanie ma własną kopię.', 'To, czego badanie nie zapisze, jest zawsze widoczne.'],
         effectAgent: 'Badanie zapisuje zmiany. Zmiana danej popartej zapisem staje się sprzecznością do rozstrzygnięcia.',
         effectReview: 'Zmiany są zapisywane w badaniu dopiero po potwierdzeniu.',
@@ -1005,6 +1047,14 @@ export const plPart2: Pick<StringsType, 'crop' | 'portrait' | 'importImages' | '
         doneTextUnsortedLater: 'Pliki czekają w Materiałach nieuporządkowane. Agent uporządkuje je tylko na żądanie: „Uporządkuj agentem…” w Materiałach.',
         openInResearch: 'Otwórz paczkę w badaniu',
         doneToast: (n: string, k: number, e: number) => `Paczka „${n}” jest w badaniu: przyjęto ${k}${e ? `, odrzucono ${e}` : ''}.`,
+        // A batch with nothing new: the files were in the research already (1128).
+        hadTitle: 'Już w Materiałach',
+        hadOne: (t: string) => `Ten plik jest już w Materiałach: „${t}”.`,
+        hadMany: (n: number) => n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 10 || n % 100 >= 20) ? `Te ${n} pliki są już w Materiałach:` : `Tych ${n} plików jest już w Materiałach:`,
+        hadQuote: (t: string) => `„${t}”`,
+        hadMore: (n: number) => `… i ${n} więcej`,
+        hadHouse: (h: string, n: number) => n === 1 ? `Dołączony do domu ${h}.` : `Dołączone do domu ${h}.`,
+        hadHouseFailed: (h: string, why: string) => `To, co badanie już miało, nie jest dołączone do domu ${h}: ${why}`,
         summary: 'Podsumowanie',
         sendingTitle: (n: string) => `Wysyłanie paczki „${n}”`,
         sendingSub: (k: number, n: number) => `${k} z ${n} · karta musi pozostać otwarta`,

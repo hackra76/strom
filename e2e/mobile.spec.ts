@@ -199,7 +199,8 @@ test('the "More" sheet (menu 1020 §7): Undo|Redo tiles, content, For the family
     const rows = (await sheet.locator('.bottom-sheet-items > .bottom-sheet-item:not(.bottom-sheet-storage-row)').allInnerTexts()).map(t => t.replace(/\s+/g, ' ').trim());
     // "Ancestor research · New" only while it is new (menu 1020 §1.1); seen here: in the tree's sheet.
     // The window's selection under the View tiles in every tree (spec 098 §10).
-    expect(rows).toEqual(['Anniversaries', 'Lists of people', 'Export…', 'For the family ›', 'Selection No selection ›', 'Full screen', 'Tree: My Family Tree ›', 'Add family…']);
+    // View mode's row with its description right under Undo | Redo (spec 153 §9).
+    expect(rows).toEqual(['View mode The tree read-only: no editing, checks or research actions.', 'Anniversaries', 'Lists of people', 'Export…', 'For the family ›', 'Selection No selection ›', 'Full screen', 'Tree: My Family Tree ›', 'Add family…']);
     await expect(pairs.nth(1)).toHaveAttribute('aria-label', 'View');
     await expect(pairs.nth(1).locator('.bottom-sheet-item')).toHaveText(['Fan', 'Map', 'Timeline', 'Statistics']);
     await expect(pairs.nth(2).locator('.bottom-sheet-item')).toHaveText(['Settings', 'How Strom works', 'About Strom']);
@@ -217,7 +218,7 @@ test('the "More" sheet (menu 1020 §7): Undo|Redo tiles, content, For the family
     await expect(sub).toBeVisible();
     await expect(sub.locator('.sheet-subhead-title')).toHaveText('For the family');
     // Materials head the page on a phone (the desktop has them beside For the family ›).
-    await expect(sub.locator('.bottom-sheet-items .bottom-sheet-item')).toHaveText([/^Materials\s*0$/, 'Family book', 'Family pages', 'Pages for the whole tree', 'Poster…', 'Slideshow (TV)']);
+    await expect(sub.locator('.bottom-sheet-items .bottom-sheet-item')).toHaveText(['Give a family tree…', /^Materials\s*0$/, 'Family book', 'Family pages', 'Pages for the whole tree', 'Poster…', 'Slideshow (TV)']);
     await expect(sheet.locator(':scope > .bottom-sheet-items')).toBeHidden();
     await sub.locator('.sheet-back').tap();
     await expect(sub).toHaveCount(0);
@@ -232,7 +233,7 @@ test('the "More" sheet (menu 1020 §7): Undo|Redo tiles, content, For the family
 
 test('More: Family book, Poster…, Slideshow, Settings and Import… are all within reach on a phone', async ({ page }) => {
     await openApp(page);
-    await page.getByRole('button', { name: 'Try a sample tree' }).click();
+    await page.getByRole('button', { name: 'Try the small sample' }).click();
     await expect(page.locator('.person-card').first()).toBeVisible();
     const more = async () => {
         await page.locator('#bb-view-more').tap();
@@ -277,6 +278,13 @@ test.describe('More on a small phone and held sideways', () => {
         const sheet = page.locator('.bottom-sheet-menu');
         await expect(sheet).toBeVisible();
         await expect.poll(() => sheet.evaluate(el => el.scrollHeight - el.clientHeight)).toBeLessThanOrEqual(1);
+        // View mode (spec 153 §9) has no height for a row here: one 44px tile beside Full screen, its description
+        // for assistive technology only.
+        const browse = sheet.locator('.bottom-sheet-pair:has(#sheet-fullscreen) > #sheet-browse');
+        await expect(browse).toBeVisible();
+        expect(Math.round((await browse.boundingBox())!.height)).toBe(44);
+        await expect(browse.locator('.bottom-sheet-sub')).toHaveText('The tree read-only: no editing, checks or research actions.');
+        expect(await browse.locator('.bottom-sheet-sub').evaluate(el => el.getBoundingClientRect().width)).toBeLessThanOrEqual(1);
     });
 
     test('360 × 640: no row runs past the sheet\'s right edge, the Tree row sits evenly inside', async ({ page }) => {
@@ -301,6 +309,7 @@ test.describe('More on a small phone and held sideways', () => {
         await openApp(page);
         await createFirstPerson(page, 'Jan', 'Novak');
         await page.locator('#bb-view-more').tap();
+        await moreSidewaysFits(page);
         const sheet = page.locator('.bottom-sheet-menu');
         await expect(sheet).toBeVisible();
         await expect(sheet.locator(':scope > .bottom-sheet-items')).toHaveCSS('display', 'grid');
@@ -318,9 +327,95 @@ test.describe('More on a small phone and held sideways', () => {
         await expect(sheet.locator('.bottom-sheet-pair[aria-label="View"] .bottom-sheet-item'))
             .toHaveText(['Fan', 'Map', 'Timeline', 'Statistics', 'Full screen', /^Selection\s*No selection\s*›$/]);
         await expect(sheet.locator(':scope > .bottom-sheet-items > .more-rod-row')).toHaveCount(0);
+        // View mode (spec 153 §9) closes the Undo | Redo line.
+        const browse = (await page.locator('#sheet-browse').boundingBox())!;
+        expect(Math.abs(browse.y - undo.y)).toBeLessThan(2);
+        expect(browse.x).toBeGreaterThan(redo.x + redo.width - 1);
         await expect.poll(() => sheet.evaluate(el => el.scrollHeight - el.clientHeight)).toBeLessThanOrEqual(1);
     });
+
+    // German has the longest names (menu 1020 §7): "So funktioniert Strom" on one line, no scrolling (153).
+    test('640 × 360 sideways in German: Settings · How Strom works · About on one 44px line, no scrolling', async ({ page }) => {
+        await page.setViewportSize({ width: 640, height: 360 });
+        await openApp(page);
+        await createFirstPerson(page, 'Jan', 'Novak');
+        await page.evaluate(() => window.Strom.UI.setLanguage('de' as never));
+        await page.locator('#bb-view-more').tap();
+        await moreSidewaysFits(page);
+        await expect(page.locator('#sheet-help')).toHaveText('So funktioniert Strom');
+    });
+
+    // The first level without scrolling held sideways in every language (menu 1020 §7, 153): at 568 × 320 it ran
+    // 37 px over with the storage row; there Anniversaries · Lists of people · Export… · For the family › are four
+    // tiles of one line. A birthday in two days puts the count beside "Anniversaries" (fixed clock, mid-afternoon).
+    for (const [w, h] of [[568, 320], [640, 360]] as const) {
+        for (const lang of ['en', 'cs', 'de', 'pl'] as const) {
+            test(`${w} × ${h} sideways in ${lang}: the first level without scrolling, every name whole on one line`, async ({ page }) => {
+                await page.clock.setFixedTime(new Date(2026, 5, 15, 14, 30));
+                await page.setViewportSize({ width: w, height: h });
+                await openApp(page);
+                await createFirstPerson(page, 'Jan', 'Novak', { birthDate: '1952-06-17' });
+                await page.evaluate((l) => window.Strom.UI.setLanguage(l as never), lang);
+                await page.locator('#bb-view-more').tap();
+                const sheet = page.locator('.bottom-sheet-menu');
+                await expect(sheet).toBeVisible();
+                await expect.poll(() => sheet.evaluate(el => getComputedStyle(el).transform)).toMatch(/^(none|matrix\(1, 0, 0, 1, 0, 0\))$/);
+                await expect(sheet.locator('.bottom-sheet-storage-row')).toBeVisible();
+                await expect(sheet.locator('#sheet-ann .tree-switcher-badge')).toHaveText('1');
+                await expect.poll(() => sheet.evaluate(el => el.scrollHeight - el.clientHeight)).toBeLessThanOrEqual(1);
+                const faults = await sheet.evaluate(el => {
+                    const box = el.getBoundingClientRect();
+                    const out: string[] = [];
+                    const items = [...el.querySelectorAll<HTMLElement>('.bottom-sheet-item')].filter(i => i.getClientRects().length > 0);
+                    for (const i of items) {
+                        const r = i.getBoundingClientRect();
+                        const name = i.id || (i.textContent ?? '').trim();
+                        if (r.left < box.left - 0.5 || r.right > box.right + 0.5 || r.bottom > box.bottom + 0.5) out.push(`${name}: outside`);
+                        // (The selection's value ends in "…" by design: its tile is measured by the edges only.)
+                        if (i.id !== 'sheet-rod' && i.scrollWidth > i.clientWidth + 1) out.push(`${name}: runs over by ${i.scrollWidth - i.clientWidth}`);
+                        const label = i.querySelector<HTMLElement>(':scope > .bottom-sheet-label');
+                        if (!label) continue;
+                        const line = parseFloat(getComputedStyle(label).lineHeight) || 18;
+                        if (label.getBoundingClientRect().height > line * 1.5) out.push(`${name}: wraps`);
+                        if (label.scrollWidth > label.clientWidth + 1) out.push(`${name}: cut by ${label.scrollWidth - label.clientWidth}`);
+                    }
+                    const rects = items.map(i => i.getBoundingClientRect());
+                    for (let a = 0; a < rects.length; a++) {
+                        for (let b = a + 1; b < rects.length; b++) {
+                            const p = rects[a], q = rects[b];
+                            if (items[a].contains(items[b]) || items[b].contains(items[a])) continue;
+                            if (p.left < q.right - 0.5 && q.left < p.right - 0.5 && p.top < q.bottom - 0.5 && q.top < p.bottom - 0.5) {
+                                out.push(`${items[a].id || items[a].textContent?.trim()} over ${items[b].id || items[b].textContent?.trim()}`);
+                            }
+                        }
+                    }
+                    return out;
+                });
+                expect(faults).toEqual([]);
+                // The four on one line held this short; two by two where the sheet has the height.
+                const ys = await Promise.all(['#sheet-ann', '#sheet-lists', '#sheet-export', '#sheet-family']
+                    .map(async id => Math.round((await page.locator(id).boundingBox())!.y)));
+                expect(new Set(ys).size).toBe(h < 360 ? 1 : 2);
+            });
+        }
+    }
 });
+
+/** More held sideways, slid in: no scrolling, the Settings line one 44px row with no tile past the sheet. */
+async function moreSidewaysFits(page: Page): Promise<void> {
+    const sheet = page.locator('.bottom-sheet-menu');
+    await expect(sheet).toBeVisible();
+    await expect.poll(() => sheet.evaluate(el => getComputedStyle(el).transform)).toMatch(/^(none|matrix\(1, 0, 0, 1, 0, 0\))$/);
+    await expect.poll(() => sheet.evaluate(el => el.scrollHeight - el.clientHeight)).toBeLessThanOrEqual(1);
+    const tiles = await sheet.evaluate(el => {
+        const box = el.getBoundingClientRect();
+        return ['#sheet-settings', '#sheet-help', '#sheet-about'].map(id => {
+            const r = el.querySelector(id)!.getBoundingClientRect();
+            return { y: Math.round(r.y), h: Math.round(r.height), inside: r.right <= box.right + 0.5 };
+        });
+    });
+    for (const t of tiles) expect(t).toEqual({ y: tiles[0].y, h: 44, inside: true });
+}
 
 /** Each word of a tile's name narrower than the name's box: no word broken inside the tile. */
 async function tileWordsFit(tile: Locator): Promise<{ text: string; fits: boolean; lines: number; overflow: number }> {

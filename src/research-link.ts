@@ -23,6 +23,7 @@ import { ReadAccepts, LiveRead, READ_FEATURE, sanitizeReadAccepts, sanitizeReads
 import { readAgainSaid, waitingProposalsSaid, type ReadSourceProposal, type ReadSourceState } from './research-read-task.js';
 import { READ_CHOICES_NOW_FEATURE, READ_CHOOSE_FEATURE } from './read-choices.js';
 import { verifyStatusSaid, type LiveVerifyStatus } from './research-verify.js';
+import { parseHealthStatus, type HealthStatus } from './research-health-ai.js';
 import { researchPersonRef, researchFamilyRef, personResearchRef, familyResearchRef, confirmationEdits } from './verify.js';
 import { TASKS_AUDIT_FEATURE, sanitizeWaitingAudit, type WaitingAudit } from './research-audit.js';
 import { HISTORY_KINDS, isHistoryKind, parseHistoryKindList, type HistoryKind } from './history.js';
@@ -62,7 +63,7 @@ export const RESEARCH_LINK_ACTIONS = [
     'send', 'excerpt', 'app', 'open', 'chat', 'task', 'review', 'research',
     'new', 'update', 'sessions', 'conflict', 'story', 'sync-undo', 'setup', 'live',
     'direction', 'finish', 'media', 'archive', 'seal', 'experiment', 'history', 'fixes', 'doctor', 'places',
-    'history-kinds', 'history-align', 'hypothesis', 'hypotheses', 'work', 'book',
+    'history-kinds', 'history-align', 'hypothesis', 'hypotheses', 'work', 'book', 'house',
 ] as const;
 export type ResearchLinkAction = typeof RESEARCH_LINK_ACTIONS[number];
 
@@ -99,6 +100,10 @@ export const RESEARCH_LINK_MARKS: Readonly<Record<ResearchLinkAction, ResearchAc
     // Work on the queue (spec 052 §5): the terminal shows what runs and starts the agent's sessions on a yes;
     // "Process now" after a try of the verification (`do=tasks&task=`, spec 065 K7.2) the same.
     work: 'agent',
+    // A house's history (spec 030 §2.10): asked for, the terminal says the estimate and the agent works at once on a
+    // yes; talking a house over (`do=chat`, spec 145 T2) the agent's chat on a yes; taking one's own research over
+    // (`do=import`) only asks for its files there — `researchLinkMark` refines it.
+    house: 'agent',
 };
 
 /** What a link asks of the research besides its action (the `do=` of a task, a conflict, an experiment, a fix). */
@@ -109,6 +114,7 @@ export interface ResearchLinkMarkParams {
     fixDo?: string;
     /** `fixes`: the fix's own word that its agent reads again and costs (`paid` in the bridge's list; not in the link). */
     fixPaid?: boolean;
+    houseDo?: string;
 }
 
 /** The mark of an action of the research, by its link (see `ResearchActionMark`). */
@@ -129,6 +135,8 @@ function computerLinkMark(action: ResearchLinkAction, p: ResearchLinkMarkParams)
     if (action === 'experiment' && p.experimentDo === 'off') return 'none';
     // A fix whose agent reads again (paid) starts its work in the terminal on a yes; its undo does not.
     if (action === 'fixes' && p.fixPaid && p.fixDo !== 'undo') return 'agent';
+    // Taking one's own research of a house over: the terminal asks for the files, no agent works on the click.
+    if (action === 'house' && p.houseDo === 'import') return 'terminal';
     return RESEARCH_LINK_MARKS[action];
 }
 
@@ -140,7 +148,7 @@ function computerLinkMark(action: ResearchLinkAction, p: ResearchLinkMarkParams)
  * run and set the most runs at once (spec 126 U10, `run.stop`, `run.limit`).
  */
 export const RESEARCH_BRIDGE_ACTIONS = ['verify', 'verify-bulk', 'fact-confirm', 'verify-stop', 'sources-split', 'material-sort',
-    'run-stop', 'run-limit'] as const;
+    'run-stop', 'run-limit', 'house-story', 'health-run', 'health-stop', 'audit-decide'] as const;
 export type ResearchBridgeAction = typeof RESEARCH_BRIDGE_ACTIONS[number];
 
 /**
@@ -157,6 +165,11 @@ export const RESEARCH_BRIDGE_MARKS: Readonly<Record<ResearchBridgeAction, Resear
     'material-sort': 'bridgeAgent',
     // spec 126 U10: stop one run (it finishes its task, its window closes) and the most runs at once — no terminal, no new agent.
     'run-stop': 'none', 'run-limit': 'none',
+    // spec 145 T4: the agent writes a house's story; its task goes on top of the queue, no terminal.
+    'house-story': 'bridgeAgent',
+    // spec 091 §2, Q2: the AI checks of the tree check, a task first in the queue (no terminal); stopping one and
+    // the person's decision on a finding (accepted: a task in the queue, nothing done yet) carry nothing.
+    'health-run': 'bridgeAgent', 'health-stop': 'none', 'audit-decide': 'none',
 };
 
 /**
@@ -168,7 +181,7 @@ export function researchUrlMark(url: string): ResearchActionMark | null {
     if (!m || !(RESEARCH_LINK_ACTIONS as readonly string[]).includes(m[1])) return null;
     const action = m[1] as ResearchLinkAction;
     const what = new URLSearchParams(m[2] ?? '').get('do') ?? undefined;
-    return researchLinkMark(action, { taskDo: what, conflictDo: what, experimentDo: what, fixDo: what });
+    return researchLinkMark(action, { taskDo: what, conflictDo: what, experimentDo: what, fixDo: what, houseDo: what });
 }
 
 /**
@@ -315,6 +328,11 @@ const DEVICE_ALLOWS: Readonly<Record<ResearchDeviceAction, boolean | string>> = 
     open: false, review: false, research: false, new: false, update: false, sessions: false,
     story: false, 'sync-undo': false, setup: false, finish: false, archive: false, seal: false, experiment: false,
     doctor: false, 'history-kinds': false, 'history-align': false, 'run-limit': false,
+    // A house's research taken over from files on the computer (spec 030 §2.8): only there; so the house's story
+    // asked of the agent (spec 145 T4).
+    house: false, 'house-story': false,
+    // The AI checks of the tree check and the decisions on their findings (spec 091 Q9): only on the computer.
+    'health-run': false, 'health-stop': false, 'audit-decide': false,
     devices: false, 'research-tools': false, 'tree-settings': false, 'load-version': false, 'direction-new': false,
 };
 
@@ -326,6 +344,8 @@ export function deviceAllows(action: ResearchDeviceAction, actions: readonly str
 
 /** Whether an action of the research is drawn here: always outside the device mode, on a device only what §6 allows. */
 export function researchDeviceAllows(action: ResearchDeviceAction): boolean {
+    // The showcase (spec 143 K4.1): what it does not show is hidden as on a device without the right.
+    if (inShowcase()) return researchShowcaseShown(action) !== 'hide';
     return deviceState ? deviceAllows(action, deviceState.actions) && !refusedOnDevice.has(action) : true;
 }
 
@@ -336,6 +356,7 @@ export function researchDeviceAllows(action: ResearchDeviceAction): boolean {
  * (a fix that is not paid, a task not talked over).
  */
 export function researchDeviceLinkAllows(action: ResearchLinkAction, p: ResearchLinkMarkParams = {}): boolean {
+    if (inShowcase()) return researchShowcaseShown(showcaseActionOfLink(action, p)) !== 'hide';
     if (!deviceState) return true;
     if (refusedOnDevice.has(action)) return false;
     if (computerLinkMark(action, p) === 'agent') return deviceState.actions.includes(DEVICE_AGENT_START);
@@ -396,6 +417,214 @@ export function noteResearchDeviceRefused(action: ResearchDeviceAction): void {
 /** The mark an action is drawn with here, or `hidden` (a device: only on the computer with the research). */
 export function researchDeviceMark(action: ResearchLinkAction, p: ResearchLinkMarkParams = {}): ResearchActionMark | 'hidden' {
     return researchDeviceLinkAllows(action, p) ? researchLinkMark(action, p) : 'hidden';
+}
+
+// ==================== THE SHOWCASE (spec 143 K4, K4.1) ====================
+
+/**
+ * How an action of the research is drawn in the showcase (a sample tree whose
+ * research is a snapshot in its file, only to be read):
+ * - `show`: as anywhere (reading);
+ * - `off`: one of the main actions, drawn greyed with its mark; a click only says why;
+ * - `hide`: not drawn (every other write, and the agent).
+ */
+export type ShowcaseShown = 'show' | 'off' | 'hide';
+
+/**
+ * What the showcase names besides the device's actions: the queue's order changed, "Process now", a task's
+ * "Don't know" / "Postpone" / ⋯, "Next in the queue" / "Do now", the branches' choices outside the lines,
+ * "Merge here", the switch following the research live, and its reads (the overview and its sections, what
+ * the research knows, the materials).
+ */
+export type ResearchShowcaseExtra = 'queue-order' | 'work-now' | 'waiting-defer' | 'queue-next' | 'branch-options' | 'merge-here'
+    | 'research-follow' | 'overview' | 'knows' | 'materials';
+
+export type ResearchShowcaseAction = ResearchDeviceAction | ResearchShowcaseExtra;
+
+/**
+ * The ten main actions of a research, greyed in the showcase (UIX §5): continue the research, send to the
+ * research, decide a conflict there, leave it to the agent, decide a hypothesis (pick a version, none holds,
+ * leave it open, open it again), answer what waits, change the queue's order, process now, a new line, ask
+ * the agent.
+ */
+export const SHOWCASE_MAIN_ACTIONS: readonly ResearchShowcaseAction[] = [
+    'work', 'send', 'conflict', 'conflict-agent', 'hypothesis', 'waiting-answer', 'queue-order', 'work-now', 'direction-new', 'chat',
+];
+
+/** §5 of the showcase's design: the main actions greyed, the reads shown, anything else hidden. */
+const SHOWCASE_ALLOWS: Readonly<Record<ResearchShowcaseAction, ShowcaseShown>> = {
+    // The main actions: seen greyed, each with its group's mark.
+    work: 'off', send: 'off', conflict: 'off', 'conflict-agent': 'off', hypothesis: 'off', 'waiting-answer': 'off',
+    'queue-order': 'off', 'work-now': 'off', 'direction-new': 'off', chat: 'off',
+    // Reading: the overview and its sections, what the research knows, the materials.
+    overview: 'show', knows: 'show', materials: 'show',
+    // Every other write and the agent's work: not drawn. The links need the research on this computer (the
+    // excerpt's or the original's viewer, the tree, a book's folder, the terminal), which the showcase has not.
+    excerpt: 'hide', media: 'hide', app: 'hide', live: 'hide', book: 'hide', direction: 'hide', hypotheses: 'hide',
+    'sync-undo-this': 'hide', 'fact-confirm': 'hide', 'verify-stop': 'hide', 'sources-split': 'hide', 'run-stop': 'hide',
+    'run-limit': 'hide', task: 'hide', places: 'hide', history: 'hide', fixes: 'hide', 'direction-work': 'hide',
+    verify: 'hide', 'verify-bulk': 'hide', 'material-sort': 'hide', 'read-document': 'hide',
+    open: 'hide', review: 'hide', research: 'hide', new: 'hide', update: 'hide', sessions: 'hide', story: 'hide',
+    'sync-undo': 'hide', setup: 'hide', finish: 'hide', archive: 'hide', seal: 'hide', experiment: 'hide', doctor: 'hide',
+    'history-kinds': 'hide', 'history-align': 'hide', house: 'hide', 'house-story': 'hide', 'health-run': 'hide', 'health-stop': 'hide', 'audit-decide': 'hide',
+    devices: 'hide', 'research-tools': 'hide',
+    'tree-settings': 'hide', 'load-version': 'hide',
+    'waiting-defer': 'hide', 'queue-next': 'hide', 'branch-options': 'hide', 'merge-here': 'hide', 'research-follow': 'hide',
+};
+
+/** How `action` is drawn in the showcase (an unknown name: hidden). */
+export function researchShowcaseShown(action: ResearchShowcaseAction): ShowcaseShown {
+    return SHOWCASE_ALLOWS[action] ?? 'hide';
+}
+
+/** No mark: an action that stays in the app or goes through the research's bridge. */
+export function researchMarkNone(): ResearchActionMark {
+    return 'none';
+}
+
+/**
+ * The mark of a showcase's action, its group as outside the showcase (RESEARCH_LINK_MARKS): a link's own; the
+ * conflict left to the agent and "Process now" the agent's work; a new line the lines' link; an answer and
+ * the queue's order through the bridge, no mark.
+ */
+export function showcaseActionMark(action: ResearchShowcaseAction): ResearchActionMark {
+    switch (action) {
+        case 'conflict-agent': return researchLinkMark('conflict', { conflictDo: 'agent' });
+        case 'work-now': return researchLinkMark('work');
+        case 'direction-new': return researchLinkMark('direction');
+        case 'waiting-answer': case 'queue-order': return researchMarkNone();
+    }
+    return (RESEARCH_LINK_ACTIONS as readonly string[]).includes(action) ? researchLinkMark(action as ResearchLinkAction) : researchMarkNone();
+}
+
+/** The showcase's action of a link, by what it asks (`do=`): a conflict left to the agent is its own. */
+export function showcaseActionOfLink(action: ResearchLinkAction, p: ResearchLinkMarkParams = {}): ResearchShowcaseAction {
+    if (action === 'conflict' && p.conflictDo === 'agent') return 'conflict-agent';
+    return action;
+}
+
+/** The showcase's action of a strom-research:// link (null: not one of ours). */
+export function showcaseActionOfUrl(url: string): ResearchShowcaseAction | null {
+    const of = researchLinkActionOf(url);
+    if (!of) return null;
+    const conflictDo = typeof of.params.conflictDo === 'string' ? of.params.conflictDo : undefined;
+    return showcaseActionOfLink(of.link, conflictDo ? { conflictDo } : {});
+}
+
+/** Whether the open tree is a showcase (TreeMetadata.sample): set by the app (no import of its trees here). */
+let showcaseLookup: (() => boolean) | null = null;
+
+export function setInShowcaseLookup(fn: (() => boolean) | null): void {
+    showcaseLookup = fn;
+}
+
+/** The open tree is a showcase: its research is only read (from the snapshot of its file), nothing is ever sent. */
+export function inShowcase(): boolean {
+    if (!showcaseLookup) return false;
+    try {
+        return showcaseLookup();
+    } catch {
+        return false;
+    }
+}
+
+/** A main action in the showcase: drawn greyed with its mark, a click only says why (spec 143 K4.1). */
+export function showcaseOff(action: ResearchShowcaseAction): boolean {
+    return inShowcase() && researchShowcaseShown(action) === 'off';
+}
+
+/** When the open showcase's data is as of (ms; null: no showcase, or no time): set by the app. */
+let showcaseAsOfLookup: (() => number | null) | null = null;
+
+export function setShowcaseAsOfLookup(fn: (() => number | null) | null): void {
+    showcaseAsOfLookup = fn;
+}
+
+/** When the open showcase's research is as of (ms), null outside a showcase. */
+export function showcaseAsOf(): number | null {
+    if (!showcaseAsOfLookup || !inShowcase()) return null;
+    try {
+        const t = showcaseAsOfLookup();
+        return typeof t === 'number' && Number.isFinite(t) ? t : null;
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * "Now" of the research's relative times ("2 h ago", "since 9:14", "yesterday"): in a showcase the
+ * moment its data is as of (a snapshot read days later says what it said then), else the clock.
+ */
+export function researchNow(): number {
+    return showcaseAsOf() ?? Date.now();
+}
+
+/** What says why an action does nothing in the showcase (its bubble, drawn by the UI); `el`: the control clicked. */
+let showcaseWhyHandler: ((el: HTMLElement | null, action: ResearchShowcaseAction | null) => void) | null = null;
+
+export function setShowcaseWhy(fn: ((el: HTMLElement | null, action: ResearchShowcaseAction | null) => void) | null): void {
+    showcaseWhyHandler = fn;
+}
+
+/** An action asked in the showcase: nothing is done, only why is said (when the UI says it). */
+export function showcaseWhy(el: HTMLElement | null = null, action: ResearchShowcaseAction | null = null): void {
+    try {
+        showcaseWhyHandler?.(el, action);
+    } catch { /* its own */ }
+}
+
+/** The path under the page's origin that stands for a showcase research's bridge (answered in the page, spec 143). */
+export const SHOWCASE_BRIDGE_PATH = '/__showcase/';
+
+/** The origin the showcase's bridges are under (null: no showcase bridge), and the researches that have one. */
+let showcaseOrigin: string | null = null;
+const showcaseResearches = new Set<string>();
+
+/** The origin of a showcase bridge: the page's own, or a name that leads nowhere when the page has none (a file). */
+export function showcaseOriginOf(origin: string): string {
+    return /^https?:\/\//.test(origin) ? origin.replace(/\/+$/, '') : 'https://showcase.invalid';
+}
+
+/** The showcase researches answered in this page (their snapshots kept), at `origin`; none: no showcase bridge. */
+export function setShowcaseBridges(origin: string | null, researches: readonly string[]): void {
+    showcaseResearches.clear();
+    for (const id of researches) showcaseResearches.add(id.toLowerCase());
+    showcaseOrigin = origin && showcaseResearches.size > 0 ? showcaseOriginOf(origin) : null;
+}
+
+/** The research has a showcase bridge here (its snapshot kept). */
+export function showcaseResearchKnown(researchId: string | null | undefined): boolean {
+    return !!researchId && showcaseOrigin !== null && showcaseResearches.has(researchId.toLowerCase());
+}
+
+/** The bridge of a showcase research: `<origin>/__showcase/<research>`. */
+export function showcaseBridgeBase(researchId: string, origin: string = showcaseOrigin ?? ''): string {
+    return `${origin.replace(/\/+$/, '')}${SHOWCASE_BRIDGE_PATH}${encodeURIComponent(researchId.toLowerCase())}`;
+}
+
+/**
+ * A URL of a showcase research's bridge: the research and the bridge's path after it (`status`,
+ * `queue?from=0`). Only for a research whose snapshot is kept, at its origin; anything else is null.
+ */
+export function parseShowcaseBridge(raw: unknown): { researchId: string; base: string; path: string } | null {
+    if (showcaseOrigin === null || typeof raw !== 'string' || raw.length > 4096) return null;
+    let url: URL;
+    try {
+        url = new URL(raw, showcaseOrigin);
+    } catch {
+        return null;
+    }
+    if (url.origin !== showcaseOrigin || url.username || url.password || !url.pathname.startsWith(SHOWCASE_BRIDGE_PATH)) return null;
+    const rest = url.pathname.slice(SHOWCASE_BRIDGE_PATH.length);
+    const slash = rest.indexOf('/');
+    let researchId: string;
+    try {
+        researchId = decodeURIComponent(slash < 0 ? rest : rest.slice(0, slash)).toLowerCase();
+    } catch {
+        return null;
+    }
+    if (!showcaseResearches.has(researchId)) return null;
+    return { researchId, base: showcaseBridgeBase(researchId), path: (slash < 0 ? '' : rest.slice(slash + 1)) + url.search };
 }
 
 /** A group of the research tools, in this order: look, assign work, run the agent (from free to paid). */
@@ -594,6 +823,19 @@ export interface ResearchLinkParams {
     place?: string;
     /** `history`: search the place's history (the research's terminal says the estimate and asks). */
     historyDo?: 'search';
+    /**
+     * `house`: take one's own research of houses over (`import`, spec 030 §2.8; the terminal asks for the files) or
+     * search a house's history (`search` with `house`, part 2 §4.5: the terminal says the estimate, the agent works on a yes)
+     * or talk a house over with the agent (`chat` with `house`, spec 145 T2: the terminal asks, the agent's chat on a yes).
+     */
+    houseDo?: 'import' | 'search' | 'chat';
+    /**
+     * `house` with `do=search` or `do=chat`: the house by its key ("belokamen|16"); `story`: the house whose story is
+     * approved or kept, by its record (A…, spec 145 T4), never with `person`.
+     */
+    house?: string;
+    /** `house` with `do=search`: at most two more houses of the family in the same town, processed together. */
+    houseWith?: string[];
     /** `fixes`: one tree fix by its id ("street-places"); without it the list of fixes. */
     fix?: string;
     /** `fixes`: ask to undo what the fix fixed (only with `fix`); the research asks in its terminal. */
@@ -846,6 +1088,24 @@ export function researchSchemeUrl(action: ResearchLinkAction, p: ResearchLinkPar
             const place = typeof p.place === 'string' && /^L\d{1,7}$/.test(p.place) ? p.place : null;
             return place && p.historyDo === 'search' ? `${base}&place=${place}&do=search` : null;
         }
+        case 'house': {
+            // spec 030 §2.8: the fixed `do=import`; part 2 (§4.5): `do=search` for one house by its key, with at most
+            // two more houses (`with`) — keys only, never a name.
+            if (p.houseDo === 'import') return p.house === undefined && p.houseWith === undefined ? `${base}&do=import` : null;
+            // spec 145 T2: a chat is always about one house — no `with`, no text.
+            if (p.houseDo === 'chat') {
+                const one = houseLinkKey(p.house);
+                return one && p.houseWith === undefined ? `${base}&house=${encodeURIComponent(one)}&do=chat` : null;
+            }
+            if (p.houseDo !== 'search') return null;
+            const house = houseLinkKey(p.house);
+            const more = p.houseWith ?? [];
+            if (!house || more.length > HOUSE_REQUEST_WITH_MAX) return null;
+            const keys = more.map(houseLinkKey);
+            if (keys.some(k => !k || k === house) || new Set(keys).size !== keys.length) return null;
+            const withPart = keys.length ? `&with=${keys.map(k => encodeURIComponent(k!)).join(',')}` : '';
+            return `${base}&house=${encodeURIComponent(house)}&do=search${withPart}`;
+        }
         case 'history-kinds': {
             // spec 035: a fixed scope and kinds from the fixed list (or inherit) — nothing else.
             if (p.kindsScope !== 'tree' && p.kindsScope !== 'default') return null;
@@ -933,8 +1193,14 @@ export function researchSchemeUrl(action: ResearchLinkAction, p: ResearchLinkPar
             return what === 'decide' && CONFLICT_TAKES.includes(p.take) ? `${base}&id=${id}&do=decide&take=${p.take}` : null;
         }
         case 'story': {
-            const person = researchPersonRef(p.person);
             const what = p.storyDo ?? 'final';
+            // A house's story (spec 145 T4): the house by its record (A…), never with a person.
+            if (p.house !== undefined) {
+                const house = typeof p.house === 'string' ? p.house.toUpperCase() : '';
+                return /^A\d{1,9}$/.test(house) && p.person === undefined && p.partner === undefined && STORY_DOS.includes(what)
+                    ? `${base}&house=${house}&do=${what}` : null;
+            }
+            const person = researchPersonRef(p.person);
             if (!person || !STORY_DOS.includes(what)) return null;
             if (p.partner === undefined) return `${base}&person=${person}&do=${what}`;
             const partner = researchPersonRef(p.partner);
@@ -959,6 +1225,122 @@ export function researchSchemeUrl(action: ResearchLinkAction, p: ResearchLinkPar
         }
     }
     return null;
+}
+
+/**
+ * The link that takes one's own research of houses over (spec 030 §2.8,
+ * `strom-research://house?tree=…&do=import`): the research's terminal asks
+ * for the files on the computer and runs `strom house import` (terminal mark,
+ * no agent on the click). Null without a valid tree.
+ */
+export function houseImportLink(tree: string, scheme: string = DEFAULT_RESEARCH_SCHEME): string | null {
+    return researchSchemeUrl('house', { tree, houseDo: 'import' }, scheme);
+}
+
+/** The most houses a request takes besides the house itself (`with`, spec 030 K6.3: at most 3 together). */
+export const HOUSE_REQUEST_WITH_MAX = 2;
+
+/** A house key fit for a link: "town|number", no comma (the list separator), no control characters. */
+function houseLinkKey(v: unknown): string | null {
+    if (typeof v !== 'string' || v.length > 400 || v !== v.trim()) return null;
+    const bar = v.indexOf('|');
+    if (bar <= 0 || bar === v.length - 1 || v.includes(',') || /[\u0000-\u001f\u007f]/.test(v)) return null;
+    return v;
+}
+
+/**
+ * The link that asks the research for a house's history (spec 030 §4.5,
+ * `strom-research://house?tree=…&house=<key>&do=search[&with=k1,k2]`): the
+ * research's terminal says the estimate, on a yes puts the house's task (and
+ * its town's frame) on top of the queue and the agent works at once (AI +
+ * terminal mark). Null without a valid tree, key or with more than two more houses.
+ */
+export function houseSearchLink(tree: string, house: string, more: readonly string[] = [], scheme: string = DEFAULT_RESEARCH_SCHEME): string | null {
+    return researchSchemeUrl('house', { tree, house, houseDo: 'search', ...(more.length ? { houseWith: [...more] } : {}) }, scheme);
+}
+
+/**
+ * The link that talks a house over with the agent (spec 145 T2,
+ * `strom-research://house?tree=…&house=<key>&do=chat`): the research's terminal
+ * says what happens and its cost, on a yes the agent's chat about the house
+ * (AI + terminal mark). Null without a valid tree or key.
+ */
+export function houseChatLink(tree: string, house: string, scheme: string = DEFAULT_RESEARCH_SCHEME): string | null {
+    return researchSchemeUrl('house', { tree, house, houseDo: 'chat' }, scheme);
+}
+
+/** Each action's query words and the parameter of `researchSchemeUrl` each one comes from (`tree` aside). */
+const LINK_QUERY_PARAMS: Partial<Record<ResearchLinkAction, Readonly<Record<string, keyof ResearchLinkParams>>>> = {
+    live: { do: 'liveDo' },
+    excerpt: { source: 'source', clip: 'clip' },
+    chat: { research: 'research', person: 'person' },
+    direction: { id: 'research', do: 'directionDo' },
+    finish: { run: 'run', session: 'session' },
+    archive: { host: 'host' },
+    experiment: { name: 'experiment', do: 'experimentDo' },
+    history: { place: 'place', do: 'historyDo' },
+    house: { house: 'house', do: 'houseDo', with: 'houseWith' },
+    'history-kinds': { scope: 'kindsScope', kinds: 'kinds', inherit: 'inherit' },
+    hypothesis: { id: 'hypothesis', do: 'hypothesisDo', variant: 'variant' },
+    hypotheses: { do: 'hypothesesDo', ids: 'ids', decide: 'decide' },
+    'history-align': { prune: 'prune' },
+    work: { do: 'workDo', n: 'n', task: 'workTasks', research: 'research', agent: 'agent' },
+    book: { id: 'book', do: 'bookDo' },
+    places: { do: 'placesDo', place: 'place' },
+    fixes: { id: 'fix', do: 'fixDo' },
+    media: { sha: 'sha' },
+    task: { task: 'task', do: 'taskDo' },
+    conflict: { id: 'conflict', do: 'conflictDo', take: 'take' },
+    story: { person: 'person', partner: 'partner', house: 'house', do: 'storyDo' },
+    'sync-undo': { intake: 'intake' },
+    review: { person: 'person', scope: 'scope' },
+    research: { person: 'person', direction: 'direction' },
+};
+
+/** Parameters given as a comma-separated list in the link. */
+const LINK_LIST_PARAMS: ReadonlySet<string> = new Set(['ids', 'workTasks', 'houseWith']);
+
+/** A link's query as a set of words (order aside); null when a word comes twice. */
+function linkQueryOf(u: URL): Map<string, string> | null {
+    const out = new Map<string, string>();
+    for (const [k, v] of u.searchParams) {
+        if (out.has(k)) return null;
+        out.set(k, v);
+    }
+    return out;
+}
+
+/**
+ * A research link read back as its action and parameters (`researchSchemeUrl`'s, without the tree): what
+ * another window can build again for its own open tree, never the address itself. Only a link that
+ * `researchSchemeUrl` would build exactly so (same action, same words) is read; null for anything else
+ * (another scheme's page, an unknown or repeated word, a `new` link with its token).
+ */
+export function researchLinkActionOf(url: string): { link: ResearchLinkAction; params: Record<string, string | string[]> } | null {
+    let u: URL;
+    try { u = new URL(url); } catch { return null; }
+    const link = u.host as ResearchLinkAction;
+    if (!(RESEARCH_LINK_ACTIONS as readonly string[]).includes(link) || u.pathname && u.pathname !== '/' || u.hash) return null;
+    const scheme = u.protocol.replace(/:$/, '');
+    const query = linkQueryOf(u);
+    const tree = query?.get('tree');
+    if (!query || !tree) return null;
+    const names = LINK_QUERY_PARAMS[link] ?? {};
+    const params: Record<string, string | string[]> = {};
+    for (const [k, v] of query) {
+        if (k === 'tree') continue;
+        const name = names[k];
+        if (!name) return null;
+        params[name] = LINK_LIST_PARAMS.has(name) ? v.split(',') : v;
+    }
+    // Built again from what was read: the same link (its words in any order), or it is not one of ours.
+    const again = researchSchemeUrl(link, { tree, ...params } as unknown as ResearchLinkParams, scheme);
+    let back: URL;
+    try { back = new URL(again ?? ''); } catch { return null; }
+    const backQuery = linkQueryOf(back);
+    if (back.protocol !== u.protocol || back.host !== u.host || !backQuery || backQuery.size !== query.size) return null;
+    for (const [k, v] of query) if (backQuery.get(k) !== (k === 'tree' ? v.toLowerCase() : v)) return null;
+    return { link, params };
 }
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -992,6 +1374,12 @@ export interface ResearchHeader {
     scheme?: string;
     /** `1 _STROM_MODE archive`: the research works without an agent (missing: with one). */
     mode: 'archive' | null;
+    /**
+     * `1 _STROM_PRIVACY <mode>` (+ `2 _LIVING <n>`): a protected file (spec 151
+     * §13, B6). It is never a source of changes: no research tree, head or
+     * links are read from it, whatever else its header says.
+     */
+    protected?: true;
 }
 
 /** Normalise a research UUID (lower case), or null when it is not one. */
@@ -1044,6 +1432,7 @@ export function readResearchHeader(text: string): ResearchHeader {
     let asOf = '';
     let noteLines: string[] | null = null;
     let inFirstNote = false;
+    let privacyRaw = '';
 
     for (i = i + 1; i < lines.length; i++) {
         const m = /^\s*(\d+)\s+(@[^@]+@\s+)?(\S+)(?: (.*))?$/.exec(lines[i]);
@@ -1060,6 +1449,7 @@ export function readResearchHeader(text: string): ResearchHeader {
             else if (tag === STROM_HEAD_TAG) headRaw = value;
             else if (tag === STROM_LINKS_TAG) linksRaw = value;
             else if (tag === '_STROM_MODE') modeRaw = value.trim().toLowerCase();
+            else if (tag === '_STROM_PRIVACY') privacyRaw = value;
             else if (tag === 'DATE') date = value.trim() || null;
             else if (tag === '_STROM_ASOF') asOf = cleanText(value, 64);
             else if (tag === 'NOTE' && noteLines === null) {
@@ -1076,6 +1466,10 @@ export function readResearchHeader(text: string): ResearchHeader {
 
     const isStromResearch = source.toUpperCase() === STROM_RESEARCH_SOURCE;
     const firstLine = noteLines?.find(l => l.trim() !== '') ?? '';
+    // A protected file ties to no research (spec 151 §13): its people's details are missing.
+    if (/^(initials|surname|hidden|minimal|anonymous)$/i.test(privacyRaw.trim())) {
+        return { ...none, isStromResearch, name: cleanText(firstLine, MAX_NAME) || null, date, protected: true };
+    }
     return {
         isStromResearch,
         treeId: isStromResearch ? normalizeResearchId(treeRaw) : null,
@@ -1120,6 +1514,8 @@ export function parseLoopbackUrl(raw: unknown): URL | null {
  * Any other address comes back as it was.
  */
 export function withAppVersion(raw: string, version: string = APP_VERSION): string {
+    // A showcase's bridge answers in the page (its origin may be 127.0.0.1 while testing): as it is.
+    if (parseShowcaseBridge(raw)) return raw;
     const url = parseLoopbackUrl(raw);
     if (!url || !version) return raw;
     url.searchParams.set('app', version);
@@ -1138,11 +1534,13 @@ export interface LiveBridgeUrls {
 
 /** Endpoints of the bridge at `raw` (`http://127.0.0.1:<port>/<token>`), or null. */
 export function parseLiveBridge(raw: unknown): LiveBridgeUrls | null {
-    const url = parseLoopbackUrl(raw);
+    // A showcase (spec 143 K4): its research's snapshot answers in the page, first (its origin may be a loopback one).
+    const showcase = parseShowcaseBridge(raw);
+    const url = showcase ? null : parseLoopbackUrl(raw);
     // A device (spec 094 P3): a tree's bridge through the gateway, at the device's own origin.
-    const device = url ? null : parseDeviceBridge(raw);
-    if (!url && !device) return null;
-    const base = device ? device.base : `${url!.origin}${url!.pathname.replace(/\/+$/, '')}`;
+    const device = url || showcase ? null : parseDeviceBridge(raw);
+    if (!url && !device && !showcase) return null;
+    const base = showcase ? showcase.base : device ? device.base : `${url!.origin}${url!.pathname.replace(/\/+$/, '')}`;
     return {
         base,
         status: `${base}/status`,
@@ -1636,6 +2034,118 @@ export const MARRIED_SURNAME_FEATURE = 'person.marriedSurname';
  */
 export function keepMarriedSurname(next: StromData, previous: StromData, features: readonly string[] | null | undefined, received = false): StromData {
     return keepPrimaryName(keepDismissedMarriedSuggestions(keepMarriedSurnameField(next, previous, features, received), previous), previous, features);
+}
+
+/**
+ * The bridge feature of a research that keeps the order of a person's
+ * marriages (spec 152 K3.2): the order of the person's FAMS lines and
+ * `1 _STROM_FAMS_ORDER MANUAL` both ways.
+ */
+export const MARRIAGE_ORDER_FEATURE = 'person.marriageOrder';
+
+/**
+ * The order of each person's unions (Person.partnerships) and the mark of an
+ * order set by hand (Person.marriageOrderManual) when a research version
+ * comes in. A research without `person.marriageOrder` in its `features` (not
+ * known = an older research) gives the families back in an order of its own
+ * and without the mark: each person of `next` takes the previous state's
+ * order and mark, matched by REFN, its unions matched by the partner's REFN
+ * (`next` has fresh ids before stabilizeIds); a union the previous state did
+ * not have goes after the others in the version's order. With the feature
+ * the research decides and `next` comes back as it is. Returns a new object
+ * when any person changed; neither input is changed.
+ */
+export function keepMarriageOrder(next: StromData, previous: StromData, features: readonly string[] | null | undefined): StromData {
+    if (features?.includes(MARRIAGE_ORDER_FEATURE)) return next;
+    const prevByRefn = uniqueRefns(previous);
+    if (prevByRefn.size === 0) return next;
+    /** The partner's REFN of each of the person's unions, in the person's order (null: a partner without one). */
+    const partnerRefns = (data: StromData, personId: PersonId): Array<{ uid: PartnershipId; refn: string | null }> =>
+        (data.persons[personId]?.partnerships ?? []).map(uid => {
+            const u = data.partnerships?.[uid];
+            const other = u ? (u.person1Id === personId ? u.person2Id : u.person1Id) : undefined;
+            return { uid, refn: (other && data.persons[other]?.refn?.trim()) || null };
+        });
+    let persons: StromData['persons'] | null = null;
+    for (const [refn, id] of uniqueRefns(next)) {
+        const prevId = prevByRefn.get(refn);
+        const was = prevId ? previous.persons[prevId] : undefined;
+        const p = next.persons[id];
+        if (!was || !p) continue;
+        const theirs = partnerRefns(next, id);
+        const taken = new Set<PartnershipId>();
+        const order: PartnershipId[] = [];
+        for (const { refn: partner } of partnerRefns(previous, prevId!)) {
+            if (!partner) continue;
+            const hit = theirs.find(t => t.refn === partner && !taken.has(t.uid));
+            if (hit) { taken.add(hit.uid); order.push(hit.uid); }
+        }
+        for (const t of theirs) if (!taken.has(t.uid)) order.push(t.uid);
+        const manual = was.marriageOrderManual === true && order.length >= 2;
+        const sameOrder = order.every((uid, i) => p.partnerships[i] === uid);
+        if (sameOrder && manual === (p.marriageOrderManual === true)) continue;
+        const changed: Person = { ...p, partnerships: order };
+        if (manual) changed.marriageOrderManual = true;
+        else delete changed.marriageOrderManual;
+        persons ??= { ...next.persons };
+        persons[id] = changed;
+    }
+    return persons ? { ...next, persons } : next;
+}
+
+/** Someone's order of marriages is set by hand (Person.marriageOrderManual, spec 152). */
+export function hasManualMarriageOrder(data: StromData | null | undefined): boolean {
+    return Object.values(data?.persons ?? {}).some(p => p?.marriageOrderManual === true);
+}
+
+/**
+ * `research` (the research's version kept here) with `tree`'s order of
+ * marriages: each person whose only difference is that order — the same
+ * unions in another order, the mark of an order set by hand, the time of the
+ * edit — takes `tree`'s person. What a research without `person.marriageOrder`
+ * holds of a tree whose order it cannot keep. `research` itself when no
+ * person is such.
+ */
+export function withMarriageOrderOf(research: StromData, tree: StromData): StromData {
+    let persons: StromData['persons'] | null = null;
+    for (const [id, here] of Object.entries(tree.persons ?? {})) {
+        const there = research.persons?.[id as PersonId];
+        if (!here || !there || here === there) continue;
+        const a = here.partnerships ?? [], b = there.partnerships ?? [];
+        if (a.length !== b.length || a.every((u, i) => b[i] === u) && (here.marriageOrderManual === true) === (there.marriageOrderManual === true)) continue;
+        const setB = new Set(b);
+        if (!a.every(u => setB.has(u))) continue;
+        const bare = (p: Person): Person => {
+            const { partnerships: _p, marriageOrderManual: _m, changedAt: _c, ...rest } = p;
+            return rest as Person;
+        };
+        if (JSON.stringify(bare(here)) !== JSON.stringify(bare(there))) continue;
+        persons ??= { ...research.persons };
+        persons[id as PersonId] = here;
+    }
+    return persons ? { ...research, persons } : research;
+}
+
+/** Something said of a house that a research without houses does not keep: a name or a location kept hidden. */
+export function hasHouseWords(data: StromData | null | undefined): boolean {
+    return Object.values(data?.houses ?? {}).some(h => !!h?.name?.trim() || h?.hideLocation === true);
+}
+
+/** What of the tree a research does not keep: titles (`person.titles`), houses (`house`), an order of marriages set by hand. */
+export type ResearchLost = 'titles' | 'houses' | 'order';
+
+/**
+ * What the tree holds that a research with these `features` does not keep
+ * (1.12 no titles; 1.37 no houses, no order of marriages set by hand): it
+ * stays in the app only (prod 3.33.0 N3). Features not known: nothing.
+ */
+export function researchLosesOf(data: StromData | null | undefined, features: readonly string[] | null | undefined): ResearchLost[] {
+    if (!features) return [];
+    const lost: ResearchLost[] = [];
+    if (!features.includes(TITLES_FEATURE) && hasTitles(data)) lost.push('titles');
+    if (!features.includes('house') && hasHouseWords(data)) lost.push('houses');
+    if (!features.includes(MARRIAGE_ORDER_FEATURE) && hasManualMarriageOrder(data)) lost.push('order');
+    return lost;
 }
 
 /** The bridge feature of a research that keeps the name a person goes by (`2 _STROM_PRIMARY Y` under a NAME). */
@@ -2857,11 +3367,23 @@ export interface LiveWaiting {
     /** The research direction of the task ("G0002"; a newer research). */
     research?: string;
     /**
+     * Everyone a task is about (`persons`, spec 150 K2.1, `waiting.persons`): REFNs in the task's order, no
+     * duplicates, `person` among them when it names one. Absent from an older research (only `person` counts then).
+     * (Not `persons`: a branch's `persons` is its count of people.)
+     */
+    personIds?: string[];
+    /**
      * 'story': a new version of an approved story (the person's, or with `partner` the couple's), not a task.
      * 'permission': the research asks how it may download from an archive (`host`); `on` carries its terms.
+     * 'houseStory' (spec 145 T4): a house's story (or its new version) waits for approval — the research's `story`
+     * without a person, its id the house's record (A…), the house's key in `house`; never a person's story.
+     * 'import' (`waiting.import`, 1127): one send of the app added many people the research holds as written by a
+     * person; it asks whether they came from a family tree (import, merge). Its id `W-S-I…`, its send in `importAsk`.
      * The rest only from a research with `waiting.groups` in its features (see below).
      */
-    kind?: 'story' | 'permission' | 'place' | 'branch' | 'hypothesis' | 'aside' | WaitingTaskKind;
+    kind?: 'story' | 'houseStory' | 'permission' | 'place' | 'branch' | 'hypothesis' | 'aside' | 'import' | WaitingTaskKind;
+    /** 'import': the send it asks about (its input, day, how many people it added, up to 3 of them). */
+    importAsk?: WaitingImportAsk;
     /**
      * 'aside' (`inbox.aside`): a file of a book's inbox folder the research set aside (`/status.books.aside`), made
      * an item here (asideWaiting): its id `aside:<book>/<file>`, its book in `book`, a decision (section 'decide').
@@ -2897,6 +3419,8 @@ export interface LiveWaiting {
     by?: PlaceRecordBy;
     /** form: the change of the facts' place text the research proposes. */
     change?: WaitingPlaceChange;
+    /** 'houseStory': the house's key ("belokamen|16"). */
+    house?: string;
     /** A couple's story: the other partner (REFN). */
     partner?: string;
     /** A permission: the archive's host name. */
@@ -2911,6 +3435,8 @@ export interface LiveWaiting {
     phase?: 'sent';
     /** When it was sent (ISO; only with phase 'sent'). */
     sentAt?: string;
+    /** The day it was sent ("2026-11-24"; only with phase 'sent', from a research with `waiting.sentDay`): shown as it is (spec 149). */
+    sentDay?: string;
     /** The research's order (the list comes sorted; kept for after a filter). */
     order?: number;
     /** A task's priority, 1–5. */
@@ -2942,6 +3468,30 @@ export interface LiveWaiting {
 
 /** `/status.features`: a waiting task can go back to the agent from the app (`retry` of its item, `{do: "retry"}`; spec 089). */
 export const WAITING_RETRY_FEATURE = 'waiting.retry';
+/**
+ * `/status.features` (1127): the research asks in Awaiting action whether a big send of the app came from a family
+ * tree (`kind: import`, `W-S-I…`), its preview (`GET waiting/W-S-I…/preview`) and its answer (`POST waiting/W-S-I…`
+ * `{do: import | own}`). Without it no such item is taken.
+ */
+export const WAITING_IMPORT_FEATURE = 'waiting.import';
+
+/** One person of an import question: the research's REFN and name. */
+export interface WaitingImportSample {
+    id: string;
+    name: string;
+}
+
+/** The send an import question asks about (`kind: import`). */
+export interface WaitingImportAsk {
+    /** The research's input of the send ("I0042"). */
+    input: string;
+    /** The day of the send (YYYY-MM-DD). */
+    day: string;
+    /** How many people the send added. */
+    persons: number;
+    /** Up to 3 of them still unedited, in the send's order. */
+    samples: WaitingImportSample[];
+}
 /**
  * Why a task that can go back to the agent waits now: the agent's browser held
  * its downloads back, the agent's session stopped midway, the archive's viewer
@@ -3117,7 +3667,7 @@ export interface WaitingInbox {
 /** Each kind's chip. */
 const KIND_SECTION: Record<string, WaitingSection> = {
     story: 'decide', permission: 'decide', place: 'decide', branch: 'decide', hypothesis: 'decide', takeover: 'decide', check: 'decide',
-    images: 'images', letter: 'letter', family: 'family', web: 'web', other: 'other',
+    import: 'decide', images: 'images', letter: 'letter', family: 'family', web: 'web', other: 'other',
 };
 
 /** A research direction ("research" in the research, id G…): kinds, state, counts. */
@@ -3258,6 +3808,11 @@ export interface LiveStatus {
     treeKind?: ResearchTreeKind;
     /** `tree.state` (with `tree.state` in `features`): a research, one waiting for its agent, or an archive. */
     treeState?: ResearchTreeState;
+    /**
+     * `tree.demo: true`: the research is the showcase `strom demo` made (spec 143 K2): read like a research,
+     * with nothing of the agent's offered; absent: any other research.
+     */
+    treeDemo?: true;
     /** `verify` (with `verify` in `features`, not for an archive or a waiting tree): facts by their re-verification state (spec 065). */
     verify?: LiveVerifyStatus;
     /** `seal` (with `seal.foreign` in `features`): the tree's key is on this computer, or it was sealed on another one. */
@@ -3299,6 +3854,12 @@ export interface LiveStatus {
      * (not known); absent: a research without the feature.
      */
     census?: LiveCensus | null;
+    /**
+     * `houses` (with `house` in `features`, spec 030): the house histories of this research — the setting, the
+     * revision of all houses (a new one = read `GET /houses` again) and the houses by state. Null: the feature
+     * but no valid state said; absent: a research without the feature.
+     */
+    houses?: LiveHouses | null;
     /**
      * `intake` (with `intake.auto` in `features`, spec 130): whether the research sorts a closed batch by itself
      * (tasks of sorting for the agent). Absent: not said (an archive, a research waiting for its agent, an older
@@ -3344,6 +3905,8 @@ export interface LiveStatus {
     books?: LiveBooks;
     /** `queueCounts` (with `queue.page` in `features`): the queue's counts for the filters; absent: not said. */
     queueCounts?: LiveQueueCounts;
+    /** `health` (with `health` in `features`, spec 091): the tree check's print and its last report; absent: not said. */
+    health?: HealthStatus;
     /** `runs` (with `run.lines` in `features`, spec 126 U10): the runs working now, at most 20; absent: not said. */
     runs?: LiveRunWire[];
     /** `runsEnded` (with `run.lines` in `features`): the runs ended in the last 10 minutes and why; absent: not said. */
@@ -3472,6 +4035,179 @@ export const STORIES_HISTORY_FEATURE = 'stories.history';
  * `census` and `known=` of `GET /queue?kind=other`.
  */
 export const CENSUS_FEATURE = 'census';
+
+/**
+ * `/status.features` of the house histories (spec 030): `house` the houses' reads and `/status.houses`,
+ * `house.material` material and memories to a house (and `house` in `batch/<id>/done`), `house.confirm` a person's
+ * word on a renumbering, a point or "not the same house", `house.import` taking over one's own research in the
+ * research's terminal (a research with an agent, never an archive); part 2 (§4.5): `house.auto` the tree's setting
+ * of house histories (`POST /houses {on}`, `/status.houses.auto`/`estimate`), `house.request` a house asked for
+ * (`POST /houses/request`; a research with an agent). `house.request.direct` is never said: with the setting off a
+ * request always goes through the research's terminal.
+ */
+export const HOUSE_FEATURES = ['house', 'house.material', 'house.confirm', 'house.import', 'house.auto', 'house.request',
+    // spec 145: the agent's chat about a house (`do=chat`, only where the research has its agent); the look of houses
+    // (`/status.houses.look`, `lookCheck`, the town's pictures and field names).
+    'house.chat', 'house.look',
+    // spec 145 T4: the house's story (`story` of `GET /houses/<ref>`, `POST /houses/story`, `story?house=A…`; only where
+    // the research has its agent: never in an archive or the demo).
+    'house.story',
+    // spec 145 T9: `summary.located` (the research placed the house on the map) and `summary.look` (its look is known)
+    // in each row of `GET /houses`; an older research sends neither (= not known, not "no").
+    'house.located', 'house.lookKnown'] as const;
+export type HouseFeature = typeof HOUSE_FEATURES[number];
+/** `/status.features`: the houses' reads, `/status.houses` and the task kind `house` (`kind=house`, `known=house`). */
+export const HOUSE_FEATURE: HouseFeature = 'house';
+
+/** The house tasks by their state (`/status.houses.counts`). */
+export interface LiveHouseCounts {
+    done: number;
+    running: number;
+    queued: number;
+    waiting: number;
+    held: number;
+}
+
+/** Minutes and, once measured, the price in USD of one unit of house work. */
+export interface LiveHouseCost {
+    minutes: number;
+    usd?: number;
+}
+
+/**
+ * What the agent's work on houses takes (`/status.houses.estimate`, or the `estimate` of a 403 `house.link`):
+ * `usd` only when the price is measured (`measured`, at least three house tasks), else the time alone.
+ */
+export interface LiveHouseEstimate {
+    /** The houses and towns counted (the setting's estimate; absent in a request's estimate). */
+    houses?: number;
+    towns?: number;
+    minutes: number;
+    usd?: number;
+    measured: boolean;
+    perHouse: LiveHouseCost;
+    perTown: LiveHouseCost;
+}
+
+/**
+ * A map layer of the houses (`/status.houses.layers`, §4.5): a WMS service; `crs` only for a service that draws in
+ * one system alone (`EPSG:5514`: S-JTSK), absent = it draws in Web Mercator and WGS 84. `label` is in the research's
+ * language; the attribution and the license are always shown whole.
+ */
+export interface LiveHouseLayer {
+    id: string;
+    kind?: string;
+    label: string;
+    type: 'wms';
+    url: string;
+    layers: string;
+    format?: string;
+    crs?: string;
+    attribution: string;
+    license: string;
+    minZoom?: number;
+    /** [west, south, east, north] in degrees. */
+    bbox: [number, number, number, number];
+}
+
+/** `/status.houses`: house histories on for the tree, the revision of every house and its task, the counts. */
+export interface LiveHouses {
+    on: boolean;
+    /** Changes with any house or its task: the list (`GET /houses`) is read again only on a new one. */
+    rev: string;
+    /** Task counts; `held` = house tasks set aside by switching the setting off (not houses). */
+    counts: LiveHouseCounts;
+    /** The houses and towns the setting gives to the agent (part 2); absent when the tree's data give no house. */
+    auto?: { houses: number; towns: number };
+    estimate?: LiveHouseEstimate;
+    /** Map layers whose bbox holds a town of the tree's houses (part 2). */
+    layers?: LiveHouseLayer[];
+    /**
+     * spec 145 T1: the research's setting "Also the look of the houses" (switched only in the research's menu);
+     * absent: not said (an archive, an older research).
+     */
+    look?: boolean;
+}
+
+const houseCount = (v: unknown): number => (typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 10_000_000 ? v : 0);
+const houseNumberOrUndef = (v: unknown, max: number): number | undefined =>
+    (typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= max ? v : undefined);
+
+function houseCost(v: unknown, measured: boolean): LiveHouseCost | null {
+    const r = asRecord(v);
+    const minutes = houseNumberOrUndef(r?.minutes, 100_000);
+    if (minutes === undefined) return null;
+    const usd = measured ? houseNumberOrUndef(r?.usd, 1_000_000) : undefined;
+    return { minutes, ...(usd !== undefined ? { usd } : {}) };
+}
+
+/** An estimate of house work, checked: minutes and both units, else null; `usd` kept only when measured. */
+export function sanitizeHouseEstimate(value: unknown): LiveHouseEstimate | null {
+    const r = asRecord(value);
+    if (!r) return null;
+    const measured = r.measured === true;
+    const minutes = houseNumberOrUndef(r.minutes, 10_000_000);
+    const perHouse = houseCost(r.perHouse, measured);
+    const perTown = houseCost(r.perTown, measured);
+    if (minutes === undefined || !perHouse || !perTown) return null;
+    const usd = measured ? houseNumberOrUndef(r.usd, 100_000_000) : undefined;
+    return {
+        ...(r.houses !== undefined ? { houses: houseCount(r.houses) } : {}),
+        ...(r.towns !== undefined ? { towns: houseCount(r.towns) } : {}),
+        minutes, ...(usd !== undefined ? { usd } : {}), measured, perHouse, perTown,
+    };
+}
+
+const LAYER_TEXT = (v: unknown, max: number): string | undefined => {
+    const t = cleanText(v, max);
+    return t ? t : undefined;
+};
+
+/** A map layer, checked: a WMS service on https with its attribution and license and a valid bbox, else null. */
+export function sanitizeHouseLayer(value: unknown): LiveHouseLayer | null {
+    const r = asRecord(value);
+    if (!r || r.type !== 'wms') return null;
+    const id = typeof r.id === 'string' && /^[a-z0-9][a-z0-9._-]{0,39}$/.test(r.id) ? r.id : undefined;
+    let url: string | undefined;
+    try {
+        const u = typeof r.url === 'string' && r.url.length <= 2000 ? new URL(r.url) : null;
+        url = u && u.protocol === 'https:' && !u.username && !u.password ? u.href : undefined;
+    } catch { url = undefined; }
+    const label = LAYER_TEXT(r.label, 200);
+    const layers = typeof r.layers === 'string' && /^[A-Za-z0-9_.:,-]{1,200}$/.test(r.layers) ? r.layers : undefined;
+    const attribution = LAYER_TEXT(r.attribution, 400);
+    const license = LAYER_TEXT(r.license, 200);
+    const b = Array.isArray(r.bbox) && r.bbox.length === 4 && r.bbox.every(x => typeof x === 'number' && Number.isFinite(x))
+        ? r.bbox as number[] : null;
+    const bboxOk = b && Math.abs(b[0]) <= 180 && Math.abs(b[2]) <= 180 && Math.abs(b[1]) <= 90 && Math.abs(b[3]) <= 90 && b[0] < b[2] && b[1] < b[3];
+    if (!id || !url || !label || !layers || !attribution || !license || !b || !bboxOk) return null;
+    const format = typeof r.format === 'string' && /^image\/[a-z0-9.+-]{1,40}$/.test(r.format) ? r.format : undefined;
+    const crs = typeof r.crs === 'string' && /^EPSG:\d{3,6}$/.test(r.crs) ? r.crs : undefined;
+    const kind = typeof r.kind === 'string' && /^[a-z0-9][a-z0-9._-]{0,39}$/.test(r.kind) ? r.kind : undefined;
+    const minZoom = typeof r.minZoom === 'number' && Number.isInteger(r.minZoom) && r.minZoom >= 0 && r.minZoom <= 22 ? r.minZoom : undefined;
+    return {
+        id, ...(kind ? { kind } : {}), label, type: 'wms', url, layers, ...(format ? { format } : {}), ...(crs ? { crs } : {}),
+        attribution, license, ...(minZoom !== undefined ? { minZoom } : {}), bbox: [b[0], b[1], b[2], b[3]],
+    };
+}
+
+/** `/status.houses`, checked: `on` a boolean and a revision, else null (not known); counts not said are 0. */
+export function sanitizeLiveHouses(value: unknown): LiveHouses | null {
+    const r = asRecord(value);
+    if (!r || typeof r.on !== 'boolean' || typeof r.rev !== 'string' || !/^[A-Za-z0-9._-]{1,80}$/.test(r.rev)) return null;
+    const c = asRecord(r.counts) ?? {};
+    const n = houseCount;
+    const autoRec = asRecord(r.auto);
+    const auto = autoRec ? { houses: n(autoRec.houses), towns: n(autoRec.towns) } : undefined;
+    const estimate = r.estimate !== undefined ? sanitizeHouseEstimate(r.estimate) : null;
+    const layers = Array.isArray(r.layers)
+        ? r.layers.slice(0, 50).map(sanitizeHouseLayer).filter((l): l is LiveHouseLayer => !!l) : undefined;
+    return {
+        on: r.on, rev: r.rev, counts: { done: n(c.done), running: n(c.running), queued: n(c.queued), waiting: n(c.waiting), held: n(c.held) },
+        ...(auto ? { auto } : {}), ...(estimate ? { estimate } : {}), ...(layers?.length ? { layers } : {}),
+        ...(typeof r.look === 'boolean' ? { look: r.look } : {}),
+    };
+}
 
 /** `/status.census`: census records on for this research, and the census tasks set aside (null: not known). */
 export interface LiveCensus {
@@ -3962,6 +4698,8 @@ export interface LiveQueueItem {
     kind?: LiveQueueKind;
     /** Its kind of work (`queue.kind`, spec 065 K7.4): an unknown word is `other`; absent: not said. */
     taskKind?: QueueTaskKind;
+    /** The house a task of a house is of (spec 030 §14): its key as `GET /houses` gives it; none for a town's frame. */
+    house?: string;
     /** The one book the task waits for or works in ("B0002", spec 105); absent: none or several. */
     book?: string;
     /** Put forward by "Downloaded book first" (`queue.sameBook`): the book of the last session (spec 105). */
@@ -4299,7 +5037,7 @@ export const WORK_LINK_FEATURE = 'work.link';
  */
 export const QUEUE_KIND_FEATURE = 'queue.kind';
 /** The kinds of work a queued task is, in the order their chips stand (`queue.kind`). */
-export const QUEUE_TASK_KINDS = ['verify', 'records', 'census', 'material', 'places', 'enrich', 'request', 'story', 'history', 'other'] as const;
+export const QUEUE_TASK_KINDS = ['verify', 'records', 'census', 'material', 'places', 'enrich', 'request', 'story', 'history', 'house', 'other'] as const;
 export type QueueTaskKind = typeof QUEUE_TASK_KINDS[number];
 /** A task's kind as the research says it: one known here, any other word `other` (a newer research), else null. */
 export function queueTaskKindOf(v: unknown): QueueTaskKind | null {
@@ -4726,6 +5464,8 @@ function waitingGroupFields(r: Record<string, unknown>, kind: LiveWaiting['kind'
         out.phase = 'sent';
         const sentAt = cleanText(r.sentAt, 40);
         if (Number.isFinite(Date.parse(sentAt))) out.sentAt = sentAt;
+        const sentDay = importAskDay(r.sentDay);
+        if (sentDay) out.sentDay = sentDay;
     }
     const order = asCount(r.order);
     if (order !== null) out.order = order;
@@ -4818,12 +5558,31 @@ export function waitingPlaceFields(r: Record<string, unknown>): Partial<LiveWait
  * announces `waiting.groups` (kind, section, group, phase … are read only then).
  * A place question (kind 'place') is read with or without them.
  */
-export function sanitizeWaiting(value: unknown, groups = false, branches = false, audit = false, gain = false, retry = false): LiveWaiting[] {
+/** A task's people (`persons`, spec 150; kept on this device as `personIds`): valid REFNs only, once each, at most 50; none valid: null. */
+function waitingPersonIds(value: unknown): string[] | null {
+    if (!Array.isArray(value)) return null;
+    const out: string[] = [];
+    for (const v of value.slice(0, 200)) {
+        const ref = researchPersonRef(v);
+        if (ref && !out.includes(ref)) out.push(ref);
+        if (out.length >= 50) break;
+    }
+    return out.length ? out : null;
+}
+
+export function sanitizeWaiting(value: unknown, groups = false, branches = false, audit = false, gain = false, retry = false,
+    imports = false): LiveWaiting[] {
     if (!Array.isArray(value)) return [];
     const out: LiveWaiting[] = [];
     for (const item of value.slice(0, MAX_WAITING)) {
         const r = asRecord(item);
         if (!r) continue;
+        // A question about a send (`waiting.import`): only from a research that announces it, only a well-formed one.
+        if (r.kind === 'import') {
+            const ask = imports ? waitingImportItem(r) : null;
+            if (ask) out.push(ask);
+            continue;
+        }
         const what = cleanText(r.what);
         if (!what) continue;
         const person = researchPersonRef(r.person);
@@ -4831,6 +5590,9 @@ export function sanitizeWaiting(value: unknown, groups = false, branches = false
         // A story names whose it is; without the person it is just a line.
         const story = r.kind === 'story' && person;
         const partner = story ? researchPersonRef(r.partner) : null;
+        // A house's story (spec 145 T4): no person, the house's record as its id and its key.
+        const houseStory = r.kind === 'story' && !person && typeof r.id === 'string' && /^A\d{1,9}$/.test(r.id)
+            && typeof r.house === 'string' && r.house.includes('|') && r.house.length <= 400 && r.house === r.house.trim() ? r.house : null;
         // An archive's question names its host; without a valid one it is just a line. Its id is
         // made of the host (a full one fits, two archives never share it) and its terms stay whole.
         const host = !story && r.kind === 'permission' ? researchArchiveHost(r.host) : null;
@@ -4842,11 +5604,13 @@ export function sanitizeWaiting(value: unknown, groups = false, branches = false
         const branch = branches && r.kind === 'branch' ? researchBranchRef(r.branch) : null;
         // A hypothesis to decide (spec 074, V13): it names the hypothesis by its id; without a valid one it is "other".
         const hypo = groups && !story && !host && r.kind === 'hypothesis' ? researchHypothesisRef(r.id) : null;
-        const kind: LiveWaiting['kind'] = story ? 'story' : host ? 'permission' : placeQ ? 'place' : branch ? 'branch' : hypo ? 'hypothesis' : task ?? undefined;
+        const kind: LiveWaiting['kind'] = story ? 'story' : houseStory ? 'houseStory' : host ? 'permission' : placeQ ? 'place' : branch ? 'branch' : hypo ? 'hypothesis' : task ?? undefined;
+        const personIds = !story && !houseStory && !host && !placeQ && !branch && !hypo ? waitingPersonIds(Array.isArray(r.persons) ? r.persons : r.personIds) : null;
         out.push({
             id: host ? `permission:${host}` : cleanText(r.id, 40), what, on: cleanText(r.on, MAX_WAITING_ON), at: cleanText(r.at ?? r.since, 40),
-            ...(person ? { person } : {}), ...(research ? { research } : {}),
+            ...(person ? { person } : {}), ...(research ? { research } : {}), ...(personIds ? { personIds } : {}),
             ...(story ? { kind: 'story' as const } : {}), ...(partner && partner !== person ? { partner } : {}),
+            ...(houseStory ? { kind: 'houseStory' as const, house: houseStory } : {}),
             ...(host ? { kind: 'permission' as const, host } : {}),
             ...(task && !placeQ && !branch && !hypo ? { kind: task } : {}),
             ...(hypo ? { kind: 'hypothesis' as const, ...waitingHypothesisFields(r) } : {}),
@@ -4860,6 +5624,56 @@ export function sanitizeWaiting(value: unknown, groups = false, branches = false
         });
     }
     return out;
+}
+
+/** A research's id of an import question ("W-S-I0042"). */
+export function isImportAskId(v: unknown): v is string {
+    return typeof v === 'string' && /^W-S-I\d{1,9}$/.test(v);
+}
+
+/** The people of an import question or its preview: valid REFNs with a name, at most `max`, each once. */
+export function waitingImportSamples(value: unknown, max = 3): WaitingImportSample[] {
+    const out: WaitingImportSample[] = [];
+    for (const raw of Array.isArray(value) ? value.slice(0, 20) : []) {
+        const p = asRecord(raw);
+        const id = p ? researchPersonRef(p.id) : null;
+        const name = p ? cleanText(p.name, MAX_NAME) : '';
+        if (!id || !name || out.some(x => x.id === id)) continue;
+        out.push({ id, name });
+        if (out.length >= max) break;
+    }
+    return out;
+}
+
+/** A day "YYYY-MM-DD" that is a real date, else ''. */
+export function importAskDay(v: unknown): string {
+    if (typeof v !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(v)) return '';
+    const t = Date.parse(`${v}T12:00:00Z`);
+    return Number.isFinite(t) && new Date(t).toISOString().slice(0, 10) === v ? v : '';
+}
+
+/**
+ * An import question of `/status.waiting` (`kind: import`, 1127), or null when it is not a valid one (its id, its
+ * input, its count of people): then it is not shown at all. Always a decision, never sent; the research's own
+ * sentence (`what`) is kept for the search only — the app says it in its own words. Its day: `day`, else `at`'s.
+ */
+function waitingImportItem(r: Record<string, unknown>): LiveWaiting | null {
+    const id = isImportAskId(r.id) ? r.id : null;
+    const input = typeof r.input === 'string' && /^I\d{1,9}$/.test(r.input) ? r.input : null;
+    const persons = asCount(r.persons);
+    const at = cleanText(r.at, 40);
+    const day = importAskDay(r.day) || (Number.isFinite(Date.parse(at)) ? new Date(Date.parse(at)).toISOString().slice(0, 10) : '');
+    if (!id || !input || persons === null || persons < 1 || !day) return null;
+    const group = asRecord(r.group);
+    const key = group ? cleanText(group.key, 200) : '';
+    const name = group ? cleanText(group.name, MAX_NAME) : '';
+    const order = asCount(r.order);
+    return {
+        id, what: cleanText(r.what), on: '', at: Number.isFinite(Date.parse(at)) ? at : '', kind: 'import', section: 'decide',
+        importAsk: { input, day, persons, samples: waitingImportSamples(r.samples) },
+        ...(key && name ? { group: { key, name, kind: 'other' as const } } : {}),
+        ...(order !== null ? { order } : {}),
+    };
 }
 
 /** An item's gain (`waiting.gain`, spec 105 K4.1): only a well-formed one with a positive score. */
@@ -4920,6 +5734,8 @@ export function sanitizeQueue(value: unknown, offLine = false, branches = false,
         // What it makes (a story, history): only the kinds known here.
         const kind = r.kind === 'story' || r.kind === 'history' ? r.kind : null;
         const taskKind = queueTaskKindOf(r.taskKind);
+        // The house of a task of a house (spec 030 §14): its key "<town>|<number>"; a town's frame has none.
+        const house = taskKind === 'house' ? queueHouseKey(r.house) : null;
         // The book of the task (spec 105): only a valid id.
         const book = researchBookRef(r.book);
         const sameBook = researchBookRef(r.sameBook);
@@ -4932,12 +5748,17 @@ export function sanitizeQueue(value: unknown, offLine = false, branches = false,
             id, text, state, ...(person ? { person } : {}), ...(research ? { research } : {}),
             ...(off ? { offLine: off } : {}), ...(helps ? { helps } : {}),
             ...(branch ? { branch } : {}), ...(own ? { own } : {}), ...(why ? { why } : {}), ...(pos ? { pos } : {}),
-            ...(kind ? { kind } : {}), ...(taskKind ? { taskKind } : {}), ...(book ? { book } : {}), ...(sameBook ? { sameBook } : {}),
+            ...(kind ? { kind } : {}), ...(taskKind ? { taskKind } : {}), ...(house ? { house } : {}), ...(book ? { book } : {}), ...(sameBook ? { sameBook } : {}),
             ...(run ? { run } : {}),
             ...(heldBy ? { heldBy } : {}), ...(archiveHeld ? { archiveHeld } : {}),
         });
     }
     return out;
+}
+
+/** A house's key in a queued task ("belokamen|16"), or null. */
+function queueHouseKey(v: unknown): string | null {
+    return typeof v === 'string' && /^[^|\s][^|]{0,199}\|[^|]{1,200}$/.test(v) && v === v.trim() ? v : null;
 }
 
 const HELPS_BY: readonly string[] = ['question', 'joins', 'agent', 'partner', 'branch'];
@@ -5333,7 +6154,8 @@ export function sanitizeLiveStatus(value: unknown): LiveStatus | null {
         working: sanitizeWorking(r.working, !!features?.includes(WORKING_HELPS_FEATURE), holdsSaid(features), !!features?.includes(WORKING_SAVING_FEATURE)),
         waiting: [
             ...sanitizeWaiting(r.waiting, !!features?.includes(WAITING_GROUPS_FEATURE), !!features?.includes(OFF_LINE_BRANCHES_FEATURE),
-                !!features?.includes(TASKS_AUDIT_FEATURE), !!features?.includes(WAITING_GAIN_FEATURE), !!features?.includes(WAITING_RETRY_FEATURE)),
+                !!features?.includes(TASKS_AUDIT_FEATURE), !!features?.includes(WAITING_GAIN_FEATURE), !!features?.includes(WAITING_RETRY_FEATURE),
+                !!features?.includes(WAITING_IMPORT_FEATURE)),
             // The files of the books' inbox set aside (`inbox.aside`): decisions under their book.
             ...asideWaiting(statusBooks(r.books, features)),
         ],
@@ -5377,9 +6199,11 @@ export function sanitizeLiveStatus(value: unknown): LiveStatus | null {
         ...(features?.includes(OFF_LINE_BRANCHES_FEATURE) && sanitizeOffLine(r.offLine) ? { offLine: sanitizeOffLine(r.offLine)! } : {}),
         ...(statusBooks(r.books, features) ? { books: statusBooks(r.books, features)! } : {}),
         ...(features?.includes(CENSUS_FEATURE) ? { census: sanitizeCensus(r.census) } : {}),
+        ...(features?.includes('house') ? { houses: sanitizeLiveHouses(r.houses) } : {}),
         ...(features?.includes(INTAKE_AUTO_FEATURE) && sanitizeIntakeSetting(r.intake) ? { intake: sanitizeIntakeSetting(r.intake)! } : {}),
         ...(features?.includes(SORT_CONFIRM_FEATURE) && sanitizeSortSetting(r.sort) ? { sort: sanitizeSortSetting(r.sort)! } : {}),
         ...(features?.includes(QUEUE_PAGE_FEATURE) && sanitizeQueueCounts(r.queueCounts) ? { queueCounts: sanitizeQueueCounts(r.queueCounts)! } : {}),
+        ...(features?.includes('health') && parseHealthStatus(r.health) ? { health: parseHealthStatus(r.health)! } : {}),
         ...runsSaid(r, features),
         ...agentSaid(r.agent),
         ...(sanitizeBrowser(r) ? { browser: sanitizeBrowser(r)! } : {}),
@@ -5512,11 +6336,11 @@ function historyEstimate(v: unknown): { minutes: [number, number]; usd?: [number
     return usd ? { minutes, usd } : { minutes };
 }
 
-/** `tree.kind` and `tree.state`, each read only when `features` names it. */
-function treeSaid(tree: Record<string, unknown> | null, features: string[] | null): Pick<LiveStatus, 'treeKind' | 'treeState'> {
+/** `tree.kind` and `tree.state`, each read only when `features` names it; `tree.demo` (no feature) only when true. */
+function treeSaid(tree: Record<string, unknown> | null, features: string[] | null): Pick<LiveStatus, 'treeKind' | 'treeState' | 'treeDemo'> {
     const kind = features?.includes(TREE_KIND_FEATURE) ? sanitizeTreeKind(tree?.kind) : null;
     const state = features?.includes(TREE_STATE_FEATURE) ? sanitizeTreeState(tree?.state) : null;
-    return { ...(kind ? { treeKind: kind } : {}), ...(state ? { treeState: state } : {}) };
+    return { ...(kind ? { treeKind: kind } : {}), ...(state ? { treeState: state } : {}), ...(tree?.demo === true ? { treeDemo: true as const } : {}) };
 }
 
 /** `accepts.read` stays only from a bridge that says it reads now (`read.now` in `features`). */

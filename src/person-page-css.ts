@@ -22,7 +22,7 @@ export const PERSON_PAGE_LIGHT_TOKENS = [
 ].join('; ') + ';';
 
 /** The font stacks of the app (the file falls back to Georgia / the system sans without the embedded faces). */
-const FONT_STACKS = "--font-serif: 'Strom Serif', Georgia, 'Times New Roman', serif; --font-sans: 'Instrument Sans', -apple-system, 'Segoe UI', sans-serif;";
+export const FONT_STACKS = "--font-serif: 'Strom Serif', Georgia, 'Times New Roman', serif; --font-sans: 'Instrument Sans', -apple-system, 'Segoe UI', sans-serif;";
 
 /**
  * The Ancestors section (spec 029 §8): the fan on a tinted surface (desktop
@@ -519,11 +519,14 @@ html.js .pp-ch-fold[open] > summary { display: none; }
 .pp-story-cont > span { margin-right: 4px; }
 .pp-story-jump { margin-right: 10px; color: var(--primary); }
 a.pp-story-jump { text-decoration: underline; text-underline-offset: 3px; }
+/* The houses the person lived in with their story (spec 145 T4). */
+.pp .pp-story-houses { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 14px 0 0; font-family: var(--font-sans); font-size: 14px; }
+.pp-story-houses .pp-house-link { min-width: 0; overflow-wrap: anywhere; }
 @media (hover: hover) {
   .pp .pp-ch-more:hover { text-decoration-thickness: 2px; }
 }
 @media (pointer: coarse) {
-  .pp .pp-ch-more, .pp-story-jump { display: inline-flex; align-items: center; min-height: 44px; }
+  .pp .pp-ch-more, .pp-story-jump, .pp-story-houses .pp-house-link { display: inline-flex; align-items: center; min-height: 44px; }
 }
 @media (max-width: 640px), (max-width: 1024px) and (max-height: 500px) and (orientation: landscape) {
   .pp .pp-couple-story--tint { padding: 16px; }
@@ -644,6 +647,16 @@ window.addEventListener('afterprint',function(){shut.forEach(function(f){f.open=
  * veil itself is the app's ([data-img-state], index.html).
  */
 export const PERSON_PAGE_WAIT_CSS = `
+/* The person's check (spec 091 §1): the app's window only, never a saved page. */
+.pp-health { margin: 4px 0 0; font-size: 13.5px; }
+.pp-health .pp-act { margin-top: 0; }
+.pp-health-last { color: var(--text-light); }
+/* The order of the marriages (spec 152 §2, §4): the Family section's link and the quiet note of a clash, the window only. */
+.pp-sec-head .pp-act[data-pp-action="marriage-order"] { margin-top: 0; }
+.pp .mo-ppnote { display: flex; align-items: baseline; gap: 7px; margin: 6px 0 0; font-size: 13.5px; line-height: 1.45; color: var(--text-light); }
+.pp .pp-sec-head + .mo-ppnote { margin-top: -6px; }
+.pp .mo-ppnote .mo-dot { flex: none; display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--warning); transform: translateY(-1px); }
+@media (pointer: coarse) { .pp-sec-head .pp-act[data-pp-action="marriage-order"] { min-height: 44px; } }
 .pp-portrait--wait { display: flex; align-items: center; justify-content: center; cursor: default; }
 .pp-portrait--wait .pp-initials-text { font-family: var(--font-serif); font-size: 30px; line-height: 1; color: var(--text-light); }
 .pp-portrait-col { flex: 0 0 auto; display: flex; flex-direction: column; gap: 2px; width: 128px; }

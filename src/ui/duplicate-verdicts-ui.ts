@@ -27,7 +27,8 @@ import type { StromData, TreeId, Person } from '../types.js';
 import { strings } from '../strings.js';
 import { formatFlexDate } from '../dates.js';
 import { uiModule } from './module.js';
-import type { ValidationRowExtra } from './tree-stats.js';
+import type { ValidationRowExtra } from './tree-health-errors-ui.js';
+import { bridgeHereOrMain } from '../windows/window-sat-research.js';
 
 interface TreeVerdicts {
     rid: string;
@@ -81,8 +82,11 @@ export const duplicateVerdictsMethods = uiModule({
     async startDuplicateVerdicts(treeId: string, data: StromData, issues: readonly ValidationIssue[]): Promise<void> {
         const opening = ++openings;
         const rid = researchOf(treeId);
-        const up = !!rid && this.researchBridgeUp(rid) && !!bridgeBase(rid);
-        const mode = verdictsMode({
+        const where = rid ? bridgeHereOrMain(this.researchBridgeUp(rid), bridgeBase(rid)) : 'down';
+        const up = where === 'here';
+        // A window of its own while the main window holds the bridge: the research's verdicts are asked there, so
+        // none are shown here (never "when the research runs" while it runs there).
+        const mode = where === 'main' ? 'none' : verdictsMode({
             research: !!rid,
             bridgeUp: up,
             featureNow: !!rid && up && (this.researchStatusOf(rid)?.features ?? []).includes(DUPLICATES_JUDGE_FEATURE),
@@ -164,8 +168,8 @@ export const duplicateVerdictsMethods = uiModule({
 
     /** The group of possible duplicates of this tree's open dialog shows its rows now. */
     duplicateGroupOpenNow(treeId: string): boolean {
-        if (this.treeValidationOpenFor() !== treeId) return false;
-        return !!document.querySelector(`#tree-validation-modal .vq-group[data-type="${DUP}"] .vq-rows`);
+        if (this.healthErrorsOpenFor() !== treeId) return false;
+        return !!document.querySelector(`#health-errors .vq-group[data-type="${DUP}"] .vq-rows`);
     },
 
     /** The group was opened or closed: the verdicts that came meanwhile take their place. */
@@ -176,7 +180,7 @@ export const duplicateVerdictsMethods = uiModule({
     },
 
     redrawDuplicateVerdicts(treeId: string): void {
-        if (this.treeValidationOpenFor() === treeId) void this.refreshTreeValidationDialog(treeId);
+        if (this.healthErrorsOpenFor() === treeId) void this.refreshHealthErrors(treeId);
     },
 
     /** What a possible duplicate shows of the research's verdict (validationRowExtra). */
@@ -255,17 +259,17 @@ export const duplicateVerdictsMethods = uiModule({
     /** Merge… on a pair the research takes for one person: the existing person merge, the two chosen. */
     async mergeDuplicateFromValidation(treeId: string, keepId: string, otherId: string): Promise<void> {
         if (TreeManager.getActiveTreeId() !== treeId) await this.switchToTree(treeId as TreeId);
-        if (TreeManager.getActiveTreeId() !== treeId || this.treeValidationReadOnly(treeId)) return;
-        // The validation stays on the stack: closing the merge brings it back, redrawn.
-        if (this.dialogStack[this.dialogStack.length - 1] !== 'tree-validation-modal') this.pushDialog('tree-validation-modal');
-        this.closeDialogById('tree-validation-modal');
+        if (TreeManager.getActiveTreeId() !== treeId || this.healthReadOnly(treeId)) return;
+        // The report stays on the stack: closing the merge brings it back, redrawn.
+        if (this.dialogStack[this.dialogStack.length - 1] !== 'tree-health-modal') this.pushDialog('tree-health-modal');
+        this.closeDialogById('tree-health-modal');
         this.pushDialog('person-merge-modal');
         this.showPersonMergeDialog(keepId as never, otherId as never);
     },
 
     /** "Load the new version" (merged in the research): the dialogs closed, the research's version loaded as from its menu. */
     async loadNewVersionFromValidation(treeId: string): Promise<void> {
-        this.closeTreeValidationDialog();
+        this.closeTreeHealthReport(false);
         if (this.isTreeOverviewOpen()) this.closeTreeOverview();
         this.closeTreeManagerDialog();
         this.clearDialogStack();

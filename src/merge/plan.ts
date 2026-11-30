@@ -23,6 +23,7 @@ import { imageMetaOf, headMime } from '../image-meta.js';
 import { dataUrlByteSize } from '../photo.js';
 import { contentFingerprint } from '../research-link.js';
 import { withoutResearchMarks } from './research-marks.js';
+import { withMergedTreeImport } from './merged-import.js';
 import { mergeEdits, personPrint, valueKey } from './record.js';
 import { PERSON_CITATION_FIELDS } from '../model-values.js';
 import type { GedcomDroppedTag } from '../ged-parser.js';
@@ -301,6 +302,8 @@ export function buildPlan(state: MergeState, w: WizardChoices): MergePlan {
                 const at = existingTargetOf(state, p.id)!;
                 items.push({ kind: 'person-join', id: p.id, target: at, on: true });
                 fate.set(p.id, at);
+                // A protected file's living person (spec 151 §13): nothing of the file's details to write.
+                if (w.source.protectedIds?.includes(p.id)) break;
                 differences += detectConflicts(tree.persons[at], p).length;
                 // Two of the import joined with one person of the tree: the first one's detail is written (as the write does).
                 for (const f of fieldItems(tree.persons[at], p, w.scope, rules)) {
@@ -490,7 +493,7 @@ function fillItems(state: MergeState, w: WizardChoices, items: readonly PlanItem
         if (item.kind !== 'person-join' || !item.on) continue;
         const was = tree.persons[item.target];
         let incoming = source.persons[item.id];
-        if (!was || !incoming) continue;
+        if (!was || !incoming || w.source.protectedIds?.includes(item.id)) continue;
         if (w.source.research) incoming = withoutResearchMarks({ persons: { [incoming.id]: incoming }, partnerships: {} }).persons[incoming.id];
         const person = now.get(item.target) ?? structuredClone(was);
         now.set(item.target, person);
@@ -862,6 +865,7 @@ function stateOfPlan(plan: MergePlan, target: StromData, source: StromData): Mer
         updateOnly: plan.mode !== 'new' && plan.scope === 'd',
         ...(plan.mode !== 'new' && plan.scope === 'a' ? { joinedDetails: 'none' as const } : {}),
         ...(plan.mode !== 'new' && plan.scope === 'b' ? { joinedDetails: 'empty' as const } : {}),
+        ...(plan.source.protectedIds?.length ? { protectedIncoming: plan.source.protectedIds } : {}),
     };
 }
 
@@ -937,7 +941,8 @@ export async function applyPlan(plan: MergePlan, target: StromData, source: Stro
             sources: same(Object.keys(source.sources ?? {})),
         };
     } else {
-        const result = await executeMerge(stateOfPlan(plan, target, source));
+        // A merged tree is an import (1127): what it brings is its own, not a person's.
+        const result = await executeMerge(stateOfPlan(plan, target, withMergedTreeImport(source, plan.source)));
         if (!result.success || !result.trace) {
             const issues: VerifyIssue[] = result.check?.problems.map(p => ({ ...p })) ?? [];
             return { ok: false, data: target, record: emptyRecord(plan), issues, ownTrees: [], ...(result.backupKey ? { backupKey: result.backupKey } : {}) };
@@ -1075,8 +1080,10 @@ async function writeOwnTree(plan: MergePlan, group: string, persons: PersonId[],
 }
 
 function emptyRecord(plan: MergePlan): MergeRecord {
+    // The file's protected people are ids of the import: nothing the record keeps.
+    const { protectedIds: _protected, ...source } = plan.source;
     return {
-        id: plan.id, at: new Date().toISOString(), source: plan.source,
+        id: plan.id, at: new Date().toISOString(), source,
         target: { name: plan.target.name, newTree: plan.mode === 'new' }, counts: planCounts(plan), state: 'valid',
         added: [], joined: [], fields: [], partnerships: [], sources: [], places: [], media: [],
     };

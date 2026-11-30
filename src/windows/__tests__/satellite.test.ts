@@ -338,6 +338,25 @@ describe('the main window\'s state', () => {
         expectNoStorage();
     });
 
+    it('View mode follows the main window\'s status, live (spec 153 §11)', async () => {
+        sat.start();
+        await settle();
+        // Before the first status the window has no word of its own: the tree's choice counts.
+        expect(sat.browse()).toBeUndefined();
+        main.post({ type: 'status', ...status({ revision: 100 }) });
+        main.post({ type: 'tree', to: SAT, treeId: TREE, name: 'Hrachovcovi', revision: 100, json: treeJson(['p1', 'Bořivoj']) });
+        await settle();
+        expect(DataManager.isBrowse()).toBe(false);
+        main.post({ type: 'status', ...status({ browse: true, readOnly: true }) });
+        await settle();
+        expect(sat.browse()).toBe(true);
+        expect(DataManager.isBrowse()).toBe(true);
+        expect(DataManager.isReadOnly()).toBe(true);
+        main.post({ type: 'status', ...status() });
+        await settle();
+        expect(DataManager.isBrowse()).toBe(false);
+    });
+
     it('a tree following a live research is read-only here', async () => {
         await connect();
         expect(DataManager.isTreeLocked()).toBe(false);
@@ -608,7 +627,7 @@ describe('the Research overview in its own window (K3)', () => {
         const sent = sat.researchActionResult('waiting-answer', { itemId: 'W1', text: 'Yes' }, 300);
         await settle();
         const req = of('research-action')[0];
-        expect(req).toMatchObject({ action: 'waiting-answer', args: { itemId: 'W1', text: 'Yes' } });
+        expect(req).toMatchObject({ action: 'waiting-answer', args: { itemId: 'W1', text: 'Yes' }, treeId: TREE });
         expect(req.reqId).toBeTruthy();
         main.post({ type: 'research-action-result', to: 'someone-else', reqId: req.reqId!, result: 'fail' });
         main.post({ type: 'research-action-result', to: SAT, reqId: req.reqId!, result: 'saved' });
@@ -618,6 +637,13 @@ describe('the Research overview in its own window (K3)', () => {
         const silent = sat.researchActionResult('waiting-answer', { itemId: 'W1', text: 'Yes' }, 300);
         await settle(301);
         await expect(silent).resolves.toBeNull();
+    });
+
+    it('an action without an outcome carries this window\'s tree too', async () => {
+        await connect();
+        sat.researchAction('places-queue', { places: ['Brodek'] });
+        await settle();
+        expect(of('research-action')[0]).toMatchObject({ action: 'places-queue', treeId: TREE });
     });
 });
 

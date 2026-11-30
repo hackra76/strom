@@ -130,6 +130,10 @@ function fullTree(): Required<StromData> {
         surnameVariants: [['Fíšek', 'Fyšek', 'Fischek']],
         surnameRejections: [{ forms: ['Lhoták', 'Lhota'], id: 'sg_lhotak_lhota', at: '2026-10-20T10:00:00.000Z' }],
         qualityDismissed: [{ kind: 'possibleDuplicate', persons: [ALICE, BOB].sort(), at: '2026-10-21T09:00:00.000Z', sync: 'sent' }],
+        healthReports: [{
+            id: 'hr-1', at: '2026-11-28T10:00:00.000Z', scope: { kind: 'tree' }, ai: [], persons: 2,
+            errors: { errors: 0, warnings: 1, traces: 0 }, sources: [{ id: 'errors', state: 'found', count: 1 }], steps: [],
+        }],
         lineageOverrides: { founders: [BOB], notCarriers: [ALICE] },
         tableViews: [{
             id: 'tv-1', name: 'Births 1840–1870', rowType: 'persons', columns: [{ id: 'name', width: 240 }, { id: 'bDate' }], pinned: 1,
@@ -163,6 +167,8 @@ function fullTree(): Required<StromData> {
             prints: { [BOB]: 'abc123' }, backupId: 'snap-1', sentToResearch: 'I0412',
             undone: [{ at: '2026-11-21T10:00:00.000Z', items: ['s:s1'] }],
         }],
+        // What was said about houses (spec 030, data v27): a name and a house joined under its old number.
+        houses: { 'kolin|12': { name: 'U Lípy', merged: ['kolin|7'] } },
         defaultPersonId: LAST_FOCUSED,
         defaultView: 'last',
         lastFocusPersonId: ALICE,
@@ -403,7 +409,8 @@ type OwnedElsewhere =
     | 'confirmed'           // confirmFact / unconfirmFact (spec 065); a changed value ends it by itself
     | 'researchVerify'      // written by Strom Research only (GEDCOM import, spec 065), never edited
     | 'addedAt'             // written when the person comes into the tree (spec 084 §8), never edited
-    | 'changedAt';          // stamped by the DataManager on every edit of the person (spec 136 D4), never edited
+    | 'changedAt'           // stamped by the DataManager on every edit of the person (spec 136 D4), never edited
+    | 'marriageOrderManual'; // setMarriageOrder / clearMarriageOrder (spec 152), with the order of `partnerships`
 
 /**
  * Compile-time proof that the two lists together cover Person exactly. Add a
