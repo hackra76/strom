@@ -8,7 +8,7 @@
 
 import { strings } from '../strings.js';
 import {
-    DEFAULT_ORDER, PrefKey, SectionPref, SectionPrefs, TopKey, panelSectionOrder, sectionOrder, topTileShown,
+    DEFAULT_ORDER, PrefKey, SectionPref, SectionPrefs, TopKey, panelSectionOrder, prefKeyOfOverview, sectionOrder, topTileShown,
 } from './live-section-prefs.js';
 import { FOLLOW_VIEWS } from '../live-follow-prefs.js';
 
@@ -41,6 +41,12 @@ function followInLabel(): string {
     return strings.live.topFollowIn(FOLLOW_VIEWS.map(v => strings.viewModeSwitch[v]).join(' / '));
 }
 
+/** An overview section's name by its overview key ("Diary"; spec 161: a section's window and its row). */
+export function overviewSectionLabel(key: string): string {
+    const pk = prefKeyOfOverview(key);
+    return pk ? sectionTitle('overview', pk) : strings.live.overviewTitle;
+}
+
 /** A section's title where it is drawn (the panel's words, or the overview's). */
 export function sectionTitle(surface: EditSurface, key: PrefKey): string {
     const r = strings.research;
@@ -49,7 +55,7 @@ export function sectionTitle(surface: EditSurface, key: PrefKey): string {
         switch (key) {
             case 'working': return L.now;
             case 'waiting': return r.waiting;
-            case 'changes': return L.timeline;
+            case 'changes': return L.diary.title;
             case 'queue': return L.queueTitle;
             case 'directions': return L.dirTitleEmpty;
             case 'knows': return L.knowsTitle;
@@ -58,7 +64,7 @@ export function sectionTitle(surface: EditSurface, key: PrefKey): string {
     switch (key) {
         case 'working': return r.atWork;
         case 'waiting': return r.waiting;
-        case 'changes': return r.changes;
+        case 'changes': return L.diary.title;
         case 'queue': return r.queue;
         case 'directions': return L.dirTitleEmpty;
         case 'knows': return L.knowsTitle;
@@ -68,11 +74,13 @@ export function sectionTitle(surface: EditSurface, key: PrefKey): string {
 /** The other place's name of a section, or that only the overview has it ('' = the same name). */
 function sectionAlias(surface: EditSurface, key: PrefKey): string {
     const L = strings.live;
+    // The Diary is named alike in both places; the panel has only its latest changes (spec 142 §17).
+    if (key === 'changes') return surface === 'panel' ? '' : L.diary.panelNote;
     if (surface === 'overview') {
-        if (key === 'working' || key === 'changes') return L.inPanel(sectionTitle('panel', key));
+        if (key === 'working') return L.inPanel(sectionTitle('panel', key));
         return '';
     }
-    if (key === 'working' || key === 'changes') return L.inOverview(sectionTitle('overview', key));
+    if (key === 'working') return L.inOverview(sectionTitle('overview', key));
     if (key === 'directions' || key === 'knows') return L.onlyInOverview;
     return '';
 }

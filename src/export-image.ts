@@ -337,6 +337,11 @@ export interface PosterOptions extends PosterFooterMeta {
     /** Persons drawn with the † marker. */
     deceasedSet?: Set<string>;
     /**
+     * "Leave out the living" (spec 151 P2): these people's cards drawn empty —
+     * the outline only, no name, no avatar, no years, no marks.
+     */
+    blankIds?: ReadonlySet<string>;
+    /**
      * Context-only persons drawn de-emphasized (opacity 0.5), matching the
      * on-screen `indirect` class in the descendants / family views.
      */
@@ -654,6 +659,40 @@ function customCardSvg(
         top += CARD_ROW_HEIGHT * Math.max(1, drawn.length) + detailGap;
     }
     return out.join('');
+}
+
+/** The view a poster prints, as its footer names it. */
+export interface PosterView {
+    mode: 'family' | 'descendants' | 'fan' | 'timeline';
+    /** The fan: ancestors and descendants (else ancestors only), its generations up and down. */
+    fanTwoWay?: boolean;
+    fanGenerations?: number;
+    fanDescGenerations?: number;
+    /** The tree of cards: the depth laid out up and down. */
+    depthUp?: number;
+    depthDown?: number;
+}
+
+/**
+ * The footer's label of the view ("Fan — ancestors of Jan Novák, 4
+ * generations"), naming the focus as `name` gives it; null: a focus left out
+ * ("Leave out the living", spec 151 P2) — the view without a name.
+ */
+export function posterViewLabel(view: PosterView, name: string | null): string {
+    const P = strings.poster;
+    const up = view.depthUp ?? 0, down = view.depthDown ?? 0;
+    const gens = view.fanGenerations ?? 0, desc = view.fanDescGenerations ?? 0;
+    switch (view.mode) {
+        case 'fan':
+            if (view.fanTwoWay) return name === null ? P.viewFanTwoWayNoName(gens, desc) : P.viewFanTwoWay(name, gens, desc);
+            return name === null ? P.viewFanNoName(gens) : P.viewFan(name, gens);
+        case 'timeline':
+            return name === null ? P.viewTimelineNoName : P.viewTimeline(name);
+        case 'descendants':
+            return name === null ? P.viewDescendantsNoName : P.viewDescendants(name);
+        default:
+            return name === null ? P.viewFamilyNoName(up, down) : P.viewFamily(name, up, down);
+    }
 }
 
 /** Fields the shared poster footer needs (a subset of PosterOptions). */
@@ -984,6 +1023,12 @@ export function buildTreeSvg(data: StromData, result: PosterLayout, options: Pos
         // The lineage (a placeholder carries none, as on screen).
         const branchSet = isPlaceholder || (branchMarker === 'none' && !branchTint) ? undefined : options.branchMap?.get(personId);
         const cardFill = (branchTint && branchTintFill(branchSet)) || COLORS.cardBg;
+        if (person && !isPlaceholder && options.blankIds?.has(personId)) {
+            // An empty card (spec 151 P2): its place in the tree kept, nothing of the person drawn.
+            out.push(`<rect class="card-blank" x="${pos.x.toFixed(1)}" y="${pos.y.toFixed(1)}" width="${cw}" height="${ch}" rx="8" fill="${COLORS.cardBg}" stroke="${border}" stroke-width="1"/>`);
+            if (dimmed) out.push('</g>');
+            continue;
+        }
         out.push(`<rect x="${pos.x.toFixed(1)}" y="${pos.y.toFixed(1)}" width="${cw}" height="${ch}" rx="8" fill="${cardFill}" stroke="${border}" stroke-width="1"${borderDash}/>`);
 
         // The lineage marker as on screen: the arc, stripe and corner on the card, the tag over its content.
@@ -1123,7 +1168,7 @@ export function buildTreeSvg(data: StromData, result: PosterLayout, options: Pos
         out.push('<g class="union-order-pills">');
         for (const [personId, b] of [...badges.entries()].sort((a, b) => String(a[0]).localeCompare(String(b[0])))) {
             const pos = result.positions.get(personId);
-            if (!pos) continue;
+            if (!pos || options.blankIds?.has(personId)) continue;
             // Each label measured: the shorter one where the whole does not fit in its half.
             const forms = dense ? [shortPillLabelForm(strings.marriageOrder.short(b.number))]
                 : pillLabelForms(strings.focus.unionOrdinal(b.number), b.year);

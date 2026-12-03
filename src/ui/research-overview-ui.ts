@@ -15,8 +15,8 @@
 
 import { noteQueueStartStatus, QUEUE_SCOPE, QUEUE_START_MS, type QueueStartView } from './queue-start.js';
 import { NOW_LIMIT_NOTE, runsSideBySide } from './queue-work-dialog.js';
-import { RUN_ENDED_MS, linesWithRun, liveRuns, orderRuns, runCount, runLinesOn, runStopOn, runsShown, type LiveRun } from '../research-runs.js';
-import { postRunStop } from '../research-runs-write.js';
+import { RUN_ENDED_MS, linesWithRun, liveRuns, orderRuns, runCount, runFinishOn, runLinesOn, runStopOn, runsShown, type LiveRun } from '../research-runs.js';
+import { postRunFinish, postRunStop } from '../research-runs-write.js';
 import { runEndedText, runName, runWaitText, runsWaitingText } from '../research-runs-text.js';
 import { busySpinHtml, busyStatusEl } from './busy.js';
 import { canvasBusy } from './canvas-busy.js';
@@ -32,7 +32,7 @@ import { Person, PersonId, ResearchHypothesis } from '../types.js';
 import { acceptBatch, acceptBatchRowResult } from '../research-hypothesis-waiting.js';
 import { computeEvidenceGaps } from '../stats.js';
 import { LiveBook, type LiveDirection, LiveChangeKind, LiveWaiting, LiveWorker, ResearchActionMark, WAITING_SECTIONS, type QueueTaskKind, booksOn, waitingGainOn, researchConflictRef, researchPersonRef, researchTaskRef, recentAddsCount, researchDeviceAllows, researchLinkMark, inShowcase, showcaseOff, researchNow } from '../research-link.js';
-import { bookById, bookHeadTitle, bookImagesText, bookMetaParts, bookOfferText, bookTitle, bookWebUrl, urgentBooks, urgentBooksShown } from '../research-books.js';
+import { bookById, bookGetText, bookHeadTitle, bookImagesText, bookMetaParts, bookOfferText, bookTitle, bookWebUrl, bookWholeText, urgentBooks, urgentBooksShown } from '../research-books.js';
 import {
     waitingGroupSendable, waitingGroupHasNote, waitingSendable, waitingUnsendable, waitingFileWritable, waitingSentDayOf, waitingDayShown, waitingDayAgo,
 } from '../research-waiting-write.js';
@@ -58,7 +58,7 @@ import {
 } from './waiting-order-ui.js';
 import { browserGroupNote, browserNote } from '../research-browser.js';
 import { uiModule } from './module.js';
-import { LiveChangeItem, LiveFold, LiveSession, appendChangeText, el, ensureLiveTicker, liveDuration, liveSection, liveSession, nowHelpTopic, timeEl, appendAllHidden, noteWaitingShown, waitingChip, waitingNewChip, liveState, pausedText, appendWorkingHold, workingHoldEl, workingSavingEl, waitsOnUser, appendLinkedText, newWaitingView, waitingKindLabel, appendFollowNote, holdFollowNoteIn, markWaitingFocus, waitingWhyEl, overviewViewing, OverviewViewing, lightsGroup, markOverviewLit, researchSession, researchTableLive, researchHere } from './research-ui.js';
+import { LiveChangeItem, LiveFold, LiveSession, appendChangeText, el, ensureLiveTicker, liveDuration, liveSection, liveSession, nowHelpTopic, timeEl, appendAllHidden, noteWaitingShown, waitingChip, waitingNewChip, liveState, pausedText, appendWorkingHold, workingHoldEl, workingSavingEl, waitsOnUser, appendLinkedText, newWaitingView, waitingKindLabel, appendFollowNote, holdFollowNoteIn, markWaitingFocus, waitingWhyEl, overviewViewing, OverviewViewing, lightsGroup, markOverviewLit, researchSession, researchTableLive, researchHere, periodChangeItems, sectionAwayRow, LiveSectionParts, overviewViewingForWindows, setOverviewViewingForWindows } from './research-ui.js';
 import { storyPeopleLinks, storyWaitingPeople } from './story-compare-ui.js';
 import {
     WorkingLine, directionDragActive, directionGlyph, directionPersonIds, directionRedrawHeld, keepLineFocus, setQueueDirectionFilter, taskDirectionName, workingLineCount, workingLineGroups,
@@ -87,17 +87,22 @@ import { inDeviceMode, deviceComputerName } from './device-mode-ui.js';
 import { deviceProgressSeenAt, deviceProgressSends, noteDeviceProgressSeen, resetDeviceProgressSeen } from './device-progress-ui.js';
 import { PREF_KEYS, PrefKey, SectionPref, prefKeyOfOverview, overviewKeyOf, sectionOrder, sectionPrefs, setSectionPref, topPrefs, topTileShown } from './live-section-prefs.js';
 import { OverviewSourceKind, afterTurnOnKeys, skeletonLines } from '../research-overview-source.js';
-import { sectionTitle } from './live-section-edit.js';
+import { overviewSectionLabel, sectionTitle } from './live-section-edit.js';
+import { helpMark } from './help-mark.js';
 import { keepSectionControlFocus } from './live-section-edit-ui.js';
 import { joinAnd } from '../strings.js';
 import { canOpenWindows, openInNewWindow } from '../windows/window-open.js';
-import { focusOverviewWindow, overviewChanged, overviewInWindow } from '../windows/overview-window.js';
+import { focusOverviewWindow, focusSectionWindow, openSectionWindow, overviewChanged, overviewInWindow, sectionWindowsOffered, sectionWindowsOpen } from '../windows/overview-window.js';
+import { overviewSectionKey, type OverviewSectionKey } from '../windows/window-role.js';
 import { agentMirror } from '../windows/agent-mirror.js';
 import { greyOverviewActions } from './overview-window-states.js';
 import { markShowcaseOff, sampleNoteEl, showcaseDayText, showcaseItemActions, researchLastWork } from './sample-why.js';
 import { houseLabel } from '../houses.js';
 import { importAskWho } from '../research-import-ask.js';
 import { importAskDayText } from './waiting-import-ui.js';
+import { changesInDays, diaryDayLabel, localDay, resetDiary, shiftDay } from '../research-diary.js';
+import { resetDiaryView } from './research-diary-ui.js';
+import { noteLastFollowed } from '../live-last-followed.js';
 import { arrangeOverviewColumns, beginOverviewColumns, noteOverviewSectionRows, nodesAfter, resetOverviewColumns } from './overview-columns-ui.js';
 
 /**
@@ -147,6 +152,18 @@ function focusOverviewKey(key: string): void {
 }
 
 type Filter = 'all' | Exclude<LiveChangeKind, 'other'>;
+
+/** What the Diary's view Changes shows (`changesViewData`). */
+export interface ChangesViewData {
+    changes: LiveChangeItem[];
+    /** Changes the research has besides (Older in the research). */
+    older: number;
+    device: boolean;
+    sends: ReturnType<typeof deviceProgressSends>;
+    seen: number;
+    times: number[];
+    unseen: number;
+}
 type Mode = 'docked' | 'overlay' | 'sheet' | 'window';
 
 let filter: Filter = 'all';
@@ -183,8 +200,17 @@ export interface OverviewOwnWindow {
     frozenAt?(): number | null;
     /** The strip under the head while the main window is closed (null: none). */
     strip?(): HTMLElement | null;
+    /** The window shows this one section alone (spec 161; null or absent: the whole overview). */
+    section?(): OverviewSectionKey | null;
+    /** ⧉ of the window's head: its menu "Remember this window" (spec 162; one button, moved into each head drawn). */
+    windowMenu?(): HTMLElement | null;
 }
 let ownWindow: OverviewOwnWindow | null = null;
+/** The overview opened in the main window (spec 162: its remembered sections' windows open too, in the click). */
+let overviewOpenedHook: (() => void) | null = null;
+export function onResearchOverviewOpened(cb: (() => void) | null): void {
+    overviewOpenedHook = cb;
+}
 /** The last card asked to light up from the window (asked once per row, not per mouse move). */
 let ownWindowHovered: PersonId | null = null;
 
@@ -498,8 +524,18 @@ function drawnSession(): LiveSession | null {
 
 
 /** Stop of a run asked here: while the bridge writes it, done (the run finishing until the bridge says so), refused (its sentence). */
-type RunStopNote = { state: 'stopping' } | { state: 'stopped' } | { state: 'failed'; text: string };
+type RunStopNote = { state: 'stopping' } | { state: 'stopped'; finish?: true } | { state: 'failed'; text: string };
 const runStopNotes = new Map<string, RunStopNote>();
+
+/**
+ * What a finishing run ends on (`run.finish`, spec 157 K3.3): after its task, or at once (its task kept); the task as
+ * "T0388 (its text)". '' : not asked (an older research), or no task said.
+ */
+export function runEndsOnText(run: Pick<LiveRun, 'stop' | 'task' | 'taskText'>): string {
+    if (!run.stop || !run.task) return '';
+    const task = run.taskText ? `${run.task} (${run.taskText})` : run.task;
+    return run.stop === 'finish' ? strings.live.runEndsNow(task) : strings.live.runStopsAfter(task);
+}
 
 /** What Now knows of a stop asked for the run (forgotten once the bridge says it finishes or it ended). */
 function runStopNote(run: Pick<LiveRun, 'id'> & Partial<Pick<LiveRun, 'state'>>): RunStopNote | null {
@@ -575,6 +611,8 @@ export const researchOverviewMethods = uiModule({
             focusOverviewWindow();
             return;
         }
+        // Its sections' windows had it open unseen (spec 161): ⤢ shows it here.
+        setOverviewViewingForWindows(false);
         const s = liveSession();
         if (s && !s.ended && s.treeId === DataManager.getCurrentTreeId()) {
             s.overview = true;
@@ -583,6 +621,7 @@ export const researchOverviewMethods = uiModule({
         }
         openedAt = Date.now();
         resetDeviceProgressSeen();
+        try { overviewOpenedHook?.(); } catch (err) { console.error('overview opened hook failed', err); }
         if (overviewMode() !== 'sheet') {
             try { localStorage.setItem(OPEN_KEY, '1'); } catch { /* not kept */ }
         }
@@ -620,6 +659,26 @@ export const researchOverviewMethods = uiModule({
                 input.dispatchEvent(new Event('input', { bubbles: true }));
             }
         } else heading?.focus({ preventScroll: true });
+    },
+
+    /**
+     * "Whole diary in the overview ›" of the small panel (spec 142 §17): the overview with its Diary unfolded
+     * (until it closes when it was folded or hidden; the choice stays), its heading at the top and focused.
+     */
+    showOverviewDiary(): void {
+        if (overviewInWindow()) {
+            this.openResearchOverview();
+            return;
+        }
+        if (!this.isResearchOverviewOpen()) this.openResearchOverview();
+        if (!drawnSession()) return;
+        this.unfoldOverviewSection('timeline');
+        this.renderLivePanel();
+        const body = document.querySelector<HTMLElement>('#research-overview .research-overview__body');
+        const heading = body?.querySelector<HTMLElement>('[aria-controls="ov-sec-timeline"]');
+        if (!body || !heading) return;
+        scrollHeadingToTop(body, heading);
+        heading.focus({ preventScroll: true });
     },
 
     /**
@@ -754,6 +813,8 @@ export const researchOverviewMethods = uiModule({
         if (ownWindow) return;
         const s = drawnSession();
         if (!s) return;
+        // Closed while following: the diary's "Since last followed" starts here (spec 142 §19).
+        if (s === liveSession() && !s.ended) noteLastFollowed(s.treeId);
         s.overview = false;
         // What was unfolded, opened and new in "Awaiting action" lasts while the overview is open;
         // so do the sections shown whatever their choice.
@@ -765,6 +826,9 @@ export const researchOverviewMethods = uiModule({
         knowsKind = 'all';
         knowsGroupsOpen.clear();
         retryConfirm = null;
+        // The diary opens on the research's today again (spec 142 §7).
+        resetDiary();
+        resetDiaryView();
         if (s !== liveSession()) this.closeOverviewViewing();
         closeAnswerForm();
         clearImagesSeen();
@@ -818,7 +882,8 @@ export const researchOverviewMethods = uiModule({
         const followed = followedOverview();
         const viewed = followed ? null : overviewViewing();
         // The overview in its own window (6g): none is drawn here.
-        const inWindow = overviewInWindow();
+        // Opened only for the windows of its sections (spec 161): none here either.
+        const inWindow = overviewInWindow() || (!followed && overviewViewingForWindows());
         // Another window of the app (spec 097 K2.5): it mirrors the main window's session, the
         // overview's flag with it, but shows the research through its strip only, never the overview.
         // View mode (spec 153 §5): no overview (its actions are the research's); following goes on.
@@ -833,6 +898,8 @@ export const researchOverviewMethods = uiModule({
             if (!inWindow) {
                 beginQueueSlots();
                 endQueueSlots();
+                resetDiary();
+                resetDiaryView();
             }
             if (root) {
                 root.remove();
@@ -851,6 +918,9 @@ export const researchOverviewMethods = uiModule({
         const L = strings.live;
         const r = strings.research;
         const mode = overviewMode();
+        // One section alone in this window (spec 161 §2): its key, from the window's address.
+        const aloneKey = mode === 'window' ? ownWindow?.section?.() ?? null : null;
+        const alonePk = aloneKey ? prefKeyOfOverview(aloneKey) : null;
         if (!root) {
             root = el('aside', 'research-overview');
             root.id = 'research-overview';
@@ -858,7 +928,7 @@ export const researchOverviewMethods = uiModule({
             // under the pointer never gets its mouseleave, and a per-row
             // handler left that card lit up for good.
             root.addEventListener('mouseover', (e) => {
-                const row = (e.target as HTMLElement).closest<HTMLElement>('.research-overview__row.has-person, .research-overview__waiting-item.has-person');
+                const row = (e.target as HTMLElement).closest<HTMLElement>('.research-overview__row.has-person, .research-overview__waiting-item.has-person, .live-person-link[data-person]');
                 hoverCard((row?.dataset.person as PersonId | undefined) ?? null);
             });
             root.addEventListener('mouseleave', () => hoverCard(null));
@@ -869,9 +939,10 @@ export const researchOverviewMethods = uiModule({
         // without it the columns lose their height and with it their scroll. The sections' rows are said anew.
         const scroller = root.querySelector<HTMLElement>('.research-overview__body');
         const scrollTop = scroller?.scrollTop ?? 0;
-        const colScroll = mode === 'window' ? beginOverviewColumns(root) : null;
+        // A section's window has no columns (spec 161 §2).
+        const colScroll = mode === 'window' && !alonePk ? beginOverviewColumns(root) : null;
         // The own window's columns by its width (spec 083 §4) are set once the sections are drawn.
-        root.className = `research-overview research-overview--${mode}`;
+        root.className = `research-overview research-overview--${mode}${alonePk ? ' research-overview--section' : ''}`;
         // A phone's sheet ends where the keyboard begins: what a section's search found stays in sight (spec 083 §3).
         keepSheetOverKeyboard(mode === 'sheet' ? root : null);
         root.dataset.form = `${mode === 'sheet'}:${window.innerWidth >= 1280}`;
@@ -896,7 +967,10 @@ export const researchOverviewMethods = uiModule({
         // Stop, then the follow switch and ⤡ / ×. Stop on the name's line
         // keeps the title whole in the 400px overlay and on a phone.
         // The own window has a head of its own (§6): no ⤡, ×, ⧉ or "Follow in".
-        const head = mode === 'window' ? this.overviewWindowHead(s, source, !!ownWindow?.frozenAt?.()) : el('div', 'research-overview__head');
+        // A section's window (spec 161 §2): the section's title, the tree and the research, its summary, chips and "?".
+        const secHead = aloneKey && alonePk ? this.overviewSectionHead(s, source, !!ownWindow?.frozenAt?.(), aloneKey) : null;
+        const head = secHead ? secHead.head
+            : mode === 'window' ? this.overviewWindowHead(s, source, !!ownWindow?.frozenAt?.()) : el('div', 'research-overview__head');
         // The main window closed (§3.3): what is shown is frozen as of then, every action greyed.
         const frozenAt = mode === 'window' ? ownWindow?.frozenAt?.() ?? null : null;
         if (mode === 'window') {
@@ -905,7 +979,7 @@ export const researchOverviewMethods = uiModule({
             if (closedStrip) root.appendChild(closedStrip);
             // Without following, the bridge answering: what "Follow live" does, under the head (6b).
             // A device of the home network (spec 094 §4, 9): its tree is the research's already; following is an option of the menu.
-            if (source === 'bridge' && !this.activeResearchAgentless() && frozenAt === null && !inDeviceMode() && !inShowcase()) {
+            if (!secHead && source === 'bridge' && !this.activeResearchAgentless() && frozenAt === null && !inDeviceMode() && !inShowcase()) {
                 root.appendChild(el('p', 'research-overview__window-note', L.followNote));
             }
         } else {
@@ -959,31 +1033,48 @@ export const researchOverviewMethods = uiModule({
 
         const body = el('div', 'research-overview__body');
         root.appendChild(body);
-        // Which tree is followed now (after a switch), first.
-        if (source === 'live') appendFollowNote(body, s);
-        this.appendOverviewSummary(body, s, mode, viewed);
+        // Which tree is followed now (after a switch), first; a section's window has none of these (spec 161 §2).
+        if (!secHead) {
+            if (source === 'live') appendFollowNote(body, s);
+            this.appendOverviewSummary(body, s, mode, viewed);
+        }
         // The own window without the bridge (§6 state 3): "not running · showing what is in the tree" and Turn on.
         if (mode === 'window' && viewed?.kind === 'tree' && researchHere()) this.appendOverviewOffFrame(body, viewed);
-        if (s.update) this.appendUpdateStrip(body, s.update.version, s.busy);
+        if (s.update && !secHead) this.appendUpdateStrip(body, s.update.version, s.busy);
 
         // A section hidden by the choice is not drawn, unless shown until the overview closes
         // (expanded, its heading says so and does not fold). A click on a heading is a lasting choice.
-        const shown = (key: string): boolean => sectionPref(key) !== 'hidden' || s.overviewShown.has(key);
+        // A section's window draws its section whatever the choice (spec 161 §2).
+        const shown = (key: string): boolean => key === aloneKey || sectionPref(key) !== 'hidden' || s.overviewShown.has(key);
         const frozenWhen = frozenAt !== null ? L.asOf(formatLiveClock(frozenAt, researchNow(), getCurrentLanguage())) : '';
+        // Its sections open in windows of their own (spec 161 K1.1): not on a phone's sheet, not in a section's window.
+        const windowsHere = mode !== 'sheet' && !secHead && sectionWindowsOffered() && (ownWindow ? true : canOpenWindows());
+        const away: ReadonlySet<OverviewSectionKey> = windowsHere || mode === 'window' ? sectionWindowsOpen() : new Set();
         const fold = (key: string): LiveFold => {
             let f = foldOf(key);
             // Frozen: each section says as of when (Awaiting action without the bridge says its own time).
             if (frozenWhen && !(key === 'waiting' && source === 'tree')) {
                 f = { ...f, extra: [...(f.extra ?? []), el('span', 'research-overview__as-of research-overview__frozen-at', frozenWhen)] };
+            } else if (secHead && source === 'bridge' && viewed && viewed.refreshedAt > 0) {
+                // Without following (spec 161 §2 state 2): as of the bridge's last state, in the window's head.
+                const when = L.asOf(formatLiveClock(viewed.refreshedAt, researchNow(), getCurrentLanguage()));
+                f = { ...f, extra: [...(f.extra ?? []), el('span', 'research-overview__as-of', when)] };
             }
+            if (secHead) return { ...f, alone: secHead.fill };
             const pk = prefKeyOfOverview(key);
-            return pk ? { ...f, menu: (h, at) => this.openLiveSectionMenu(h, pk, 'overview', at) } : f;
+            if (!pk) return f;
+            const sectionKey = overviewSectionKey(key);
+            const win = windowsHere && sectionKey && !f.locked && !s.overviewShown.has(key)
+                ? { window: { label: sectionTitle('overview', pk), open: () => openSectionWindow(sectionKey) } } : {};
+            return { ...f, ...win, menu: (h, at) => this.openLiveSectionMenu(h, pk, 'overview', at) };
         };
         // A device's phone (spec 094 §4, 4.3): a section without a choice of its own opens only when it is the first with content.
         const firstOpen = mode === 'sheet' && inDeviceMode() ? firstSectionWithContent(s, source === 'tree') : null;
         const foldOf = (key: string): LiveFold => {
             const id = `ov-sec-${key}`;
             const pk = prefKeyOfOverview(key);
+            // Alone in its window: never folded, no choice of the panel shown (spec 161 §2).
+            if (secHead) return { id, collapsed: false, onToggle: () => {} };
             if (sectionPref(key) === 'hidden') {
                 const tag = el('span', 'live-section__tag', L.hiddenTag);
                 const note = el('p', 'live-section__once');
@@ -1008,7 +1099,7 @@ export const researchOverviewMethods = uiModule({
         };
 
         // Every section hidden: a word and the way back instead (a section shown for a while still comes).
-        if (PREF_KEYS.every(k => sectionPrefs()[k] === 'hidden')) {
+        if (!secHead && PREF_KEYS.every(k => sectionPrefs()[k] === 'hidden')) {
             appendAllHidden(body, (anchor) => this.openLiveSectionEditor(anchor, 'overview'));
         }
         // Without the bridge only what the tree holds: the agent's work comes once the research runs.
@@ -1044,7 +1135,8 @@ export const researchOverviewMethods = uiModule({
                 else this.appendOverviewDirections(host, s, fold('directions'), mode, shown('now'));
             },
             changes: () => {
-                if (!fromTree && shown('timeline')) this.appendOverviewTimeline(host, s, fold('timeline'), mode);
+                // The Diary (spec 142 §17): its views where the research offers the diary, else Changes alone.
+                if (!fromTree && shown('timeline')) this.appendOverviewDiarySection(host, s, fold('timeline'), mode, source);
             },
             queue: () => {
                 if (!fromTree && !s.ended && shown('queue')) this.appendQueueSection(host, s, fold('queue'), 20, L.queueTitle, true);
@@ -1055,19 +1147,34 @@ export const researchOverviewMethods = uiModule({
         };
         // In the sections' order (one for the overview and the panel); the own window notes what each drew for its columns.
         const drawnSections: { key: PrefKey; nodes: ChildNode[] }[] = [];
-        for (const key of sectionOrder()) {
+        // The sections in windows of their own (spec 161 §3): a row each in their place; with columns one list
+        // at the end of the lead (they are not in the columns).
+        const awayList = colScroll && away.size > 0 ? body.appendChild(el('div', 'research-overview__away-list')) : null;
+        const order = alonePk ? [alonePk] : sectionOrder();
+        for (const key of order) {
+            const ovKey = overviewSectionKey(overviewKeyOf(key));
+            if (!secHead && ovKey && away.has(ovKey)) {
+                // Hidden meanwhile: no row (the window stays).
+                if (sectionPref(ovKey) !== 'hidden') {
+                    (awayList ?? host).appendChild(sectionAwayRow(ovKey, sectionTitle('overview', key), () => focusSectionWindow(ovKey)));
+                }
+                continue;
+            }
             const mark = body.lastChild;
             draw[key]();
+            if (secHead && body.lastChild === mark) this.appendEmptySection(host, key, fold(overviewKeyOf(key)), fromTree);
             const nodes = colScroll ? nodesAfter(body, mark) : [];
             if (nodes.length > 0) drawnSections.push({ key, nodes });
         }
+        if (awayList && !awayList.firstChild) awayList.remove();
         // The research not running (on a computer): one line names what comes once it runs (not on a phone,
         // whose state says the agent's work is seen on the computer; none when all of it is hidden).
         if (fromTree && researchHere()) {
-            const names = afterTurnOnKeys(sectionOrder(), sectionPrefs()).map(k => sectionTitle('overview', k));
+            const keys = alonePk ? afterTurnOnKeys([alonePk], {}) : afterTurnOnKeys(sectionOrder(), sectionPrefs());
+            const names = keys.map(k => sectionTitle('overview', k));
             if (names.length > 0) body.appendChild(el('p', 'research-overview__after-on', L.afterTurnOn(joinAnd(getCurrentLanguage(), names))));
         }
-        this.appendOverviewFoot(root, s, mode);
+        if (!secHead) this.appendOverviewFoot(root, s, mode);
         // The own window: what the main window's tree lights now said at its button (the docked overview sits beside the pill);
         // nothing lit once the main window is closed (its tree with it).
         if (mode === 'window') markOverviewLit(root, frozenAt !== null ? null : this.evidenceHighlightNow());
@@ -1707,11 +1814,25 @@ export const researchOverviewMethods = uiModule({
             add(B.detailTasks, `${b.tasks}${b.parked > 0 ? ` · ${B.parked(b.parked)}` : ''}`);
             if (b.folder) add(B.detailFolder, b.folder);
             if (b.access === 'online-login' || b.access === 'online-free') add(B.detailAccess, b.access === 'online-login' ? B.login : B.accessFree);
+            // The whole book of its archive (spec 105 K6.2): there or not, and Settings… where it is switched.
+            const whole = bookWholeText(b);
+            if (whole) {
+                const dd = el('dd', '', `${whole} `);
+                const settings = el('button', 'link-button research-overview__book-whole-settings', B.urgentSettings);
+                settings.type = 'button';
+                settings.dataset.archive = b.whole!.host;
+                settings.onclick = () => this.openBooksSettings();
+                dd.appendChild(settings);
+                dl.append(el('dt', '', B.detailWhole), dd);
+            }
             row.appendChild(dl);
         }
         const actions = el('div', 'research-overview__urgent-actions');
         const offer = bookOfferText(b);
         if (offer) actions.appendChild(el('span', 'research-overview__book-offer', offer));
+        // How to download it by hand (spec 105 K6.1): the whole book at once, or image by image.
+        const get = bookGetText(b);
+        if (get) actions.appendChild(el('span', 'research-overview__book-get', get));
         const url = bookWebUrl(b);
         if (url) {
             const web = el('a', 'waiting-action waiting-action--link research-overview__waiting-archiveweb', L.waitingTask.archiveWeb);
@@ -2173,6 +2294,8 @@ export const researchOverviewMethods = uiModule({
         const box = el('div', 'research-overview__waiting-groupactions research-overview__book-actions');
         const offer = bookOfferText(b);
         if (offer) box.appendChild(el('span', 'research-overview__book-offer', offer));
+        const get = bookGetText(b);
+        if (get) box.appendChild(el('span', 'research-overview__book-get', get));
         const url = bookWebUrl(b);
         if (url) {
             const web = el('a', 'waiting-action waiting-action--link research-overview__waiting-archiveweb', L.waitingTask.archiveWeb);
@@ -3232,10 +3355,14 @@ export const researchOverviewMethods = uiModule({
             const since = timeEl(w.since, 'sincefor');
             if (since) text.appendChild(since);
             appendWorkingHold(text, w);
+            // Its run asked to end (`run.finish`, spec 157 K3.3): on which task, after it or at once.
+            const run = w.run ? liveRuns(s).find(r => r.id === w.run) : undefined;
+            const endsOn = run?.state === 'finishing' ? runEndsOnText(run) : '';
+            if (endsOn) text.appendChild(el('div', 'research-overview__run-note', endsOn));
             li.appendChild(text);
             // Its actions in a row of links under the text (the text keeps the whole width).
             const person = personByRefn(w.person);
-            const actions = this.overviewNowActions(w, mode, person ? () => this.overviewShowPerson(person.id, mode) : null, s.features);
+            const actions = this.overviewNowActions(w, mode, person ? () => this.overviewShowPerson(person.id, mode) : null, s.features, run);
             if (actions) li.appendChild(actions);
             list.appendChild(li);
         }
@@ -3320,7 +3447,7 @@ export const researchOverviewMethods = uiModule({
      * what it found and closes the session; not on the phone's sheet).
      * Nothing to offer: no row.
      */
-    overviewNowActions(w: LiveWorker, mode: Mode, show: (() => void) | null, features: readonly string[] | null = null): HTMLElement | null {
+    overviewNowActions(w: LiveWorker, mode: Mode, show: (() => void) | null, features: readonly string[] | null = null, run?: LiveRun): HTMLElement | null {
         const L = strings.live;
         const row = el('div', 'research-overview__now-actions');
         if (show) {
@@ -3331,7 +3458,8 @@ export const researchOverviewMethods = uiModule({
         }
         // A device of the home network (spec 094 §4, 4.3): "Stop run" through the bridge, without a mark.
         const runId = w.run;
-        if (inDeviceMode() && runId && !w.paused && runStopOn(features) && researchDeviceAllows('run-stop')) {
+        // Not for a run already ending (asked here or elsewhere): its End now or nothing is left to ask.
+        if (inDeviceMode() && runId && !w.paused && run?.state !== 'finishing' && runStopOn(features) && researchDeviceAllows('run-stop')) {
             const btn = el('button', 'link-button research-overview__run-stop');
             btn.type = 'button';
             btn.title = L.runStopHint;
@@ -3346,7 +3474,10 @@ export const researchOverviewMethods = uiModule({
             }
             row.appendChild(btn);
         }
-        const finish = mode !== 'sheet' && w.session && !w.paused ? this.activeResearchLink('finish', { session: w.session }) : null;
+        // A general run alone (no block of runs): its "End now" here, in place of the terminal's Finish (spec 157 K3.3).
+        const endNow = run && !w.paused ? this.overviewEndNowButton(run, features, mode) : null;
+        if (endNow) row.appendChild(endNow);
+        const finish = mode !== 'sheet' && w.session && !w.paused && !endNow ? this.activeResearchLink('finish', { session: w.session }) : null;
         if (finish) {
             const btn = setResearchActionLabel(el('button', 'link-button research-overview__finish'), L.finishSession, researchLinkMark('finish'));
             btn.type = 'button';
@@ -3455,8 +3586,9 @@ export const researchOverviewMethods = uiModule({
     overviewNowRun(run: LiveRun, s: LiveSession, runs: readonly LiveRun[], mode: Mode): HTMLElement {
         const L = strings.live;
         const local = runStopNote(run);
-        const shown: LiveRun = local?.state === 'stopped' && (run.state === 'working' || run.state === 'waiting')
-            ? { ...run, state: 'finishing' } : run;
+        // Asked here a moment ago: finishing at once, as asked (after its task, or at once), until the bridge says so.
+        const shown: LiveRun = local?.state === 'stopped' && (run.state === 'working' || run.state === 'waiting' || run.state === 'finishing')
+            ? { ...run, state: 'finishing', stop: local.finish || run.stop === 'finish' ? 'finish' : 'stop' } : run;
         const d = run.research ? s.researches.find(x => x.id === run.research) : undefined;
         const li = el('li', `research-overview__run${shown.state === 'ended' ? ' is-ended' : ''}`);
         li.dataset.run = run.id;
@@ -3502,6 +3634,9 @@ export const researchOverviewMethods = uiModule({
             }
             if (skipped.length > 0) note(L.runSkips(skipped.map(x => x.name).join(', ')));
         }
+        // What it ends on (`run.finish`, spec 157 K3.3): "Stops after finishing task T… (text)", or at once.
+        const endsOn = shown.state === 'finishing' ? runEndsOnText(shown) : '';
+        if (endsOn) note(endsOn);
         if (shown.state === 'waiting' && shown.wait?.for === 'browser') note(L.runBrowserNote);
         if (shown.state === 'waiting' && shown.wait?.reason) note(shown.wait.reason);
         // An ended run: why it ended (the limit, an error) first, then a direction's run gives it back to the whole queue.
@@ -3560,6 +3695,31 @@ export const researchOverviewMethods = uiModule({
      * id). Waiting for the limit, an archive or a reason of its own: no Finish and stop, as a paused session today.
      * Finishing: Show in tree only. On the phone's sheet: Show in tree only. Nothing to offer: no row.
      */
+    /**
+     * "End now" through the bridge (`run.finish`, spec 157 K3.3): no terminal, a device too; also for a run asked to
+     * stop after its task. It stands in for the terminal's Finish and stop. Null: not offered for this run.
+     */
+    overviewEndNowButton(run: LiveRun, features: readonly string[] | null | undefined, mode: Mode): HTMLElement | null {
+        const L = strings.live;
+        const finishable = run.state === 'working' || (run.state === 'waiting' && (run.wait?.for === 'browser' || run.wait?.for === 'download'));
+        const endNow = runFinishOn(features) && researchDeviceAllows('run-finish') && (mode !== 'sheet' || inDeviceMode())
+            && (finishable || (run.state === 'finishing' && run.stop === 'stop'));
+        if (!endNow) return null;
+        const btn = el('button', 'link-button research-overview__run-finish');
+        btn.type = 'button';
+        btn.title = L.runEndNowHint;
+        if (runStopNote(run)?.state === 'stopping') {
+            btn.setAttribute('aria-disabled', 'true');
+            btn.setAttribute('aria-busy', 'true');
+            btn.classList.add('is-busy');
+            btn.innerHTML = `${busySpinHtml(12)}${researchBridgeActionLabel(L.runEndNow, 'run-finish')}`;
+        } else {
+            btn.innerHTML = researchBridgeActionLabel(L.runEndNow, 'run-finish');
+            btn.onclick = () => void this.finishRunNow(run.id);
+        }
+        return btn;
+    },
+
     overviewRunActions(run: LiveRun, s: LiveSession, mode: Mode, d: LiveDirection | undefined): HTMLElement | null {
         const L = strings.live;
         const row = el('div', 'research-overview__now-actions research-overview__run-actions');
@@ -3605,7 +3765,11 @@ export const researchOverviewMethods = uiModule({
             row.appendChild(btn);
         }
         const finishable = run.state === 'working' || (run.state === 'waiting' && (run.wait?.for === 'browser' || run.wait?.for === 'download'));
-        const finish = mode !== 'sheet' && finishable ? this.activeResearchLink('finish', { run: run.id }) : null;
+        // "End now" through the bridge (`run.finish`, spec 157 K3.3): no terminal, a device too; also for a run asked
+        // to stop after its task. It stands in for the terminal's Finish and stop.
+        const endNow = this.overviewEndNowButton(run, s.features, mode);
+        if (endNow) row.appendChild(endNow);
+        const finish = mode !== 'sheet' && finishable && !runFinishOn(s.features) ? this.activeResearchLink('finish', { run: run.id }) : null;
         if (finish) {
             const btn = setResearchActionLabel(el('button', 'link-button research-overview__finish'), L.finishSession, researchLinkMark('finish'));
             btn.type = 'button';
@@ -3632,14 +3796,31 @@ export const researchOverviewMethods = uiModule({
     },
 
     /**
+     * "End now" of one run (`run.finish`, spec 157 K3.3): asked once ("The task in progress stays waiting"), then
+     * through the bridge; the run finishing at once, its task kept in the queue. A refusal said under the run.
+     */
+    async finishRunNow(runId: string): Promise<void> {
+        const L = strings.live;
+        if (runStopNote({ id: runId })?.state === 'stopping') return;
+        const ok = await this.showConfirm(L.runEndNowText, L.runEndNowAsk, { confirmLabel: L.runEndNow, cancel: L.runEndNowKeep, variant: 'danger' });
+        if (!ok) return;
+        runStopNotes.set(runId, { state: 'stopping' });
+        this.renderResearchOverview();
+        const r = await this.writeRunStop(runId, true);
+        if (!r.ok && !researchDeviceAllows('run-finish')) runStopNotes.delete(runId);
+        else runStopNotes.set(runId, r.ok ? { state: 'stopped', finish: true } : { state: 'failed', text: r.text });
+        this.renderResearchOverview();
+    },
+
+    /**
      * Stop of one run written through the bridge, the status read again after it; the refusal's sentence.
      * The overview's own window asks its main window.
      */
-    async writeRunStop(runId: string): Promise<{ ok: true } | { ok: false; text: string }> {
+    async writeRunStop(runId: string, finish = false): Promise<{ ok: true } | { ok: false; text: string }> {
         const L = strings.live;
         const s = researchSession();
         if (!s || s.ended) return { ok: false, text: L.dirBridgeDown };
-        const r = await postRunStop(s.bridge.base, runId);
+        const r = await (finish ? postRunFinish(s.bridge.base, runId) : postRunStop(s.bridge.base, runId));
         // 404 runs.unknown: the run is gone, nothing more to stop.
         if (r.ok || r.status === 404) {
             this.researchStatusAfterWrite(s);
@@ -3652,27 +3833,79 @@ export const researchOverviewMethods = uiModule({
         };
     },
 
-    /** Progress: the changes while watching, by task, filtered; hover and click reach the tree. */
-    appendOverviewTimeline(body: HTMLElement, s: LiveSession, fold: LiveFold, mode: Mode): void {
-        const L = strings.live;
-        // A preview: the last 24 hours, at most 20 steps; a quiet day still
-        // shows the last step. The research has the rest.
-        const recent = recentChanges(s.changes);
-        const changes = recent.length > 0 || s.changes.length === 0
-            ? groupChanges(recent).slice(0, MAX_STEPS).flatMap(g => g.items)
-            : groupChanges(s.changes)[0].items;
-        const older = s.changes.length - changes.length;
-        noteOverviewSectionRows('changes', changes.length);
-        // A device (spec 094 §4, 4.6): the sends among the rows, and what came since Progress was last seen here.
+    /**
+     * What the Diary's view Changes shows (spec 142 §17, §18; Progress before it): `day` null, a preview of
+     * the last 24 hours (at most 20 steps; a quiet day still shows the last step); a day, that day's changes
+     * (by this device's date). The research has the rest (`older`). A device (spec 094 §4, 4.6): the sends
+     * among the rows, and how many came since Changes was last seen here.
+     */
+    changesViewData(s: LiveSession, day: string | null = null, to: string = day ?? ''): ChangesViewData {
+        let changes: LiveChangeItem[];
+        // A day (or a period from `day` to `to`) older than the session's own list reaches: read of the research
+        // for it (spec 142 D4, log.since).
+        const period = day ? periodChangeItems(s, day, to) : null;
+        if (day) changes = changesInDays(period ?? s.changes, day, to);
+        else {
+            const recent = recentChanges(s.changes);
+            changes = recent.length > 0 || s.changes.length === 0
+                ? groupChanges(recent).slice(0, MAX_STEPS).flatMap(g => g.items)
+                : groupChanges(s.changes)[0].items;
+        }
+        // Older: a day's, those of the days before it; the preview's, those left out of it.
+        // A day read of the research: the list does not reach it, the research holds what is older.
+        const older = period ? 1 : day ? changesInDays(s.changes, '0000-01-01', shiftDay(day, -1)).length : s.changes.length - changes.length;
         const device = inDeviceMode();
         const sends = device ? deviceProgressSends(this.researchStatusOf(s.researchId)?.sends) : [];
         const seen = device ? deviceProgressSeenAt(s.treeId) : Infinity;
         const times = [...changes.map(c => Date.parse(c.at)), ...sends.map(x => Date.parse(x.at))].filter(Number.isFinite);
         const unseen = times.filter(t => t > seen).length;
-        if (device && !fold.collapsed && times.length > 0) noteDeviceProgressSeen(s.treeId, Math.max(...times));
-        const summary = unseen > 0 ? L.newChanges(unseen) : changes.length + sends.length > 0 ? String(changes.length + sends.length) : undefined;
-        const host = liveSection(body, { ...fold, title: L.timeline, summary });
-        host.classList.add('research-overview__timeline');
+        return { changes, older, device, sends, seen, times, unseen };
+    },
+
+    /** The Diary's folded summary without the diary (Progress's): "N new" on a device, else how many changes the view shows. */
+    timelineSummary(d: ChangesViewData): string | undefined {
+        const L = strings.live;
+        return d.unseen > 0 ? L.newChanges(d.unseen) : d.changes.length + d.sends.length > 0 ? String(d.changes.length + d.sends.length) : undefined;
+    },
+
+    /**
+     * The changed people lit in the tree follow what the Diary shows now (a filter, a view): its "Show changed
+     * in the tree" clicked again, quietly; none there, the lights go out. Not on a phone (the tree is under the sheet).
+     */
+    relightChangedPeople(mode: Mode): void {
+        if (mode === 'sheet' || this.evidenceHighlightKind() !== 'changed') return;
+        const show = document.querySelector<HTMLButtonElement>('#research-overview .research-overview__show-changed');
+        if (show) {
+            relighting = true;
+            try { show.click(); } finally { relighting = false; }
+        } else this.endEvidenceHighlight();
+    },
+
+    /** "Show changed in the tree" for these people (none in the tree: no button); `title` names the highlight. */
+    changedInTreeButton(ids: readonly PersonId[], title: string, mode: Mode): HTMLButtonElement | null {
+        const inTree = [...new Set(ids)].filter(id => DataManager.getPerson(id));
+        if (inTree.length === 0) return null;
+        const show = el('button', 'link-button research-overview__show-changed', strings.live.showChanged);
+        show.type = 'button';
+        show.onclick = () => {
+            if (mode === 'sheet') this.closeResearchOverview();
+            // Followed a filter: nobody asked anew, so the own window does not bring the main window forward.
+            this.startPersonHighlight('changed', title, inTree, null, relighting ? { quiet: true } : undefined);
+        };
+        lightsGroup(show, 'changed', title);
+        return show;
+    },
+
+    /**
+     * The Diary's view Changes (Progress before spec 142): the changes by task, filtered; hover and click
+     * reach the tree. `d`: from `changesViewData`; `seenNow`: the view is in sight (a device notes it seen).
+     */
+    appendChangesView(host: HTMLElement, s: LiveSession, mode: Mode, d: ChangesViewData, seenNow: boolean,
+        diary?: { byDay: boolean; opened: boolean }): void {
+        const L = strings.live;
+        const { changes, older, device, sends, seen, times } = d;
+        noteOverviewSectionRows('changes', changes.length);
+        if (device && seenNow && times.length > 0) noteDeviceProgressSeen(s.treeId, Math.max(...times));
 
         const bar = el('div', 'research-overview__timeline-bar');
         const filters = el('div', 'research-overview__filters');
@@ -3693,38 +3926,23 @@ export const researchOverviewMethods = uiModule({
                 toggledGroups.clear();
                 this.renderResearchOverview();
                 // The changed people shown in the tree follow the filter.
-                if (mode !== 'sheet' && this.evidenceHighlightKind() === 'changed') {
-                    const show = document.querySelector<HTMLButtonElement>('#research-overview .research-overview__show-changed');
-                    if (show) {
-                        relighting = true;
-                        try { show.click(); } finally { relighting = false; }
-                    } else this.endEvidenceHighlight();
-                }
+                this.relightChangedPeople(mode);
             };
             filters.appendChild(chip);
         }
         bar.appendChild(filters);
-        // The people of the changes the progress shows (the same 24 hours and
+        // The people of the changes the view shows (the same 24 hours and
         // steps, the chosen filter), so the tree and the list agree.
         const pool = changes.filter(c => filter === 'all' || c.kind === filter);
-        const changedIds = [...new Set(pool.flatMap(c => c.personIds))].filter(id => DataManager.getPerson(id));
         const changedTitle = [L.changedTitle, filter === 'all' ? '' : labels[filter]].filter(Boolean).join(' · ');
-        if (changedIds.length > 0) {
-            const show = el('button', 'link-button research-overview__show-changed', L.showChanged);
-            show.type = 'button';
-            show.onclick = () => {
-                if (mode === 'sheet') this.closeResearchOverview();
-                // Followed a filter: nobody asked anew, so the own window does not bring the main window forward.
-                this.startPersonHighlight('changed', changedTitle, changedIds, null, relighting ? { quiet: true } : undefined);
-            };
-            lightsGroup(show, 'changed', changedTitle);
-            bar.appendChild(show);
-        }
-        host.appendChild(bar);
+        const show = this.changedInTreeButton(pool.flatMap(c => c.personIds), changedTitle, mode);
+        if (show) bar.appendChild(show);
+        // In the Diary (spec 142 §20) its filters chose the changes already and its bar is drawn by it.
+        if (!diary) host.appendChild(bar);
 
-        const shown = filter === 'all' ? changes : changes.filter(c => c.kind === filter);
+        const shown = diary || filter === 'all' ? changes : changes.filter(c => c.kind === filter);
         if (device) {
-            this.appendDeviceTimeline(host, s, shown, sendsIn(filter) ? sends : [], seen, mode);
+            this.appendDeviceTimeline(host, s, shown, diary || sendsIn(filter) ? sends : [], seen, mode);
             this.appendOverviewOlder(host, older, mode);
             return;
         }
@@ -3733,58 +3951,77 @@ export const researchOverviewMethods = uiModule({
             this.appendOverviewOlder(host, older, mode);
             return;
         }
-        const groups = groupChanges(shown);
+        // Over a period of more days (the Diary): by day, newest first, each under its heading "Mon 30 Nov · 12 changes".
+        const parts: { day: string; items: LiveChangeItem[] }[] = [];
+        if (diary?.byDay) {
+            for (const c of shown) {
+                const t = Date.parse(c.at);
+                const day = Number.isFinite(t) ? localDay(t) : '';
+                const last = parts[parts.length - 1];
+                if (last && last.day === day) last.items.push(c);
+                else parts.push({ day, items: [c] });
+            }
+        } else parts.push({ day: '', items: shown });
+        const opened = diary ? diary.opened : filter !== 'all';
         // Open: what goes on now (a task a run works on); what is done folds.
         // A filter opens every group: what it found is to be seen. A click
         // flips that for the group.
         const running = new Set(s.working.filter(w => !w.paused && w.task).map(w => w.task));
-        groups.forEach((g, i) => {
-            const newest = Date.parse(g.items[0].at);
-            const oldest = Date.parse(g.items[g.items.length - 1].at);
-            // Stable while the group grows at its newest end.
-            const key = `${g.run}:${Number.isFinite(oldest) ? oldest : i}`;
-            const now = running.has(g.title);
-            const open = (now || filter !== 'all') !== toggledGroups.has(key);
-            const to = i === 0 && now ? L.groupNow : Number.isFinite(newest) ? hhmm(newest) : '';
-            const span = [Number.isFinite(oldest) ? hhmm(oldest) : '', to].filter(Boolean).join(' – ');
-            const gh = el('button', 'research-overview__group-head');
-            gh.type = 'button';
-            gh.setAttribute('aria-expanded', String(open));
-            const chevron = el('span', 'live-section__chevron', open ? '▾' : '▸');
-            chevron.setAttribute('aria-hidden', 'true');
-            const title = el('span', 'research-overview__group-title', g.title);
-            const dir = taskDirectionName(s, g.items.find(c => c.research)?.research);
-            if (dir) title.appendChild(el('span', 'research-overview__dir', ` · ${dir}`));
-            gh.append(chevron, title, el('span', 'research-overview__group-span', `${span} · ${g.items.length}`));
-            gh.onclick = () => {
-                if (toggledGroups.has(key)) toggledGroups.delete(key);
-                else toggledGroups.add(key);
-                this.renderResearchOverview();
-            };
-            host.appendChild(gh);
-            if (!open) return;
-            const list = el('ul', 'research-overview__rows live-changes');
-            const sources = this.liveSourceLinks(s, mode === 'sheet');
-            const gateway = this.changeSourceGateway(s.researchId);
-            for (const c of g.items.slice(0, GROUP_ROWS)) {
-                const li = el('li', 'research-overview__row');
-                const ts = Date.parse(c.at);
-                if (Number.isFinite(ts) && ts >= openedAt && Date.now() - ts < 4000) li.classList.add('is-new');
-                li.appendChild(el('span', 'research-overview__row-time', Number.isFinite(ts) ? hhmm(ts) : ''));
-                const text = el('span', 'research-overview__row-text');
-                if (appendChangeText(text, c, (id) => this.overviewShowPerson(id, mode), sources, gateway)) this.appendSourceInNewer(text, s, c, true);
-                li.appendChild(text);
-                const target = c.personIds.find(id => DataManager.getPerson(id));
-                if (target) {
-                    li.classList.add('has-person');
-                    li.dataset.person = target;
-                    li.onclick = () => this.overviewShowPerson(target, mode);
-                }
-                list.appendChild(li);
+        const lang = getCurrentLanguage();
+        const today = localDay();
+        for (const part of parts) {
+            if (part.day) {
+                host.appendChild(el('h4', 'dv-dayhead', diaryDayLabel(part.day, today, lang, strings.live.diary)))
+                    .appendChild(el('span', '', ` · ${strings.live.diary.changesHead(part.items.length)}`));
             }
-            host.appendChild(list);
-            if (g.items.length > GROUP_ROWS) host.appendChild(el('p', 'research-overview__group-more', L.groupMore(g.items.length - GROUP_ROWS)));
-        });
+            groupChanges(part.items).forEach((g, i) => {
+                const newest = Date.parse(g.items[0].at);
+                const oldest = Date.parse(g.items[g.items.length - 1].at);
+                // Stable while the group grows at its newest end.
+                const key = `${g.run}:${Number.isFinite(oldest) ? oldest : i}`;
+                const now = running.has(g.title);
+                const open = (now || opened) !== toggledGroups.has(key);
+                const to = i === 0 && now ? L.groupNow : Number.isFinite(newest) ? hhmm(newest) : '';
+                const span = [Number.isFinite(oldest) ? hhmm(oldest) : '', to].filter(Boolean).join(' – ');
+                const gh = el('button', 'research-overview__group-head');
+                gh.type = 'button';
+                gh.setAttribute('aria-expanded', String(open));
+                const chevron = el('span', 'live-section__chevron', open ? '▾' : '▸');
+                chevron.setAttribute('aria-hidden', 'true');
+                const title = el('span', 'research-overview__group-title', g.title);
+                const dir = taskDirectionName(s, g.items.find(c => c.research)?.research);
+                if (dir) title.appendChild(el('span', 'research-overview__dir', ` · ${dir}`));
+                gh.append(chevron, title, el('span', 'research-overview__group-span', `${span} · ${g.items.length}`));
+                gh.onclick = () => {
+                    if (toggledGroups.has(key)) toggledGroups.delete(key);
+                    else toggledGroups.add(key);
+                    this.renderResearchOverview();
+                };
+                host.appendChild(gh);
+                if (!open) return;
+                const list = el('ul', 'research-overview__rows live-changes');
+                const sources = this.liveSourceLinks(s, mode === 'sheet');
+                const gateway = this.changeSourceGateway(s.researchId);
+                for (const c of g.items.slice(0, GROUP_ROWS)) {
+                    const li = el('li', 'research-overview__row');
+                    const ts = Date.parse(c.at);
+                    if (Number.isFinite(ts) && ts >= openedAt && Date.now() - ts < 4000) li.classList.add('is-new');
+                    li.appendChild(el('span', 'research-overview__row-time', Number.isFinite(ts) ? hhmm(ts) : ''));
+                    const text = el('span', 'research-overview__row-text');
+                    if (appendChangeText(text, c, (id) => this.overviewShowPerson(id, mode), sources, gateway)) this.appendSourceInNewer(text, s, c, true);
+                    li.appendChild(text);
+                    const target = c.personIds.find(id => DataManager.getPerson(id));
+                    if (target) {
+                        li.classList.add('has-person');
+                        li.dataset.person = target;
+                        li.onclick = () => this.overviewShowPerson(target, mode);
+                    }
+                    list.appendChild(li);
+                }
+                host.appendChild(list);
+                if (g.items.length > GROUP_ROWS) host.appendChild(el('p', 'research-overview__group-more', L.groupMore(g.items.length - GROUP_ROWS)));
+            });
+        }
         this.appendOverviewOlder(host, older, mode);
     },
 
@@ -3865,6 +4102,8 @@ export const researchOverviewMethods = uiModule({
         if (showField) mountSectionSearch(host, search, total);
         const toks = tokenize(showField ? search?.text ?? '' : '');
         if (total === 0 && toks.length === 0) {
+            // Alone in its window (spec 161 §2 state 5): a word instead of an empty body.
+            if (fold.alone) host.appendChild(el('p', 'live-empty research-overview__empty', strings.live.knowsEmptyWindow));
             if (search) appendSearchOutcome(host, search, { searching: false, found: 0, total: 0, kindLabel: null, onAllKinds: () => {} });
             if (verify) host.appendChild(verify);
             return;
@@ -4295,7 +4534,55 @@ export const researchOverviewMethods = uiModule({
             head.appendChild(follow);
         }
         head.appendChild(this.liveSectionMoreButton('research-overview__more', 'overview'));
+        const menu = ownWindow?.windowMenu?.();
+        if (menu) head.appendChild(menu);
         return head;
+    },
+
+    /**
+     * The head of a window of one section (spec 161 §2): the section's title as the overview draws it (with its
+     * count), under it "{tree} · Research overview · {research}", its summary and chips on the right, its "?" last;
+     * no following, run or ⋯ (those are the overview's). `fill` takes the parts the section's heading would carry.
+     */
+    overviewSectionHead(s: LiveSession, source: OverviewSourceKind, frozen: boolean, key: OverviewSectionKey): { head: HTMLElement; fill: (p: LiveSectionParts) => void } {
+        const L = strings.live;
+        const head = el('div', 'research-overview__head research-overview__head--window');
+        head.appendChild(el('span', `live-dot live-dot--still${source === 'live' && !frozen ? '' : ' live-dot--off'}`));
+        const titles = head.appendChild(el('div', 'research-overview__titles'));
+        const tree = ownWindow?.treeName() ?? '';
+        const h1 = titles.appendChild(el('h1', 'research-overview__title'));
+        const setTitle = (t: string): void => {
+            h1.textContent = t;
+            h1.title = [t, L.overviewTitle, tree].filter(Boolean).join(' · ');
+        };
+        setTitle(overviewSectionLabel(key));
+        const research = s.name && s.name !== tree ? s.name : '';
+        const line = tree ? strings.win.sectionHeadSub(tree, research) : [L.overviewTitle, research].filter(Boolean).join(' · ');
+        titles.appendChild(el('div', 'research-overview__sub')).appendChild(el('span', 'research-overview__name', line)).title = line;
+        const meta = head.appendChild(el('span', 'research-overview__sec-meta'));
+        // ⧉ "Remember this window" (spec 162) before the section's "?".
+        const menu = ownWindow?.windowMenu?.();
+        if (menu) head.appendChild(menu);
+        const fill = (p: LiveSectionParts): void => {
+            setTitle(p.title);
+            meta.replaceChildren(...(p.summary ? [p.summary] : []), ...p.extra);
+            head.querySelector(':scope > .help-mark')?.remove();
+            if (p.help) head.appendChild(helpMark(p.help));
+        };
+        return { head, fill };
+    },
+
+    /**
+     * A section with nothing to draw, alone in its window (spec 161 §2 state 5): its head and a word
+     * (the research off: the line under the frame names it instead).
+     */
+    appendEmptySection(host: HTMLElement, key: PrefKey, fold: LiveFold, fromTree: boolean): void {
+        const L = strings.live;
+        const body = liveSection(host, { ...fold, title: sectionTitle('overview', key) });
+        const text = key === 'waiting' ? L.waitingScopeNone
+            : key === 'queue' && !fromTree ? L.queueEmptyWindow
+            : key === 'knows' ? L.knowsEmptyWindow : '';
+        if (text) body.appendChild(el('p', 'live-empty research-overview__empty', text));
     },
 
     /**

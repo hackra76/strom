@@ -57,8 +57,14 @@ archive's permission**, **letter**, **family**, **web**, **other**.
 - **From research 1.26.0:** `--kind images` with `--images` and `--kind check` with `--check` are taken as a repetition, not
   an error.
 - **Since:** research 1.0.0. Kinds, `--to` and `--request` from 1.14.0.
+- **From research 1.39.0 (the agent's browser first):** the agent writes no wait at an address or book of an archive
+  its browser may go to (the permission **through the browser**) and is ready for, as long as its browser opened no
+  page there in this session. The command is refused, nothing is written, and the agent hears the way through its
+  browser: save or read the images, find the volume and its link. The wait is written when the browser was there and
+  could not (a check whether a person is at the computer, a login, the archive stopped it), or when the browser is not
+  ready. It does not concern a letter and the family, nor a wait for the browser (`--browser`, [R6.2.3](#R6.2.3)).
 
-<!-- zdroj: research:src/commands/tasks.ts:975-1050 task wait, :497-520 waitOptions, :392-417 stateChange · src/core/model.ts:540 WAIT_KINDS · src/core/waitkind.ts:150 waitKindOf (ASK_USER, firstClause) · assets/method/waiting.md -->
+<!-- zdroj: research:src/commands/tasks.ts:975-1050 task wait, :497-520 waitOptions, :392-417 stateChange · src/core/model.ts:540 WAIT_KINDS · src/core/waitkind.ts:150 waitKindOf (ASK_USER, firstClause) · assets/method/waiting.md · 1.39.0: research:165dd211 src/commands/tasks.ts refuseOwnBrowserWait (isAgent; ne letter/family; bookBrowserArchive permitted; browserState ready; currentSession; siteAskedSince, lastTabOn; task.wait-own-browser), src/core/metrics.ts siteAskedSince · CHANGELOG.cs.md 1.39.0 (agent už takové snímky či stránky nenechá na člověku dřív, než tam zkusí svůj prohlížeč) -->
 
 <a id="R6.2.1"></a>
 ### R6.2.1 Images saved by hand
@@ -86,9 +92,18 @@ archive's permission**, **letter**, **family**, **web**, **other**.
   ended — the next session goes on with it; or images 12-15 to be saved by hand from … into the task's folder").
   This holds also for waits written by an older research.
   When the obstacle is gone, a person returns the task to the agent ([R6.7.3](#R6.7.3)).
+- **From research 1.39.0:** saving stopped by the end of the session returns to the agent by itself at the start of
+  its next session ([R6.7.3](#R6.7.3)); it stays in **What waits** only when the task was returned 3 times in
+  24 hours already. An image whose saving gave nothing the agent saves again; no waiting for downloads to be allowed
+  ([R9.5](R9-archives.md#R9.5)).
+- **From research 1.40.0:** when the agent would save the images of an archive only through the browser itself after
+  one step (the Claude in Chrome extension, the permission "through the browser", or Claude Code in place of an
+  agent whose browser strom does not watch), **What waits**, `strom status` and `strom doctor` say that step
+  ([R9.4.3](R9-archives.md#R9.4.3)). At Codex only that the images are saved by hand.
 - **Since:** research 1.0.0. Waking after saving from 1.15.0.
 
-<!-- zdroj: research:62e335eb, 6fee0f71 src/core/inboxwait.ts (000.jpg jednou, pořadí složky po 20 min, částečný příchod) · 81de7cdb src/core/waiting.ts waitOnNow, ownSaveSaid (browser.wait.held, browser.wait.stopped) · src/commands/tasks.ts:1000-1025 (--images, inbox) · src/commands/media.ts:135-170 wakeWaiting · assets/method/waiting.md · app:src/research-waiting.ts:251 waitingActions (folder) · src/ui/research-overview-ui.ts:1023, src/ui/waiting-task-ui.ts:231 · src/strings.ts waitingTask.openFolder -->
+<!-- zdroj: research:fd3172b6 src/core/browserfix.ts browserFix, browserFixWords · src/commands/tasks.ts fixOf · src/cli/menu-waiting.ts browserFixHere · dirigent:spec/156 -->
+<!-- zdroj: research:62e335eb, 6fee0f71 src/core/inboxwait.ts (000.jpg jednou, pořadí složky po 20 min, částečný příchod) · 81de7cdb src/core/waiting.ts waitOnNow, ownSaveSaid (browser.wait.held, browser.wait.stopped) · 1.39.0: research:9cdc7b7e src/core/retry.ts resumeStoppedSaves (retryLimit), src/commands/session.ts resumeStopped · 48d079a1, 476f065d src/commands/media.ts heldSaves (savedNothing), src/core/waiting.ts ownWaitNow · src/commands/tasks.ts:1000-1025 (--images, inbox) · src/commands/media.ts:135-170 wakeWaiting · assets/method/waiting.md · app:src/research-waiting.ts:251 waitingActions (folder) · src/ui/research-overview-ui.ts:1023, src/ui/waiting-task-ui.ts:231 · src/strings.ts waitingTask.openFolder -->
 
 <a id="R6.2.2"></a>
 ### R6.2.2 A site to check
@@ -103,6 +118,39 @@ and its images can be seen**, **Only to be viewed there** or **It does not work*
 - **Since:** research 1.14.0
 
 <!-- zdroj: research:src/commands/tasks.ts:439-470 checkUrl (task.check-search) · src/core/model.ts:510 CHECK_ANSWERS · src/core/waiting.ts:51-65 SECTION · src/cli/menu-waiting.ts:637 checkSite -->
+
+<a id="R6.2.3"></a>
+### R6.2.3 Waiting for the agent's browser
+
+A task needs the agent's browser for an archive only through a person's browser ([R9.5](R9-archives.md#R9.5)), but
+no browser is connected, or several are connected and none is on this computer. The task then waits for the browser,
+not for images saved by hand.
+
+- **Enforced by the code:**
+  - `strom task wait T… --browser none` (none connected): strom writes the text of the wait itself, "the agent's
+    browser — none connected now; the task comes back by itself once it opens a page in this research". The task
+    returns to the queue by itself after the first page the agent's browser (Claude in Chrome) opens in this research,
+    in any session; or a person returns it from What waits (**Return to the agent**, [R6.7.3](#R6.7.3)). Nothing is
+    needed from a person;
+  - `strom task wait T… --browser "A|B"` (several connected, none on this computer): the task waits for a person's
+    answer, "Which browser is the agent to use: A / B? (none of them is on this computer; the answer is kept for this
+    computer)". The names are those the list of connected browsers gives, at least two, each at most 200 characters;
+  - the answer must name one of the browsers offered: the same name regardless of case and diacritics, or an
+    unambiguous part of the name. Otherwise it is refused and nothing is written. The choice is kept as the setting of
+    this computer `browser.name` and returns to the queue the other tasks of the research that waited for the choice
+    too. The agent's brief then picks this browser when it is connected;
+  - `--browser` does not go with `--images` or `--check` and needs no `--on`. The kind of waiting is **other**. A new
+    wait of the task removes the wait for the browser.
+- **Method only:** the agent never picks a browser of another computer itself; somebody may be working there. In an
+  automatic session: several connected, it picks `browser.name`, else the browser on this computer, else a local one;
+  none of them, it waits with `--browser "A|B"`; none connected, it waits with `--browser none`; then the session ends.
+  In a chat the agent asks the person.
+- **Controls:** terminal: `strom task wait T… --browser none|"<name>|<name>"`, the answer in **What waits** or
+  `strom task wake T… --answer "<name>"`; `strom config set browser.name "<name>"` and `strom config unset
+  browser.name` (the agent asks again), both a person's only. App: the answer at the item in Awaiting action.
+- **Since:** research 1.39.0
+
+<!-- zdroj: research:e8050986 src/commands/tasks.ts task wait --browser (awaitsBrowser, none|"A|B", ≥ 2 názvy, ≤ 200 znaků, ne s --images/--check, wait.kind other, browserWaitSaid), task wake --answer (chosenBrowser, task.browser-name, saveUserConfig browserName, ostatní waitsForBrowser(true) zpět), stateChange (awaitsBrowser smazáno) · src/core/browserwait.ts waitsForBrowser, chosenBrowser (foldText, jednoznačná část), wakeBrowserWaits · src/core/chromehook.ts answerChromeEvent (post, ne app ani codex → wakeBrowserWaits) · src/core/retry.ts retryOf (awaitsBrowser bez názvů → retry.browser; s názvy ne) · src/core/config.ts browser.name (kind text) · src/commands/setup.ts requireHuman browser.name · src/brief/brief.ts browserRules (chosen, --browser) · assets/lang/cs.json browser.none, browser.which, retry.browser · test/cli/browser-wait.test.ts -->
 
 <a id="R6.3"></a>
 ## R6.3 Decisions
@@ -399,7 +447,10 @@ the task to the queue, and the agent deals with it in its next work.
 - A parked task is neither in the list nor in the queue. With the date `--until` it returns by itself and is open
   already on that day. Without a date it waits until someone wakes it. Parking requires a reason.
 - **Controls:** terminal: `strom task park T… --reason "<why>" --until YYYY-MM-DD`, back `strom task wake T…`.
-  App: the section **Queue**, **Park** (a link to the terminal, without a date).
+  App: the section **Queue**, **Park** (a link to the terminal, without a date); from app 3.35.0 with research 1.40.0
+  **Park**, **Drop** and **Resume** directly, without the terminal, also from a device
+  ([S4.2](S4-research-from-the-app.md#S4.2)). Without a reason the research writes one itself, in the research's
+  language. A task parked because of a decision on an archive is brought back only by that decision on the computer.
 - **Since:** research 1.0.0. The return after images from 1.15.0, after an archive's decision from 1.14.0.
 - **From research 1.26.0:**
   - images return only a task that waits for images of exactly that book. A task waiting for a person to check a
@@ -433,14 +484,27 @@ written as the person's answer, and the task goes first in the queue.
     through the browser;
   - a page in an archive viewer `strom media save` does not know (today ARON of the Moravian Land Archive,
     `www.mza.cz/aron/…`), only with the permission **through the browser**: the agent only reads the images from the
-    screen, none is saved.
-- **Never:** a letter, a request to the family, a check of a site, an archive's permission, a request sent, a
-  proposal of a transcript, an archive by hand only, images of a book the agent's browser may not go to, and nothing
-  in a research that serves as an archive.
+    screen, none is saved;
+  - from research 1.39.0 a task that waits for the agent's browser because none was connected (`--browser none`,
+    [R6.2.3](#R6.2.3)); the reason "the agent's browser — it goes on once connected". A task that waits for the
+    choice of a browser returns only by a person's answer;
+  - from research 1.39.0 a website to look at, a check of a site (`--check`) and a wait **other** at an archive the
+    agent's browser may go to (the permission **through the browser**), written earlier too: what a person would do
+    there, the agent's browser does (saves or reads the images, finds the volume and its link). A wait **other** only
+    by the address it gives itself, not by the archive of its book. A check of a site returned writes no answer of the
+    person;
+  - from research 1.39.0 a wait **other** at a book with files of another scan set aside: the agent decides them
+    itself ([R9.5.1](R9-archives.md#R9.5.1)).
+- **Never:** a letter, a request to the family, an archive's permission, a request sent, a proposal of a transcript,
+  an archive by hand only, images or pages the agent's browser may not go to (a login, an archive without the
+  permission **through the browser**, a path strom's list keeps every automated tool off), and nothing in a research
+  that serves as an archive. A check of a site belonged here until research 1.38.0.
 - **Why it waits now:** for such a task the research says the reason of the current wait, not a text written
   earlier: downloads held back (with the archive's website), saving stopped, the agent's browser reaches the archive
-  now, the Claude in Chrome extension is connected in no browser, or the research's agent is other than Claude Code
-  with the Claude in Chrome extension. A task returned before that waits again ends with "tried again 18:40, held
+  now, the Claude in Chrome extension is connected in no browser, from research 1.39.0 "the agent's browser reaches … now —
+  it looks there itself" (a website, a check of a site, other) and "files of B… set aside (n) — the agent now decides
+  itself which is the image", or strom does not watch the browser of the research's
+  agent (an agent other than Claude Code, Codex without strom's hook confirmed or without its browser plugin's skill; [R9.4.3](R9-archives.md#R9.4.3)). A task returned before that waits again ends with "tried again 18:40, held
   back again" (or "waits again"); a time older than today comes with its day. The research also says the number of
   images the task still misses, when it knows it.
 - **What returning does:**
@@ -452,7 +516,12 @@ written as the person's answer, and the task goes first in the queue.
     in the Strom app; …"), so the agent knows what was missing. No answer of the person is written;
   - what the agent's browser was to save for the task and never did is dropped; the next session saves it anew;
   - nothing starts and nothing is paid: a running research (`strom run`) takes the task, otherwise it waits first in
-    the queue for the next start.
+    the queue for the next start;
+  - from research 1.39.0 a task whose saving through the agent's browser stopped by the end of the session is
+    returned by the research itself, without a person: at the start of the agent's next session (`strom session
+    start`, `strom run`), when nothing is held back and no open session holds the task. The task goes first in the
+    queue with the note "back to the agent: the session that saved its images through the browser ended mid-way — the
+    next one saves them", and counts toward the limit of 3 times in 24 hours.
 - **Limits:**
   - one task at most 3 times in 24 hours. Then the research says from when it can go again; when the cause lasts,
     the task ends in **What waits** again and does not loop;
@@ -470,7 +539,7 @@ written as the person's answer, and the task goes first in the queue.
   ([S4.4.14](S4-research-from-the-app.md#S4.4.14)).
 - **Since:** research 1.37.0 (app 3.32.0)
 
-<!-- zdroj: research:9d626062 src/core/retry.ts retryOf (held, stopped, screen jen se svolením permitted, ruční awaits jen bookBrowserArchive permitted nebo viaConnector; ne letter/family/check/permission, proposal, awaitsCheck, waitPhaseOf ≠ todo, actsAsArchive), RETRY_MAX 3, RETRY_WINDOW_MS 24 h, when (HH:MM dnes, jinak humanWhen) · src/commands/tasks.ts retryWake (task.retry-answer, task.retry-person: isAgent nebo STROM_SESSION bez STROM_FOR_APP, task.not-waiting, task.changed --expect, task.retry-not, task.retry-limit; vše nebo nic pod zámkem; stateChange open, queueAt {do: next, at} stejný čas, retried {at, by, givenIn app, times}, poznámka retry.note/retry.note.app, saves bez taken zahozené) · src/core/queue.ts rankTasks (tried jen sezení po retried.at; returned → ne lacksImages/blocked) · src/cli/menu-waiting.ts (ui.wait.d.retry, ui.wait.a.retry, ui.wait.retry.until, ui.wait.retry.done, skupina back.length ≥ 2 ui.wait.group.retry) · assets/lang/cs.json retry.* · assets/archives.json mza.cz screenOnly /aron/ · src/core/live.ts POST /waiting/<T…> a /group/<key> {"do":"retry"}, feature waiting.retry · strom help task wake · CHANGELOG.cs.md 1.37.0 · dirigent:spec/089 K1.1–K1.5, K1.2b, K2.1, K3.1 -->
+<!-- zdroj: research:9d626062 src/core/retry.ts retryOf (held, stopped, screen jen se svolením permitted, ruční awaits jen bookBrowserArchive permitted nebo viaConnector; ne letter/family/check/permission, proposal, awaitsCheck, waitPhaseOf ≠ todo, actsAsArchive), RETRY_MAX 3, RETRY_WINDOW_MS 24 h, when (HH:MM dnes, jinak humanWhen) · src/commands/tasks.ts retryWake (task.retry-answer, task.retry-person: isAgent nebo STROM_SESSION bez STROM_FOR_APP, task.not-waiting, task.changed --expect, task.retry-not, task.retry-limit; vše nebo nic pod zámkem; stateChange open, queueAt {do: next, at} stejný čas, retried {at, by, givenIn app, times}, poznámka retry.note/retry.note.app, saves bez taken zahozené) · src/core/queue.ts rankTasks (tried jen sezení po retried.at; returned → ne lacksImages/blocked) · src/cli/menu-waiting.ts (ui.wait.d.retry, ui.wait.a.retry, ui.wait.retry.until, ui.wait.retry.done, skupina back.length ≥ 2 ui.wait.group.retry) · assets/lang/cs.json retry.* · assets/archives.json mza.cz screenOnly /aron/ · src/core/live.ts POST /waiting/<T…> a /group/<key> {"do":"retry"}, feature waiting.retry · strom help task wake · CHANGELOG.cs.md 1.37.0 · dirigent:spec/089 K1.1–K1.5, K1.2b, K2.1, K3.1 · 1.39.0: research:c696ed2e src/core/retry.ts retryOf (kind letter/family/permission → nic; web/check/other bez awaits u bookBrowserArchive permitted → retry.web, jinak stav prohlížeče; other jen ownUrlOf; aside → retry.aside), resumeStoppedSaves (stopped bez held, heldTasks, retryLimit; open, queueAt next, retried, retry.note.resumed; neuložené SaveRecord zahozeny) · src/commands/session.ts resumeStopped (session start, strom run) · src/core/browserhelp.ts bookBrowserArchive (cesta z knownDisallow) · src/commands/tasks.ts retryWake (task.retry-not: „a letter, the family, an archive's permission, a request sent, a site or images its browser may not go to“), help task wake --retry · assets/lang/cs.json retry.web, retry.aside, retry.note.resumed · commits 165dd211, 9cdc7b7e · CHANGELOG.cs.md 1.39.0 (Zpět agentovi i víc z „Co čeká“) · dirigent:spec/089 K1.6–K1.9 -->
 
 <a id="R6.8"></a>
 ## R6.8 Books with the most tasks
@@ -539,11 +608,21 @@ written answer of the archive.
   ([R9.10.1](R9-archives.md#R9.10.1)).
 - **Limits:** the archive's terms come before the offer. The app and the terminal offer the whole book only when the
   terms say so.
+- **From research 1.40.0** a book also says how to get it by hand (the field `get`): **the whole book at once**, at an
+  archive that gives it so, "as one ZIP file after logging in to the archive" (eBadatelna SOA Praha), otherwise
+  **image by image**. The whole book at once is given by the archive only to an account it approved; whether the
+  person has one is said by their switch ([R6.8.5](#R6.8.5)). Without it: "to download: image by image — the whole
+  book at once not available with this account (strom task books whole {archive} yes, once it is)". The item in
+  **What waits** of a task that waits for a book's images speaks the same way: "Download the whole book … at once as
+  one ZIP file, after logging in to the archive into the folder … of the inbox — it holds the images … the task
+  needs.", or "Save image by image (a book at once cannot be downloaded from this archive now): …".
 - **Controls:** terminal: `strom task books --json` (the field `download`: `whole`, `range`, `selected`, `none`, and
-  the quotation `downloadTerms`). App: "Whole book can be downloaded", "Images … can be downloaded", "Selected images
-  … can be downloaded" ([S4.4.4](S4-research-from-the-app.md#S4.4.4)).
-- **Since:** research 1.35.0
+  the quotation `downloadTerms`; from research 1.40.0 `get`: `whole` or `images`). App: "Whole book can be
+  downloaded", "Images … can be downloaded", "Selected images … can be downloaded"
+  ([S4.4.4](S4-research-from-the-app.md#S4.4.4)).
+- **Since:** research 1.35.0; how to get the book research 1.40.0
 
+<!-- zdroj: research:fd3172b6 assets/archives.json (ebadatelna.soapraha.cz wholeBook zip, login) · src/core/books.ts get (whole | images podle přepínače) · src/core/wholestate.ts · assets/lang/cs.json ui.books.get.*, wait.get.whole*, wait.get.images · strom help task books (97f24e5a) -->
 <!-- zdroj: research:b1749433 assets/archives.json wholeBook {how offered|allowed|selected|never, says, from terms|termsPage|reply} (ebadatelna.soapraha.cz offered termsPage; digi.ceskearchivy.cz, www.ceskearchivy.cz selected reply; aron./imgx.vychodoceskearchivy.cz, vychodoceskearchivy.cz, www.landesarchiv-nrw.de, apertus.rlp.de allowed terms; agad.gov.pl, agadd*.home.net.pl allowed reply; familysearch.org, www.archion.de never; mza.cz bez wholeBook) · src/core/terms.ts wholeBookFor · src/core/books.ts downloadOf (b.url, jinak repo.url; bez údaje range), offerable · karta prace/1116-vyzkum-105-knihy-a (V4: čísla snímků znají jen čekající úkoly), -b (MZA bez citace, range) · spec 105 rozhodnutí U1 -->
 
 <a id="R6.8.2"></a>
@@ -569,12 +648,22 @@ waits for the book. They belong to the book, and all its tasks then read them fr
   - a copy made by the file manager ("33 2.jpg", "33 kopie.jpg") is image 33, and a file that is the same scan as an
     image under another number is put aside as `<file>.same-as-M…` and reported, never silently deleted; the same as
     in the folder of a waiting task ([R9.6](R9-archives.md#R9.6)).
+  - **from research 1.40.0** a ZIP file of the whole book, saved into the folder of a book or of a waiting task, is
+    first unpacked into the same folder, and its images are then taken by the numbers in their names like the others
+    (a name whose number strom does not know stays lying and is reported). It is unpacked only safely, otherwise not
+    at all: a name outside the folder, more than 20,000 files, an image over 512 MB or all of them over 32 GB, a file
+    compressed far more than a scan can be (a ZIP bomb), two same names, a file of the same name already in the
+    folder, too little space on the disk or a ZIP strom cannot read (ZIP64, damaged) leave the whole ZIP lying, and
+    strom says why. Of what is unpacked only the images are kept (the ZIP's folders flattened, the rest left out),
+    nothing is overwritten; the ZIP then goes to the system's trash (otherwise into the hidden folder
+    `.strom-unpacked/` beside it), never deleted for good. A ZIP still being written waits.
 - **Limits:** the folders of waiting tasks follow [R9.6](R9-archives.md#R9.6) (there files named otherwise are also
   numbered by their order).
 - **Controls:** terminal: `strom media add --inbox --waiting`, the folder in `strom task books`. App: **Open folder**
   at the book ([S4.4.4](S4-research-from-the-app.md#S4.4.4)).
-- **Since:** research 1.35.0
+- **Since:** research 1.35.0; the ZIP of the whole book research 1.40.0
 
+<!-- zdroj: research:fd3172b6 src/core/inboxzip.ts (ZIP_IN_MAX_FILES 20 000, ZIP_IN_MAX_FILE 512 MB, ZIP_IN_MAX_TOTAL 32 GB, ZIP_IN_MAX_RATIO 50, ZIP_IN_SPARE, UNPACKED_DIR .strom-unpacked, ZIP_REFUSED, moveToTrash, unsettled) · src/commands/media.ts unpackZips (složky čekajících úkolů i knih), zipLines · src/core/inboxwatch.ts -->
 <!-- zdroj: research:b1749433 src/core/inboxwait.ts bookFolders (knihy, které úkoly potřebují, bez čekající složky; nic se nevytváří), imageFileTimesOf (assets/archives.json mza.cz imageFileTimes 10) · edfd2b88 numberBookFiles (jen čísla ze jmen, .jp2 ÷ times, nenásobek → bez čísla, left; žádné číslo → inbox.unnamed), src/commands/media.ts (po čekajících složky knih, book: true, „N file(s) left lying“), src/core/live.ts (live.log) · src/core/inboxwatch.ts (most hlídá i složky knih) · src/commands/links.ts book?tree=&id=&do=folder (mkdir, openForUser, bez terminálu) · src/core/live.ts booksStatus pending · CHANGELOG.cs.md 1.35.0 „Snímky uložené do složky knihy“ · karta prace/1116-vyzkum-105-knihy-c · research:dddeb8a6 numberBookFiles stem = copyless(f), takeFiles same-as (i u knih: asideLine(b, …)) · 18fd10ec -->
 
 <a id="R6.8.3"></a>
@@ -639,6 +728,39 @@ are saved into that book's folder.
 - **Since:** research 1.35.0
 
 <!-- zdroj: research:8d19d4f6 src/core/books.ts waitTarget (jen waiting bez awaits: wait.book → jediné živé B… ve waitingOn mimo where (BOOK_ID_IN) → null pro web/check s jednou knihou ve where a volným textem (RECORD_ID) → undefined), bookOfTask (awaits → waitTarget → jediná kniha where), booksOfTask (+ wait.book u waiting) · src/core/inboxwait.ts webWaitBook, inboxWaitOf (web) · src/commands/media.ts wakeWaiting (web: named || webWaitBook) · src/core/waiting.ts:441 book · src/core/live.ts:2180 · src/commands/tasks.ts waitOptions --book (requireRecord recordset, liveBook → chyba vzatá zpět, s --images jen táž kniha), task edit (jen waiting, task.not-waiting), taskDetail řádek book, task wait řádek pro web/check bez knihy · src/core/model.ts wait.book · assets/method/core.md (locate, request) „The book to search, not the one the trail was found in: `--book B…`.“ · CHANGELOG.cs.md 1.35.0 „Čekající úkol pod knihou, kterou je třeba prohledat“ · dirigent:prace/1117-vyzkum-kniha-cile (Návrh A–F, „lepší žádná kniha než cizí“), 1117-research-kniha-cile -->
+
+<a id="R6.8.5"></a>
+### R6.8.5 Whole book to download: the person's switch and fixing the tasks
+
+An archive whose terms offer or allow the whole book at once (one ZIP after logging in) gives it only to an account it
+approved. Whether the person has one is said by their switch for the archive: it applies to all books of the archive
+on this computer.
+
+- **Enforced by the code:**
+  - `strom task books whole <archive> yes|no|default`: `no` (not to download) – the archive's books image by image;
+    `yes` (it is) – the whole book at once again; `default` – by the archive's terms (it is). Without a value it
+    prints what is set. The archive is a book (`B…`), a research's archive (`R…`), its address or host. An archive
+    whose terms do not offer the whole book has nothing to set;
+  - the switch belongs to the person only (their terminal, the tree's menu, the Strom app), never to the agent: the
+    agent only reads it and says how to set it. It is kept in the user's settings folder beside the archives'
+    permissions, where the agent writes nothing;
+  - **fixing the tasks** after switching, `strom task books fix <archive>`: the waiting tasks of the archive's books
+    whose words say the opposite way of downloading from what the person has now. The book is to download: a task
+    that waits for images by their numbers gets the way of the whole book first (the book's ZIP holds them; it keeps
+    waiting for the same images). The book is not to download: a task whose words say the whole book (ZIP) gets the
+    way image by image first. A task that waits for pages of a book without image numbers stays as it is, and this
+    is said (strom does not know which images those are);
+  - without `--apply` the fix is only shown (free, nothing is written), with a stamp; `--apply` writes it in one
+    operation, with `--expect <stamp>` only when nothing has changed since the preview. `--undo` gives each fixed
+    task back its own words, if nobody has changed them in the meantime. `--task` limits the fix to chosen tasks.
+    Only a person may write and undo it;
+  - nothing else in a task changes: what it waits for, its book or its folder.
+- **Controls:** terminal: `strom task books whole ebadatelna.soapraha.cz no`, `strom task books fix
+  ebadatelna.soapraha.cz`, `--apply`, `--undo`. App: **Research for this tree… › Books › Whole book to
+  download** ([S4.4.6](S4-research-from-the-app.md#S4.4.6)).
+- **Since:** research 1.40.0
+
+<!-- zdroj: research:fd3172b6 src/core/wholebook.ts (záhlaví: K6.1–K6.4, wholeOfArg B…/R…/adresa/host, WHOLE_WORDS), src/core/wholestate.ts setWhole (core/terms.ts ArchiveRecord.wholeBook, složka nastavení uživatele), src/commands/tasks.ts strom task books whole (yes|no|default, jen člověk) a fix (--apply, --undo, --task, --expect, --dry-run) · src/core/live.ts POST /books/whole, POST /books/fix · strom help task books whole, task books fix (97f24e5a) · CHANGELOG.cs.md výzkumu 1.40.0 „Celá kniha archivu“ · dirigent:spec/105 U7 -->
 
 <a id="R6.9"></a>
 ## R6.9 Checking how waits are written: `strom task audit`

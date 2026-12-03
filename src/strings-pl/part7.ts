@@ -321,13 +321,17 @@ export const plPart7: Pick<StringsType, 'cardDensity' | 'fanChart' | 'crossTree'
         modeInitials: 'Inicjały + rok urodzenia',
         modeMinimal: 'Tylko nazwisko',
         modeAnonymous: 'Ukryj imiona i nazwiska',
-        short: { full: 'Pełne dane', initials: 'Inicjały', minimal: 'Nazwisko', anonymous: 'Bez imion' },
+        modeOmit: 'Pomiń żyjących',
+        short: { full: 'Pełne dane', initials: 'Inicjały', minimal: 'Nazwisko', anonymous: 'Bez imion', omit: 'Bez żyjących' },
         desc: {
             full: 'Zawiera wszystkie dane osób żyjących – nie do udostępniania.',
             initials: 'Osoby żyjące tylko inicjałami i rokiem urodzenia; daty, miejsca, zdjęcia, notatki i źródła żyjących zostaną pominięte.',
             minimal: 'Osoby żyjące jako „Osoba żyjąca” z nazwiskiem; pozostałe ich dane zostaną pominięte.',
             anonymous: 'Osoby żyjące jako „Osoba żyjąca” bez nazwiska; pozostałe ich dane zostaną pominięte.',
+            omit: 'Osób żyjących nie ma w eksporcie: plik je pomija, rysunek zostawia pustą kartę bez tekstu, tekst o nich nie wspomina.',
         },
+        outputCount: (n: number, mode: string, b: (text: string) => string = t => t) => `W eksporcie ${plPl(n, 'jest', 'są', 'jest')} ${b(nPl(n, 'osoba żyjąca', 'osoby żyjące', 'osób żyjących'))}: ${mode}`,
+        outputOmitted: (n: number, b: (text: string) => string = t => t) => `Pominięto ${b(nPl(n, 'osobę żyjącą', 'osoby żyjące', 'osób żyjących'))}`,
         deceasedStay: 'Zmarli pozostają w całości, także ze źródłami.',
         // The saved house page's dialog (spec 151 §7): what the mode applies to there.
         houseLine: 'Dotyczy imion osób żyjących i osób z ostatnich ~100 lat; pozostałe ich dane jak dotąd (tylko imię). Historia domu nie jest przepisywana.',
@@ -361,6 +365,7 @@ export const plPart7: Pick<StringsType, 'cardDensity' | 'fanChart' | 'crossTree'
         // Any privacy mode but Full data leaves the source catalog, citations and attachments out (all persons).
         importProtected: (mode: string, n: number) => `Plik jest chroniony (${mode}): brakuje w nim danych ${nPl(n, 'osoby żyjącej', 'osób żyjących', 'osób żyjących')}.`,
         importProtectedMerge: 'Osoby żyjące zostaną dodane jako chronione (bez danych).',
+        importProtectedOmit: (mode: string, n: number) => `Plik jest chroniony (${mode}): pomija ${nPl(n, 'osobę żyjącą', 'osoby żyjące', 'osób żyjących')}.`,
         protectedCopyName: (name: string) => `${name} (kopia chroniona)`,
     },
 
@@ -442,6 +447,11 @@ export const plPart7: Pick<StringsType, 'cardDensity' | 'fanChart' | 'crossTree'
         viewFan: (name: string, gens: number) => `Wachlarz – przodkowie osoby ${name}, pokolenia: ${gens}`,
         viewFanTwoWay: (name: string, gens: number, desc: number) => `Wachlarz – przodkowie i potomkowie osoby ${name}, pokolenia w górę: ${gens}, w dół: ${desc}`,
         viewTimeline: (name: string) => `Oś czasu – widok osoby ${name}`,
+        viewFamilyNoName: (up: number, down: number) => `Rodzina (głębokość ${up}/${down})`,
+        viewDescendantsNoName: 'Potomkowie',
+        viewFanNoName: (gens: number) => `Wachlarz – przodkowie, pokolenia: ${gens}`,
+        viewFanTwoWayNoName: (gens: number, desc: number) => `Wachlarz – przodkowie i potomkowie, pokolenia w górę: ${gens}, w dół: ${desc}`,
+        viewTimelineNoName: 'Oś czasu',
         viewMapBlocked: 'Mapy nie można wydrukować jako plakatu – druk wymaga przełączenia na widok drzewa.',
         viewTableBlocked: 'Tabeli nie można wydrukować jako plakatu; plakat drukuje widok drzewa.',
         svg: 'SVG (wektor)',
@@ -469,7 +479,15 @@ export const plPart7: Pick<StringsType, 'cardDensity' | 'fanChart' | 'crossTree'
         guideInfo: (pages: number, rows: number, cols: number, overlap: number) =>
             `${nPl(pages, 'arkusz', 'arkusze', 'arkuszy')} (${rows} × ${cols}), zakładka ${overlap} mm – skleja się według siatki poniżej.`,
         sheetsCount: (n: number, format: string) => `${nPl(n, 'arkusz', 'arkusze', 'arkuszy')} ${format}`,
-        emptySheet: 'pusty – nie jest drukowany'
+        emptySheet: 'pusty – nie jest drukowany',
+        /** The timeline's span on a poster (spec 128 §9): offered only while the axis is zoomed. */
+        range: {
+            label: 'Zakres osi',
+            all: 'Cała oś',
+            slice: (a: number, b: number) => `Tylko wycinek ${a}–${b}`,
+            allDesc: 'Cała oś wszystkich lat; powiększenie na ekranie zostaje.',
+            sliceDesc: (a: number, b: number) => `Tylko lata ${a}–${b}, wszystkie wiersze zakresu.`,
+        }
     },
 
     /** Other research trees' state (switcher marks, "Elsewhere" in the panel, a bridge not answering; spec 011). */
@@ -878,7 +896,7 @@ export const plPart7: Pick<StringsType, 'cardDensity' | 'fanChart' | 'crossTree'
         hypoByProposal: 'Zgodnie z propozycją agenta',
         agentProposal: 'propozycja agenta',
         answerFiles: (n: number) => `Załączniki · ${n}`,
-        moreOverview: 'Przebieg i kolejka',
+        moreOverview: 'Dziennik i kolejka',
         file: 'Plik',
         queueSending: (n: number, a: number, b: number) => `${nPl(n, 'zdjęcie', 'zdjęcia', 'zdjęć')} · wysyła się ${a} z ${b}`,
         queueOffline: (n: number) => `${nPl(n, 'zdjęcie', 'zdjęcia', 'zdjęć')} · czeka na połączenie`,

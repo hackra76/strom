@@ -1,7 +1,7 @@
 {
   "name": "strom-rodokmen",
-  "version": "3.33.0",
-  "stromDoc": "520d6a045ca420be57b8c5191f822bf60f56c381",
+  "version": "3.35.0",
+  "stromDoc": "9d91974ba4d1e2f8c5a554e0bd946881121b239f",
   "description": "Dvorský Family Tree - Web Viewer",
   "main": "dist/bundle.js",
   "scripts": {

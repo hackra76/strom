@@ -37,8 +37,9 @@ describe('sectionEditRows', () => {
     it('overview: its own order and words, no line, the panel name as the alias', () => {
         const rows = sectionEditRows('overview', {}, expanded);
         expect(rows.map(r => r.key)).toEqual([...OVERVIEW_ORDER]);
-        expect(rows.map(r => r.label)).toEqual([L.now, strings.research.waiting, L.dirTitleEmpty, L.timeline, L.queueTitle, L.knowsTitle]);
-        expect(rows[3].note).toBe(`${L.sectionDefault} · ${L.inPanel(strings.research.changes)}`);
+        // Six rows: Progress and the research diary are one, Diary (spec 142 §17), whose panel has its latest changes.
+        expect(rows.map(r => r.label)).toEqual([L.now, strings.research.waiting, L.dirTitleEmpty, L.diary.title, L.queueTitle, L.knowsTitle]);
+        expect(rows[3].note).toBe(`${L.sectionDefault} · ${L.diary.panelNote}`);
     });
 
     it('a choice is checked and drops "default"; without one the state now is shown, folded to fit said', () => {
@@ -63,6 +64,8 @@ describe('sectionEditRows', () => {
         expect(rows.every(r => r.current === null)).toBe(true);
         expect(rows.find(r => r.key === 'knows')!.note).toBe(L.onlyInOverview);
         expect(rows.find(r => r.key === 'queue')!.note).toBe(L.sectionDefault);
+        expect(rows.find(r => r.key === 'changes')!.label).toBe(L.diary.title);
+        expect(rows.find(r => r.key === 'changes')!.note).toBe(`${L.sectionDefault} · ${L.diary.panelNote}`);
     });
 });
 
@@ -74,9 +77,11 @@ describe('section menu and labels', () => {
         expect(sectionDefaultNote('expanded', true)).toBe('');
     });
 
-    it('titles differ by place for the two sections named twice', () => {
-        expect(sectionTitle('panel', 'changes')).toBe(strings.research.changes);
-        expect(sectionTitle('overview', 'changes')).toBe(L.timeline);
+    it('titles differ by place for Now; the Diary is named alike in both', () => {
+        expect(sectionTitle('panel', 'changes')).toBe(L.diary.title);
+        expect(sectionTitle('overview', 'changes')).toBe(L.diary.title);
+        expect(sectionTitle('panel', 'working')).toBe(strings.research.atWork);
+        expect(sectionTitle('overview', 'working')).toBe(L.now);
         expect(sectionTitle('settings', 'working')).toBe(strings.research.atWork);
     });
 

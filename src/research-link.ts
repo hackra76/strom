@@ -148,7 +148,7 @@ function computerLinkMark(action: ResearchLinkAction, p: ResearchLinkMarkParams)
  * run and set the most runs at once (spec 126 U10, `run.stop`, `run.limit`).
  */
 export const RESEARCH_BRIDGE_ACTIONS = ['verify', 'verify-bulk', 'fact-confirm', 'verify-stop', 'sources-split', 'material-sort',
-    'run-stop', 'run-limit', 'house-story', 'health-run', 'health-stop', 'audit-decide'] as const;
+    'run-stop', 'run-limit', 'house-story', 'health-run', 'health-stop', 'audit-decide', 'run-finish', 'queue-state'] as const;
 export type ResearchBridgeAction = typeof RESEARCH_BRIDGE_ACTIONS[number];
 
 /**
@@ -170,6 +170,9 @@ export const RESEARCH_BRIDGE_MARKS: Readonly<Record<ResearchBridgeAction, Resear
     // spec 091 §2, Q2: the AI checks of the tree check, a task first in the queue (no terminal); stopping one and
     // the person's decision on a finding (accepted: a task in the queue, nothing done yet) carry nothing.
     'health-run': 'bridgeAgent', 'health-stop': 'none', 'audit-decide': 'none',
+    // spec 157 K3.3: a run ended now (the agent writes what it found, its task waits); K1.4: a task parked, dropped
+    // or woken through the bridge — no terminal, no new agent.
+    'run-finish': 'none', 'queue-state': 'none',
 };
 
 /**
@@ -218,6 +221,8 @@ export interface ResearchDeviceState {
     actions: readonly string[];
     /** How many other devices are connected now (`status.device.others`, spec 094 §9); absent: not said. */
     others?: number;
+    /** The research's features its status announced (`/status.features`; spec 157: `device.houses`…); absent: not read yet. */
+    features?: readonly string[];
 }
 
 let deviceState: ResearchDeviceState | null = null;
@@ -236,19 +241,24 @@ export function researchDevicePage(): boolean {
 
 /** The device mode confirmed and paired (or left: null). */
 export function setResearchDeviceState(next: ResearchDeviceState | null): void {
-    deviceState = next ? { origin: next.origin, trees: [...next.trees], computer: next.computer, actions: [...next.actions] } : null;
+    deviceState = next ? { origin: next.origin, trees: [...next.trees], computer: next.computer, actions: [...next.actions],
+        ...(next.features ? { features: [...next.features] } : {}) } : null;
     if (!next) refusedOnDevice.clear();
 }
 
 /**
- * The device actions a status announced (`status.device.actions`), kept with the device's state, and how many
- * other devices it says are connected now (`status.device.others`; a status without it: not known).
+ * The device actions a status announced (`status.device.actions`), kept with the device's state, how many
+ * other devices it says are connected now (`status.device.others`; a status without it: not known), and the
+ * research's features of the same status (`/status.features`, spec 157: what the gateway carries besides the
+ * actions — `device.houses`; a status without them keeps those read before).
  */
-export function noteResearchDeviceActions(actions: unknown, others?: unknown): void {
+export function noteResearchDeviceActions(actions: unknown, others?: unknown, features?: unknown): void {
     if (!deviceState || !Array.isArray(actions)) return;
     const n = typeof others === 'number' && Number.isFinite(others) && others >= 0 ? Math.min(999, Math.floor(others)) : null;
-    const { others: _was, ...rest } = deviceState;
-    deviceState = { ...rest, actions: actions.filter((a): a is string => typeof a === 'string'), ...(n !== null ? { others: n } : {}) };
+    const { others: _was, features: had, ...rest } = deviceState;
+    const f = Array.isArray(features) ? features.filter((a): a is string => typeof a === 'string' && a.length <= 64).slice(0, 1000) : had;
+    deviceState = { ...rest, actions: actions.filter((a): a is string => typeof a === 'string'),
+        ...(n !== null ? { others: n } : {}), ...(f ? { features: f } : {}) };
 }
 
 /** The device's state, or null outside the device mode. */
@@ -298,16 +308,30 @@ export function parseDeviceBridge(raw: unknown): { treeId: string; base: string;
  * a conflict left to the agent.
  */
 export type ResearchDeviceExtra = 'sync-undo-this' | 'waiting-answer' | 'read-document' | 'devices' | 'research-tools'
-    | 'tree-settings' | 'load-version' | 'direction-new' | 'direction-work' | 'conflict-agent';
+    | 'tree-settings' | 'load-version' | 'direction-new' | 'direction-work' | 'conflict-agent'
+    // One write each, so a refusal hides only it (spec 157 K2.3): a file or a book's images answering what waits, a
+    // research's file taken over or one's own kept, a finding of the tree check fixed from What waits; the houses read,
+    // a house's history asked for, a house confirmed, a memory or files given a house, the houses' history by itself;
+    // a book's file set aside answered, a branch outside the lines and the tree outside them, a place's history looked up.
+    | 'waiting-file' | 'waiting-import' | 'waiting-fix' | 'houses-read' | 'house-request' | 'house-confirm' | 'house-material'
+    | 'houses-auto' | 'book-aside' | 'branch-mode' | 'offline-tree' | 'history-place'
+    // A file of the tree sent to the research straight (`PUT media`, not a task's): originals, a document's pages.
+    | 'media-send';
 
 export type ResearchDeviceAction = ResearchLinkAction | ResearchBridgeAction | ResearchDeviceExtra;
 
 /**
  * §6 of spec 094: true — the device does it through the bridge, without a mark;
- * a device action of the gateway — only when the status announced it; false —
- * only on the computer with the research (not drawn on a device).
+ * a device action of the gateway or a feature of the research's status (spec 157: `device.houses`) — only when
+ * the status announced it; several — only when it announced each; false — only on the computer with the
+ * research (not drawn on a device).
  */
-const DEVICE_ALLOWS: Readonly<Record<ResearchDeviceAction, boolean | string>> = {
+type DeviceRule = boolean | string | readonly string[];
+
+/** The feature of `/status` (only with the devices on) saying the gateway carries the houses (spec 157 K1.1–K1.3). */
+export const DEVICE_HOUSES_FEATURE = 'device.houses';
+
+const DEVICE_ALLOWS: Readonly<Record<ResearchDeviceAction, DeviceRule>> = {
     // The tree's own things through the bridge: changes sent, an excerpt or an original, the tree, a book's files.
     send: true, excerpt: true, media: true, app: true, live: true, book: true,
     // A direction paused, ended, resumed or moved (its state through the bridge).
@@ -316,6 +340,13 @@ const DEVICE_ALLOWS: Readonly<Record<ResearchDeviceAction, boolean | string>> = 
     conflict: 'conflict.decide', hypothesis: 'hypothesis.decide', hypotheses: 'hypothesis.decide', 'sync-undo-this': 'sync.undo',
     // Asked through the bridge without an agent.
     'fact-confirm': true, 'verify-stop': true, 'sources-split': true, 'run-stop': true, 'waiting-answer': true,
+    // spec 157 (each drawn only with its feature: `run.finish`, `queue.state`): a run ended now, a task parked, dropped, woken.
+    'run-finish': true, 'queue-state': true,
+    // The houses through the gateway (spec 157 K1.1–K1.3): read, asked for, confirmed, given a memory or files, their
+    // story asked of the agent; the history of a house searched for and a conversation about it the agent's in the
+    // terminal (K3.15; a research of one's own taken over from files stays the computer's: `researchDeviceLinkAllows`).
+    'houses-read': DEVICE_HOUSES_FEATURE, 'house-request': DEVICE_HOUSES_FEATURE, 'house-confirm': DEVICE_HOUSES_FEATURE,
+    'house-material': DEVICE_HOUSES_FEATURE, 'house-story': DEVICE_HOUSES_FEATURE, house: [DEVICE_AGENT_START, DEVICE_HOUSES_FEATURE],
     // The agent's work in the research's terminal on the computer, started by the gateway (K3.15 `device/agent`): the
     // queue, a line's run or a conversation about it, a task or a conflict left to the agent, the places and a place's
     // history searched, a paid fix. Only their agent's links: `researchDeviceLinkAllows` refines them by `do=`.
@@ -323,30 +354,49 @@ const DEVICE_ALLOWS: Readonly<Record<ResearchDeviceAction, boolean | string>> = 
     history: DEVICE_AGENT_START, fixes: DEVICE_AGENT_START, 'direction-work': DEVICE_AGENT_START, 'conflict-agent': DEVICE_AGENT_START,
     // An agent through the bridge, no terminal (K3.15): verifying, sorting files, reading a record or a source.
     verify: DEVICE_AGENT_BRIDGE, 'verify-bulk': DEVICE_AGENT_BRIDGE, 'material-sort': DEVICE_AGENT_BRIDGE,
-    'read-document': DEVICE_AGENT_BRIDGE,
+    // Reading a document sends its pages with `PUT media` (X-Strom-Read), which the gateway refuses (403 `media.put`)
+    // until it lets `device/media` through (spec 157 U4/U5): the computer's alone, the device says where it goes (K2.2).
+    'read-document': false,
     // The terminal for a person, the research's settings and approvals: only on the computer.
     open: false, review: false, research: false, new: false, update: false, sessions: false,
     story: false, 'sync-undo': false, setup: false, finish: false, archive: false, seal: false, experiment: false,
     doctor: false, 'history-kinds': false, 'history-align': false, 'run-limit': false,
-    // A house's research taken over from files on the computer (spec 030 §2.8): only there; so the house's story
-    // asked of the agent (spec 145 T4).
-    house: false, 'house-story': false,
+    // Settings and what the computer alone decides (spec 157, class a; the gateway refuses them): the houses' history
+    // by itself, the tree's mode outside the lines. Not yet a device's (spec 157 P2): a file or a book's images
+    // answering what waits, taking a research's file over or keeping one's own, a finding fixed, a book's file set
+    // aside, a branch's mode outside the lines, a place's history looked up.
+    'houses-auto': false, 'offline-tree': false, 'waiting-file': false, 'waiting-import': false, 'waiting-fix': false,
+    'book-aside': false, 'branch-mode': false, 'history-place': false, 'media-send': false,
     // The AI checks of the tree check and the decisions on their findings (spec 091 Q9): only on the computer.
     'health-run': false, 'health-stop': false, 'audit-decide': false,
     devices: false, 'research-tools': false, 'tree-settings': false, 'load-version': false, 'direction-new': false,
 };
 
-/** Whether `action` may be drawn on a device by what §6 allows and what the gateway announced (`actions`). */
-export function deviceAllows(action: ResearchDeviceAction, actions: readonly string[]): boolean {
-    const rule = DEVICE_ALLOWS[action];
-    return typeof rule === 'string' ? actions.includes(rule) : rule === true;
+/** Whether a rule holds by what the gateway announced (`actions`) and the research's features (`features`). */
+function deviceRuleHolds(rule: DeviceRule, actions: readonly string[], features: readonly string[]): boolean {
+    if (typeof rule === 'boolean') return rule;
+    const named = typeof rule === 'string' ? [rule] : rule;
+    return named.length > 0 && named.every(n => actions.includes(n) || features.includes(n));
+}
+
+/** Whether a rule starts the agent's work in the research's terminal (K3.15, `agent.start`). */
+function deviceRuleAgent(rule: DeviceRule): boolean {
+    return rule === DEVICE_AGENT_START || (Array.isArray(rule) && rule.includes(DEVICE_AGENT_START));
+}
+
+/**
+ * Whether `action` may be drawn on a device by what §6 allows, what the gateway announced (`actions`) and the
+ * research's features (`features`, spec 157).
+ */
+export function deviceAllows(action: ResearchDeviceAction, actions: readonly string[], features: readonly string[] = []): boolean {
+    return deviceRuleHolds(DEVICE_ALLOWS[action], actions, features);
 }
 
 /** Whether an action of the research is drawn here: always outside the device mode, on a device only what §6 allows. */
 export function researchDeviceAllows(action: ResearchDeviceAction): boolean {
     // The showcase (spec 143 K4.1): what it does not show is hidden as on a device without the right.
     if (inShowcase()) return researchShowcaseShown(action) !== 'hide';
-    return deviceState ? deviceAllows(action, deviceState.actions) && !refusedOnDevice.has(action) : true;
+    return deviceState ? deviceAllows(action, deviceState.actions, deviceState.features) && !refusedOnDevice.has(action) : true;
 }
 
 /**
@@ -359,8 +409,13 @@ export function researchDeviceLinkAllows(action: ResearchLinkAction, p: Research
     if (inShowcase()) return researchShowcaseShown(showcaseActionOfLink(action, p)) !== 'hide';
     if (!deviceState) return true;
     if (refusedOnDevice.has(action)) return false;
-    if (computerLinkMark(action, p) === 'agent') return deviceState.actions.includes(DEVICE_AGENT_START);
-    return DEVICE_ALLOWS[action] !== DEVICE_AGENT_START && deviceAllows(action, deviceState.actions);
+    const rule = DEVICE_ALLOWS[action];
+    // The agent's link: `agent.start`, and what else its action needs (the houses: `device.houses`, spec 157).
+    if (computerLinkMark(action, p) === 'agent') {
+        return deviceState.actions.includes(DEVICE_AGENT_START)
+            && (!deviceRuleAgent(rule) || deviceRuleHolds(rule, deviceState.actions, deviceState.features ?? []));
+    }
+    return !deviceRuleAgent(rule) && deviceAllows(action, deviceState.actions, deviceState.features);
 }
 
 /**
@@ -375,7 +430,7 @@ export function researchDeviceAgentLink(url: string, extra: Pick<ResearchLinkMar
     const action = m[1] as ResearchLinkAction;
     const what = new URLSearchParams(m[2] ?? '').get('do') ?? undefined;
     // A fix's link does not say it is paid: the app that drew it does (`extra.fixPaid`).
-    const p: ResearchLinkMarkParams = { taskDo: what, conflictDo: what, experimentDo: what, fixDo: what, ...extra };
+    const p: ResearchLinkMarkParams = { taskDo: what, conflictDo: what, experimentDo: what, fixDo: what, houseDo: what, ...extra };
     return computerLinkMark(action, p) === 'agent' && researchDeviceLinkAllows(action, p);
 }
 
@@ -385,19 +440,60 @@ export const DEVICE_COMPUTER_ONLY_EVENT = 'strom-device-computer-only';
 /** Actions the gateway refused on this device as the computer's only (`403 device.computer-only`), for this page. */
 const refusedOnDevice = new Set<ResearchDeviceAction>();
 
+/** A field of a write's JSON body (a string or an object), or undefined (none, not JSON, a file's bytes). */
+function writeBodyField(body: unknown, key: string): unknown {
+    let b = body;
+    if (typeof b === 'string') {
+        if (b.length > 65536) return undefined;
+        try {
+            b = JSON.parse(b);
+        } catch {
+            return undefined;
+        }
+    }
+    return b && typeof b === 'object' && !Array.isArray(b) && !(b instanceof ArrayBuffer) && !ArrayBuffer.isView(b)
+        ? (b as Record<string, unknown>)[key] : undefined;
+}
+
 /**
  * The action a write of the bridge stands for on a device (what a `403 device.computer-only` of it hides), or null
- * (a read, or a path no action is drawn for). `task`: the write carries a task (a file to what waits).
+ * (a read, or a path no action is drawn for). `task`: the write carries a task (a file to what waits). `body`: the
+ * write's body (its JSON text or object) — what it asks (`do`, `finish`) names the one action a refusal hides, never
+ * a whole part of the page (spec 157 K2.3).
  */
-export function deviceActionOfBridgeWrite(method: string, path: string, task = false): ResearchDeviceAction | null {
+export function deviceActionOfBridgeWrite(method: string, path: string, task = false, body?: unknown): ResearchDeviceAction | null {
     if (method === 'GET' || method === 'HEAD') return null;
     const p = path.split('?')[0];
-    if (p === 'runs/stop') return 'run-stop';
+    if (p === 'runs/stop') return writeBodyField(body, 'finish') === true ? 'run-finish' : 'run-stop';
     // The gateway's own decisions (spec 094 §2.7).
     if (p.startsWith('device/conflict/')) return 'conflict';
     if (p.startsWith('device/hypothesis/')) return 'hypothesis';
     if (p.startsWith('device/sync/')) return 'sync-undo-this';
-    if (p.startsWith('waiting/') || (p.startsWith('media/') && task)) return 'waiting-answer';
+    if (p.startsWith('waiting/')) {
+        const what = writeBodyField(body, 'do');
+        if (what === 'import' || what === 'own') return 'waiting-import';
+        // A finding of the tree check fixed, its fix undone, or its keeping undone (the gateway's: the computer's).
+        if (what === 'fix' || what === 'unfix' || what === 'unkeep') return 'waiting-fix';
+        return 'waiting-answer';
+    }
+    // A file or a book's images answering what waits; any other file of the tree sent straight (originals, pages).
+    if (method === 'PUT' && p.startsWith('media/')) return task ? 'waiting-file' : 'media-send';
+    if (p.startsWith('queue/')) {
+        const what = writeBodyField(body, 'do');
+        return what === 'park' || what === 'drop' || what === 'wake' ? 'queue-state' : null;
+    }
+    // The houses (spec 157 K1.1–K1.3): each write its own; the history by itself (POST houses) a setting.
+    if (p === 'houses') return 'houses-auto';
+    if (p === 'houses/request') return 'house-request';
+    if (p === 'houses/confirm') return 'house-confirm';
+    if (p === 'houses/material') return 'house-material';
+    if (p === 'houses/story') return 'house-story';
+    if (p === 'books/aside') return 'book-aside';
+    if (p === 'offline') return 'offline-tree';
+    if (p.startsWith('offline/')) return 'branch-mode';
+    if (p === 'history/place') return 'history-place';
+    if (p === 'history/kinds') return 'history-kinds';
+    if (p === 'experiments') return 'experiment';
     if (p.startsWith('directions/')) return 'direction';
     // An agent through the bridge (K3.15, `agent.bridge`).
     if (p === 'verify') return 'verify';
@@ -470,6 +566,9 @@ const SHOWCASE_ALLOWS: Readonly<Record<ResearchShowcaseAction, ShowcaseShown>> =
     devices: 'hide', 'research-tools': 'hide',
     'tree-settings': 'hide', 'load-version': 'hide',
     'waiting-defer': 'hide', 'queue-next': 'hide', 'branch-options': 'hide', 'merge-here': 'hide', 'research-follow': 'hide',
+    'run-finish': 'hide', 'queue-state': 'hide', 'waiting-file': 'hide', 'waiting-import': 'hide', 'waiting-fix': 'hide',
+    'houses-read': 'show', 'house-request': 'hide', 'house-confirm': 'hide', 'house-material': 'hide', 'houses-auto': 'hide',
+    'book-aside': 'hide', 'branch-mode': 'hide', 'offline-tree': 'hide', 'history-place': 'hide', 'media-send': 'hide',
 };
 
 /** How `action` is drawn in the showcase (an unknown name: hidden). */
@@ -1706,6 +1805,11 @@ function legacyFingerprint(data: StromData): string {
  */
 export function fingerprintLike(data: StromData, stored: string | undefined): string {
     return stored !== undefined && !stored.startsWith(FINGERPRINT_V2) ? legacyFingerprint(data) : contentFingerprint(data);
+}
+
+/** Whether `stored` is in the current format (fingerprintLike of it is contentFingerprint). */
+export function isCurrentFingerprint(stored: string): boolean {
+    return stored.startsWith(FINGERPRINT_V2);
 }
 
 /** What an open of a research does with the user's trees. */
@@ -3282,6 +3386,8 @@ export const RUN_LINES_FEATURE = 'run.lines';
 export const RUN_AGENTS_FEATURE = 'run.agents';
 /** `POST <token>/runs/stop {run}`: stop one run without its terminal. */
 export const RUN_STOP_FEATURE = 'run.stop';
+/** `POST <token>/runs/stop {run, finish: true}` (end at once) and `runs[].stop`/`taskText` (spec 157 K3.3). */
+export const RUN_FINISH_FEATURE = 'run.finish';
 /** `POST <token>/settings/runs {max}`: the most runs at once, written from the app. */
 export const RUN_LIMIT_FEATURE = 'run.limit';
 /** `POST <token>/directions/preview` and `moveTasks` of `POST <token>/directions`: tasks moved into a narrower direction. */
@@ -3327,6 +3433,13 @@ export interface LiveRunWire {
     lastStep?: string;
     /** How many sessions it has had. */
     sessions?: number;
+    /**
+     * Asked to end (`run.finish`, spec 157 K3.3; state `finishing`): `stop` after the task it works on, `finish` at
+     * once (the agent writes what it found and the run ends; the task stays queued). Absent: not asked.
+     */
+    stop?: 'stop' | 'finish';
+    /** The task it works on in words (at most 200 characters), beside `task`. */
+    taskText?: string;
 }
 
 /** `/status.limits`: the most runs at once (`run.parallel`), how many run now, the highest value the research takes. */
@@ -4054,8 +4167,30 @@ export const HOUSE_FEATURES = ['house', 'house.material', 'house.confirm', 'hous
     'house.story',
     // spec 145 T9: `summary.located` (the research placed the house on the map) and `summary.look` (its look is known)
     // in each row of `GET /houses`; an older research sends neither (= not known, not "no").
-    'house.located', 'house.lookKnown'] as const;
+    'house.located', 'house.lookKnown',
+    // spec 145 T12: `story` and `look` ({status, task?}) in each row of `GET /houses`: the Houses window's tags.
+    'house.storyState'] as const;
 export type HouseFeature = typeof HOUSE_FEATURES[number];
+
+/**
+ * Whether a part of the houses is drawn here besides the research saying it can (spec 157 K1.1–K1.3, K2.2):
+ * always outside the device mode; on a device what the gateway carries (`device.houses`): the reads, a house
+ * asked for, confirmed, given a memory or files, its story; searching and talking a house over the agent's
+ * (K3.15); the history by itself (a setting) and a research of one's own taken over from files never.
+ */
+export function houseDeviceAllows(name: HouseFeature): boolean {
+    if (!deviceState) return true;
+    switch (name) {
+        case 'house.request': return researchDeviceAllows('house-request');
+        case 'house.confirm': return researchDeviceAllows('house-confirm');
+        case 'house.material': return researchDeviceAllows('house-material');
+        case 'house.story': return researchDeviceAllows('house-story');
+        case 'house.auto': return researchDeviceAllows('houses-auto');
+        case 'house.import': return researchDeviceLinkAllows('house', { houseDo: 'import' });
+        case 'house.chat': return researchDeviceLinkAllows('house', { houseDo: 'chat' });
+        default: return researchDeviceAllows('houses-read');
+    }
+}
 /** `/status.features`: the houses' reads, `/status.houses` and the task kind `house` (`kind=house`, `known=house`). */
 export const HOUSE_FEATURE: HouseFeature = 'house';
 
@@ -4824,6 +4959,19 @@ export interface LiveBook {
     folder?: string;
     /** Files in the folder not taken in yet (only > 0). */
     pending?: number;
+    /** The whole book its archive's terms offer or allow (only with `books.whole`, spec 105 K6.1): its host and whether the person has it. */
+    whole?: LiveBookWhole;
+    /** How to download it by hand (only with `books.whole`): the whole book at once, or image by image; absent: not online. */
+    get?: 'whole' | 'images';
+}
+
+/** A book's whole download (`/status.books.list[].whole`): as one ZIP, after logging in; `own`: the person's word, not the terms'. */
+export interface LiveBookWhole {
+    host: string;
+    have: boolean;
+    own: boolean;
+    zip?: true;
+    login?: true;
 }
 
 /** The research's settings of the books (`books.minTasks`, `queue.sameBook`), as `/status.books.settings` says them. */
@@ -4844,6 +4992,39 @@ export interface LiveBooks {
     more: number;
     /** Files of the books' inbox folders set aside, newest first (only with `inbox.aside`; absent: none). */
     aside?: LiveBookAside[];
+    /** The archives of the books whose terms offer or allow the whole book (only with `books.whole`; absent: none). */
+    archives?: LiveWholeArchive[];
+}
+
+/** `/status.features`: the whole book at once (`/status.books.archives`, a book's `whole` and `get`, `POST /books/whole`; spec 105 K6.1–K6.2). */
+export const BOOKS_WHOLE_FEATURE = 'books.whole';
+/** `/status.features`: an archive's waiting tasks set right after the switch (`POST /books/fix`: preview, apply, undo; spec 105 K6.4). */
+export const BOOKS_FIX_FEATURE = 'books.fix';
+/** `/status.features`: a ZIP of a whole book saved to a book's inbox folder is unpacked when it is taken in (spec 105 K6.3). */
+export const INBOX_ZIP_FEATURE = 'inbox.zip';
+
+/** The person's word on an archive's whole book: when and where it was given. */
+export interface LiveWholeOwn {
+    have: boolean;
+    at: string;
+    by: 'terminal' | 'app';
+}
+
+/**
+ * An archive of `/status.books.archives` (spec 105 K6.1–K6.2): its terms offer or allow the whole book at once
+ * (`how`), as one ZIP, after logging in; whether the person has it (`have`: their word `own`, else the terms);
+ * its waiting tasks whose words say the other way (`fix`) and those set right before that can be undone (`undoable`).
+ */
+export interface LiveWholeArchive {
+    host: string;
+    name?: string;
+    how: 'offered' | 'allowed';
+    zip: boolean;
+    login: boolean;
+    have: boolean;
+    own: LiveWholeOwn | null;
+    fix: number;
+    undoable: number;
 }
 
 /** `/status.features`: files of a book's inbox set aside (`/status.books.aside`, `POST /books/aside`; Strom Research 1.36). */
@@ -4958,7 +5139,7 @@ export function sanitizeBooksSettings(value: unknown): LiveBooksSettings | null 
 }
 
 /** One book of `/status.books.list`, or null when its id is wrong. Untrusted input: every field is checked. */
-export function sanitizeBook(value: unknown): LiveBook | null {
+export function sanitizeBook(value: unknown, whole = false): LiveBook | null {
     const r = asRecord(value);
     const id = researchBookRef(r?.id);
     if (!r || !id) return null;
@@ -4976,6 +5157,8 @@ export function sanitizeBook(value: unknown): LiveBook | null {
     const download: LiveBookDownload = r.download === 'whole' || r.download === 'range' || r.download === 'selected' ? r.download : 'none';
     const folder = cleanText(r.folder, 200);
     const pending = asCount(r.pending);
+    const wholeOf = whole ? sanitizeBookWhole(r.whole) : null;
+    const get = whole && (r.get === 'whole' || r.get === 'images') ? r.get : null;
     return {
         id, title: cleanText(r.title, 200) || id,
         ...(years ? { years } : {}),
@@ -4992,11 +5175,57 @@ export function sanitizeBook(value: unknown): LiveBook | null {
         ...(r.offer === true && download !== 'none' ? { offer: true as const } : {}),
         ...(folder ? { folder } : {}),
         ...(pending ? { pending } : {}),
+        ...(wholeOf ? { whole: wholeOf } : {}),
+        ...(get ? { get } : {}),
     };
 }
 
-/** `/status.books`, or null when it is not one (no valid settings); `aside` only with `inbox.aside`. */
-export function sanitizeBooks(value: unknown, aside = false): LiveBooks | null {
+/** A book's `whole`, or null when it is not one (no host, no `have`). */
+export function sanitizeBookWhole(value: unknown): LiveBookWhole | null {
+    const r = asRecord(value);
+    const host = researchArchiveHost(r?.host);
+    if (!r || !host || typeof r.have !== 'boolean') return null;
+    // `own` is a yes/no on a book (the research's word or the terms'); an object there counts as given.
+    return { host, have: r.have, own: r.own === true || !!asRecord(r.own), ...(r.zip === true ? { zip: true as const } : {}), ...(r.login === true ? { login: true as const } : {}) };
+}
+
+/** The person's word on an archive's whole book, or null (none, or not one). */
+export function sanitizeWholeOwn(value: unknown): LiveWholeOwn | null {
+    const r = asRecord(value);
+    if (!r || typeof r.have !== 'boolean') return null;
+    const at = cleanText(r.at, 40);
+    return { have: r.have, at: Number.isFinite(Date.parse(at)) ? at : '', by: r.by === 'app' ? 'app' : 'terminal' };
+}
+
+/** An archive of `/status.books.archives` (and the `archive` of a `POST /books/whole` answer), or null when it is not one. */
+export function sanitizeWholeArchive(value: unknown): LiveWholeArchive | null {
+    const r = asRecord(value);
+    const host = researchArchiveHost(r?.host);
+    const how = r?.how === 'offered' || r?.how === 'allowed' ? r.how : null;
+    if (!r || !host || !how || typeof r.have !== 'boolean') return null;
+    const name = cleanText(r.name, 160);
+    return {
+        host, ...(name ? { name } : {}), how, zip: r.zip === true, login: r.login === true, have: r.have,
+        own: sanitizeWholeOwn(r.own), fix: asCount(r.fix) ?? 0, undoable: asCount(r.undoable) ?? 0,
+    };
+}
+
+/** Most archives taken from `/status.books.archives`. */
+const MAX_WHOLE_ARCHIVES = 50;
+
+/** `/status.books.archives`: each host once (the first said), at most MAX_WHOLE_ARCHIVES. */
+export function sanitizeWholeArchives(value: unknown): LiveWholeArchive[] {
+    const out: LiveWholeArchive[] = [];
+    for (const raw of Array.isArray(value) ? value : []) {
+        if (out.length >= MAX_WHOLE_ARCHIVES) break;
+        const a = sanitizeWholeArchive(raw);
+        if (a && !out.some(x => x.host === a.host)) out.push(a);
+    }
+    return out;
+}
+
+/** `/status.books`, or null when it is not one (no valid settings); `aside` only with `inbox.aside`, the whole book only with `books.whole`. */
+export function sanitizeBooks(value: unknown, aside = false, whole = false): LiveBooks | null {
     const r = asRecord(value);
     const settings = sanitizeBooksSettings(r?.settings);
     if (!r || !settings) return null;
@@ -5004,11 +5233,15 @@ export function sanitizeBooks(value: unknown, aside = false): LiveBooks | null {
     const seen = new Set<string>();
     for (const raw of Array.isArray(r.list) ? r.list : []) {
         if (list.length >= MAX_BOOKS) break;
-        const b = sanitizeBook(raw);
+        const b = sanitizeBook(raw, whole);
         if (b && !seen.has(b.id)) { seen.add(b.id); list.push(b); }
     }
     const asideList = aside ? sanitizeBooksAside(r.aside) : [];
-    return { settings, list, more: asCount(r.more) ?? 0, ...(asideList.length > 0 ? { aside: asideList } : {}) };
+    const archives = whole ? sanitizeWholeArchives(r.archives) : [];
+    return {
+        settings, list, more: asCount(r.more) ?? 0, ...(asideList.length > 0 ? { aside: asideList } : {}),
+        ...(archives.length > 0 ? { archives } : {}),
+    };
 }
 
 /** The books are shown: a research that announces them and said its part `books` (else everything stays as before). */
@@ -5021,6 +5254,20 @@ export const QUEUE_OWN_FEATURE = 'queue.own';
 export const QUEUE_PAGE_FEATURE = 'queue.page';
 /** `/status.features`: the queue is searched by its bridge (`GET /queue?q=`, with `q`, `match` and `elsewhere`; Strom Research 1.32). */
 export const QUEUE_SEARCH_FEATURE = 'queue.search';
+/** The research diary (`GET <token>/diary`, Strom Research 1.39, spec 142): day by day what was researched and found; only where an agent works. */
+export const DIARY_FEATURE = 'diary';
+/** `/status.features`: the diary of a period in one read (`GET <token>/diary?from=&to=`, at most 92 days; `?brief=1`; spec 142 D1). */
+export const DIARY_RANGE_FEATURE = 'diary.range';
+/**
+ * `/status.features`: the diary says houses (spec 145 T11): a session's houses (`entries[].houses`, A…), the house items
+ * it wrote (`entries[].houseFacts`), a day's `houses` count; the search finds a house (`kind: "house"`). Without it the
+ * diary shows no house.
+ */
+export const DIARY_HOUSES_FEATURE = 'diary.houses';
+/** `/status.features`: the whole research's diary searched (`GET <token>/diary/search?q=&lang=`, at most 50 matches, `more`; spec 142 D3). */
+export const DIARY_SEARCH_FEATURE = 'diary.search';
+/** `/status.features`: the commits of a period (`GET <token>/log?since=&until=`, at most 500 a page, `cut`; spec 142 D4). */
+export const LOG_SINCE_FEATURE = 'log.since';
 /**
  * `/status.features`: "Do next" puts the latest one marked on top, and a write answers what the task's place
  * was (`was`), put back exactly by `{do: 'restore', was}` (Strom Research 1.32).
@@ -5248,6 +5495,8 @@ export function sanitizeRuns(value: unknown): LiveRunWire[] | null {
         const task = researchTaskRef(r.task);
         const lastStep = cleanText(r.lastStep, 200);
         const sessions = asCount(r.sessions);
+        const stop = r.stop === 'stop' || r.stop === 'finish' ? r.stop : null;
+        const taskText = cleanText(r.taskText, 200);
         out.push({
             id, research, agent, agentName: cleanText(r.agentName, 80) || agent, ...(model ? { model } : {}),
             since: Number.isFinite(Date.parse(since)) ? since : '', state,
@@ -5256,7 +5505,7 @@ export function sanitizeRuns(value: unknown): LiveRunWire[] | null {
                 ...(Number.isFinite(Date.parse(pausedSince)) ? { since: pausedSince } : {}),
             } } : {}),
             ...(session ? { session } : {}), ...(task ? { task } : {}), ...(lastStep ? { lastStep } : {}),
-            ...(sessions !== null ? { sessions } : {}),
+            ...(sessions !== null ? { sessions } : {}), ...(stop ? { stop } : {}), ...(taskText ? { taskText } : {}),
         });
     }
     return out;
@@ -6097,10 +6346,30 @@ export function recentAddsCount(recent: LiveRecent | null, adds: readonly LiveCo
 }
 
 /**
- * How many `/status.features` are read (untrusted input stays bounded). The
- * research adds new features at the end of its list, so this leaves room to grow.
+ * How many `/status.features` are kept (untrusted input stays bounded). The
+ * research adds new features at the end of its list (204 in Strom Research
+ * 1.39, more since: a limit of 200 kept the first ones and lost the devices'
+ * `device.*` and `diary.houses`), so this leaves room for years.
  */
-export const MAX_STATUS_FEATURES = 200;
+export const MAX_STATUS_FEATURES = 1000;
+
+/** A feature's name as the research says it. */
+const STATUS_FEATURE = /^[a-z][a-zA-Z0-9.-]{0,40}$/;
+
+/**
+ * `/status.features`: the valid names in the research's order, at most
+ * MAX_STATUS_FEATURES; invalid items are left out before the limit counts
+ * (junk never pushes a real feature past it). Not a list: null.
+ */
+export function sanitizeStatusFeatures(value: unknown): string[] | null {
+    if (!Array.isArray(value)) return null;
+    const out: string[] = [];
+    for (const f of value) {
+        if (out.length >= MAX_STATUS_FEATURES) break;
+        if (typeof f === 'string' && STATUS_FEATURE.test(f)) out.push(f);
+    }
+    return out;
+}
 
 /** The bridge status. Untrusted input: every field is checked. */
 /** `/status.features` (Strom Research 1.35): the bridge says the links it took (`handoffs`), the proof that a link opened. */
@@ -6119,7 +6388,8 @@ export function sanitizeHandoffs(value: unknown): string[] {
 
 /** `/status.books` as a research with `books` says it (its files set aside only with `inbox.aside`). */
 function statusBooks(value: unknown, features: readonly string[] | null): LiveBooks | null {
-    return features?.includes(BOOKS_FEATURE) ? sanitizeBooks(value, features.includes(INBOX_ASIDE_FEATURE)) : null;
+    return features?.includes(BOOKS_FEATURE)
+        ? sanitizeBooks(value, features.includes(INBOX_ASIDE_FEATURE), features.includes(BOOKS_WHOLE_FEATURE)) : null;
 }
 
 /**
@@ -6142,8 +6412,7 @@ export function sanitizeLiveStatus(value: unknown): LiveStatus | null {
     // `tree` is `{ id, name }` (the live bridge) or the id itself with the
     // name beside it (the send bridge).
     const tree = asRecord(r.tree);
-    const features = Array.isArray(r.features)
-        ? r.features.slice(0, MAX_STATUS_FEATURES).filter((f): f is string => typeof f === 'string' && /^[a-z][a-zA-Z0-9.-]{0,40}$/.test(f)) : null;
+    const features = sanitizeStatusFeatures(r.features);
     return {
         treeId: normalizeResearchId(tree ? tree.id : r.tree),
         name: cleanText(tree?.name ?? r.name, MAX_NAME),

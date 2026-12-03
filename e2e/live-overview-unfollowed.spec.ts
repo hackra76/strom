@@ -109,7 +109,7 @@ test.describe('the Research overview without following', () => {
         // The sections as when following: Awaiting action with its tasks, the directions, the queue.
         await expect(ov(page)).toContainText('Confirm the baptism of Jan Fíšek');
         await expect(ov(page).locator('.research-direction[data-direction="G0001"]')).toBeVisible();
-        expect(await sectionTitles(page)).toEqual(['Now', 'Awaiting action · 2', 'Directions · 2 active', 'Progress', 'Queue']);
+        expect(await sectionTitles(page)).toEqual(['Now', 'Awaiting action · 2', 'Directions · 2 active', 'Diary', 'Queue']);
         // No line about turning it on (the research runs).
         await expect(ov(page).locator('.research-overview__after-on')).toHaveCount(0);
         // The tree can be edited meanwhile.
@@ -338,9 +338,16 @@ test.describe('the Research overview without following', () => {
         // Turn on stands under the state at the cell's left, not centred in its own line.
         const turnOn = summary.locator('.research-overview__cell.is-off .link-button');
         await expect(turnOn).toHaveCSS('text-align', 'left');
-        const [cBox, tBox] = await Promise.all([summary.locator('.research-overview__cell').boundingBox(), turnOn.boundingBox()]);
-        const pad = await summary.locator('.research-overview__cell').evaluate(e => parseFloat(getComputedStyle(e).paddingLeft));
-        expect(Math.abs(tBox!.x - (cBox!.x + pad))).toBeLessThanOrEqual(2);
+        // The overview draws itself anew from its timers: the button, its cell and the cell's padding are read in one
+        // script run, so a redraw cannot come between them (separate reads gave a null box, CI of 30 Nov 2026, and a
+        // detached cell's empty padding gave NaN, CI of 1 Dec 2026); a detached button is measured again.
+        await expect.poll(() => turnOn.evaluate(btn => {
+            const cell = btn.closest('.research-overview__cell');
+            if (!btn.isConnected || !cell) return Infinity;
+            const pad = parseFloat(getComputedStyle(cell).paddingLeft);
+            const d = Math.abs(btn.getBoundingClientRect().left - (cell.getBoundingClientRect().left + pad));
+            return Number.isFinite(d) ? d : Infinity;
+        })).toBeLessThanOrEqual(2);
         // Awaiting action from memory, with when it was said.
         await expect(ov(page)).toContainText('Confirm the baptism of Jan Fíšek');
         await expect(ov(page).locator('.research-overview__as-of').first()).toContainText('as of');
@@ -348,12 +355,13 @@ test.describe('the Research overview without following', () => {
         const line = ov(page).locator('.research-overview__line[data-direction="G0001"]');
         await expect(line.locator('.research-overview__line-name')).toHaveText('Předci Josefa Fíška');
         await expect(line.locator('.research-overview__line-meta')).toHaveText('2 people');
-        // No Now, Progress or Queue: one line names them.
+        // No Now, Diary or Queue: one line names them.
         const titles = await sectionTitles(page);
         expect(titles).not.toContain('Queue');
         expect(titles).not.toContain('Now');
         await expect(ov(page).locator('.research-overview__after-on')).toHaveText(/^.+: once the research is on\.$/);
         await expect(ov(page).locator('.research-overview__after-on')).toContainText('Queue');
+        await expect(ov(page).locator('.research-overview__after-on')).toContainText('Diary');
         // It answers again: the overview takes it in by itself.
         bridge.down = false;
         await poll(page);

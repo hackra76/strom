@@ -56,7 +56,11 @@ export const timelineScopeMethods = uiModule({
             bar.className = 'tl-toolbar';
             bar.innerHTML = `<span class="tl-toolbar-label">${esc(strings.scope.label)}</span>`
                 + this.scopeSegHtml('timeline')
-                + `<span class="tl-toolbar-note" aria-live="polite"></span>`;
+                // The chips (spec 128 §6, §3): the focused person, the family on the axis.
+                + '<span class="tl-chips"></span>'
+                + `<span class="tl-toolbar-note" aria-live="polite"></span>`
+                // The zoom (spec 128 §7): − ＋, the years, Whole axis.
+                + this.timelineZoomHtml();
             body = document.createElement('div');
             body.className = 'tl-body';
             container.append(bar, body);
@@ -69,6 +73,9 @@ export const timelineScopeMethods = uiModule({
             const label = bar.querySelector('.tl-toolbar-label');
             if (label) label.textContent = strings.scope.label;
             this.retranslateScopeSeg('timeline');
+            bar.querySelector('.tl-zoom')?.remove();
+            bar.querySelector('.tl-live')?.remove();
+            bar.insertAdjacentHTML('beforeend', this.timelineZoomHtml());
         }
         this.syncViewScopeTree('timeline');
         this.renderScopeSeg('timeline');
@@ -98,6 +105,9 @@ export const timelineScopeMethods = uiModule({
      */
     timelineScopePersons(view?: () => ReadonlySet<PersonId>): PersonId[] {
         this.syncViewScopeTree('timeline');
+        // "Family on the axis" (spec 128 §3) stands over the scope until its chip's ×.
+        const family = this.timelineFamilyIds();
+        if (family) return family;
         return scopeIdList(this.timelineScope, view ?? viewIds, () => selectionIds(), DataManager.getData().persons);
     },
 
@@ -118,13 +128,16 @@ export const timelineScopeMethods = uiModule({
         const parts = [highlighted ? S.rowsHighlighted(rows) : S.rows(rows)];
         if (omitted > 0) parts.push(S.omitted(omitted));
         const text = parts.join(' · ');
-        if (note.textContent !== text) note.textContent = text;
-        note.title = text;
+        // The line of time's states (spec 128 §8) stand in for it while a year is under the pointer or pinned.
+        note.dataset.base = text;
+        this.syncTimelineTimeNote();
     },
 
     /** A scope chosen for the Timeline (setViewScope): remembered, the rows drawn anew from the top. */
     applyTimelineScope(scope: ViewScope, _opts: { keepView?: boolean }): Promise<void> {
         this.rememberViewScope('timeline', scope);
+        // A scope chosen ends the family on the axis (spec 128 §3).
+        this.clearTimelineFamily(false);
         this.closeScopePicker(false);
         this.renderScopeSeg('timeline');
         if (TreeRenderer.getViewMode() !== 'timeline') return Promise.resolve();

@@ -37,7 +37,7 @@ import { strings, getCurrentLanguage } from '../strings.js';
 import { CARD_STATUS_CLASSES } from '../reliability.js';
 import { cardStatusLegendLabel, statusMarkHtml } from './fact-status.js';
 import { storyFoldHtml } from '../card-signals.js';
-import { aboutUsersGroupLink, aboutChangelogLink, changelogIsBeta, aboutAuthorXLink, shareStrom, shareStromUrl, isDesktopAppWindow } from '../about-links.js';
+import { aboutUsersGroupLink, aboutChangelogLink, changelogIsBeta, aboutAuthorXLink, shareStrom, shareStromUrl, isDesktopAppWindow, learnGuideUrl } from '../about-links.js';
 import { parseGedcom, convertToStrom, GedcomConversionResult } from '../ged-parser.js';
 import {
     validateJsonImport,
@@ -1612,6 +1612,12 @@ export const miscMethods = uiModule({
                 return;
             }
 
+            // The Timeline's own zoom (spec 128 §10): + − 0 and ← → move its years.
+            if (this.timelineZoomKey(e)) {
+                e.preventDefault();
+                return;
+            }
+
             // +/= : Zoom in
             if (e.key === '+' || e.key === '=') {
                 ZoomPan.zoomIn();
@@ -1902,6 +1908,9 @@ export const miscMethods = uiModule({
             }
         });
 
+        // The empty tree's link to the beginners' guide reads the guide in the app's language (spec 101 U6).
+        const learn = document.getElementById('empty-state-learn');
+        if (learn instanceof HTMLAnchorElement) learn.href = learnGuideUrl(getCurrentLanguage());
         this.installFieldHelpMarks();
         const cur = getCurrentLanguage();
         const isSk = cur === 'cs';

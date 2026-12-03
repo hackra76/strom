@@ -666,6 +666,10 @@
             --diff-del-text: #e8b6ab;
         }
 
+        /* Arrows and symbols that also exist as emoji (↗ ↔ ▶ ⚙ …) stay text: iOS and Android
+           painted them as colour emoji where the font lacks them (1129); an explicit U+FE0F still wins. */
+        html { font-variant-emoji: text; }
+
         body {
             font-family: var(--font-sans);
             background: var(--bg);
@@ -3296,16 +3300,20 @@
         .poster-spacing .poster-sheets[hidden] { display: none; }
         .poster-spacing .tree-spacing-options .settings-radio { min-height: 42px; }
         .poster-spacing .poster-spacing-desc { margin: 6px 0 0; }
+        /* The timeline's span (spec 128 §9): the same segment, the description muted under it. */
+        .poster-range .settings-radio { min-height: 42px; min-width: 0; }
+        .poster-range .spacing-opt-label { display: block; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+        .poster-range #poster-range-desc { margin: 6px 0 0; }
         @media (max-width: 640px) {
-            .poster-spacing .tree-spacing-options .settings-radio { min-height: 48px; }
+            .poster-spacing .tree-spacing-options .settings-radio, .poster-range .settings-radio { min-height: 48px; }
             #poster-modal select { min-height: 44px; }
         }
         @media (max-width: 1024px) and (max-height: 500px) and (orientation: landscape) {
-            .poster-spacing .tree-spacing-options .settings-radio { min-height: 48px; }
+            .poster-spacing .tree-spacing-options .settings-radio, .poster-range .settings-radio { min-height: 48px; }
             #poster-modal select { min-height: 44px; }
         }
         @media (pointer: coarse) {
-            .poster-spacing .tree-spacing-options .settings-radio { min-height: 48px; }
+            .poster-spacing .tree-spacing-options .settings-radio, .poster-range .settings-radio { min-height: 48px; }
             #poster-modal select { min-height: 44px; }
         }
         @media (max-width: 640px) {
@@ -7705,6 +7713,9 @@
         @keyframes hs-pulse { 0%, 100% { opacity: .7; } 50% { opacity: .25; } }
         @media (prefers-reduced-motion: reduce) { .hs-pulse { animation: none; } }
         .hs-note { font-size: 12px; color: var(--text-faint); }
+        /* The house's story and look (spec 145 T12): quiet tags under the state, wrapping to the right. */
+        .hs-more { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; max-width: 100%; }
+        .hs.is-muted { border-color: var(--border); background: var(--surface-2); color: var(--text-light); font-weight: 500; }
         .houses-modal button.hs-act {
             padding: 0; border: 0; border-radius: 0; background: none; font: inherit; font-size: 12.5px; color: var(--warning-text);
             text-decoration: underline; text-underline-offset: 2px; cursor: pointer;
@@ -7718,6 +7729,8 @@
             font-size: 13px; font-weight: 600; line-height: 1.4; color: var(--research); text-decoration: none; cursor: pointer; min-height: 0;
         }
         button.house-req:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+        /* On a device a request the gateway cannot carry (spec 157 K2.2): a sentence, no button. */
+        .house-req-elsewhere { font-size: 12.5px; color: var(--text-light); line-height: 1.4; }
         /* The request's dialog (§2): the houses going with it, at most two more. */
         .house-req-modal fieldset.hrq-with { margin: 0; padding: 0; border: 0; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
         .house-req-modal .hrq-with legend { padding: 0 0 4px; font-size: 13.5px; font-weight: 600; color: var(--text); }
@@ -8123,7 +8136,8 @@
         /* Relationship calculator */
         .kinship-modal { max-width: 480px; }
         .kinship-result { margin: 12px 0; padding: 10px 12px; border-radius: 8px; background: rgba(127,127,127,0.08); }
-        .kinship-term { font-weight: 700; color: var(--accent-color); }
+        .kinship-term, .kinship-term-back { font-weight: 700; color: var(--accent-color); }
+        .kinship-sentence--back { margin-top: 6px; }
         .kinship-path { font-size: 0.85em; opacity: 0.75; margin-top: 6px; word-break: break-word; }
         .kinship-from { margin: 4px 0 10px; }
         #kinship-picker-container label { display: block; margin-bottom: 4px; font-size: 0.9em; }
@@ -8382,6 +8396,11 @@
         .pm-rod-label { flex: none; color: var(--text-light); }
         .pm-rod-value { flex: 1; min-width: 0; overflow-wrap: anywhere; }
         .pm-rod-join { color: var(--text-light); }
+        /* The person's house after the lineage (1 Dec 2026): one line, a long town shortened with an ellipsis. */
+        .pm-rod-names + .pm-rod-house { margin-left: 4px; }
+        .pm-rod-house { display: inline-flex; align-items: baseline; gap: 4px; max-width: 100%; min-width: 0; vertical-align: bottom; white-space: nowrap; }
+        .pm-rod-house > * { flex: none; }
+        .pm-rod-house > .pm-rod-house-link { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; overflow-wrap: normal; }
         /* The names are links in the text flow (not buttons), so a long name wraps with the sentence.
            The ⋯ button and the menu items read (0,2,1) to beat the generic `.modal button` padding. */
         .pm-rod-link {
@@ -8423,6 +8442,8 @@
             .pm-rod-link { padding-block: 6px; }
         }
         @media (max-width: 640px) {
+            /* The menu opens leftwards from ⋯, which sits ~95 px from the right edge: a long item (a house's town) wraps instead. */
+            .pm-rod-menu { max-width: min(320px, calc(100vw - 110px)); }
             .pm-rod { flex-wrap: wrap; row-gap: 0; }
             .pm-rod-label { flex-basis: 100%; }
             .pm-rod-value { flex-basis: 0; }
@@ -9683,6 +9704,12 @@
             line-height: 1.5;
         }
         .empty-state-actions { display: flex; flex-direction: column; align-items: flex-start; gap: 12px; }
+        /* The beginners' guide on the web (spec 101 U6): a quiet link under the samples. */
+        .empty-state .es-learn { display: inline-block; padding: 5px 0; line-height: 18px; font-size: 13px; color: var(--text-light); text-decoration: underline; text-underline-offset: 2px; }
+        @media (pointer: coarse) { .empty-state .es-learn { padding: 13px 0; } }
+        /* A phone: clear of the zoom buttons at the right edge (they stand over the empty tree too). */
+        @media (max-width: 640px), (max-width: 1024px) and (max-height: 500px) and (orientation: landscape) { .empty-state .es-learn { max-width: calc(100vw - 150px); text-align: center; } }
+        @media (hover: hover) { .empty-state .es-learn:hover { color: var(--primary); } }
         /* Desktop Safari: the research needs Chrome or Edge — said where a tree begins (research-install-ui.ts). */
         .browser-notice {
             margin: 0 0 16px; padding: 10px 14px; border-radius: var(--r-md); text-align: left;
@@ -12091,10 +12118,9 @@
             flex: none; display: inline-flex; align-items: center; justify-content: center; gap: 3px;
             min-width: 18px; margin-right: 2px;
         }
-        .timeline-bar { cursor: pointer; }
+        /* A click on the line, the name or a dot opens the person's detail (spec 128 §1); the rest of the row is no target. */
+        .timeline-bar .tl-bar-hit, .timeline-bar .tl-bar-rect, .timeline-bar .tl-name, .timeline-bar .tl-dot { cursor: pointer; }
         @media (hover: hover) { .timeline-bar:hover .tl-bar-rect { filter: brightness(0.92); } }
-        .timeline-bar.focused .tl-bar-rect { stroke: var(--primary); stroke-width: 2.5; }
-        .timeline-bar.focused .tl-name { font-weight: 700; }
         /* The person selected in another window (spec 079 §2): the card's ring as an outline of the bar. */
         .timeline-bar.window-selected .tl-bar-rect { stroke: var(--primary); stroke-width: 3; }
         .timeline-bar.window-selected .tl-name { font-weight: 700; }
@@ -12106,10 +12132,215 @@
         /* The window's selection with This view or the Whole tree (spec 098 §11a, 11a·2): its rows outlined
            with a dashed line, the others dimmed; the focus and the person of another window keep their ring. */
         .timeline-bar.evidence-dim { opacity: 0.45; }
-        .timeline-bar.evidence-hit:not(.focused):not(.window-selected):not(.search-hit) .tl-bar-rect {
+        .timeline-bar.evidence-hit:not(.window-selected):not(.search-hit) .tl-bar-rect {
             stroke: var(--accent); stroke-width: 1.5; stroke-dasharray: 4 3;
         }
         .timeline-bar.search-hit .tl-bar-rect { stroke: #f5a623; stroke-width: 2.5; }
+        /* The person's detail on the axis (spec 128 §1–§3, §6): the chips on the bar, the open row
+           (the selection's band, its line under the name, the life chart in the axis' scale),
+           the panel on the right (the axis narrower by --tl-detail-w). */
+        .tl-chips { display: inline-flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
+        .tl-chips:empty { display: none; }
+        .tl-chip { flex: 0 1 auto; display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 280px; height: 28px; padding: 0 2px 0 8px;
+            border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--surface); font-size: 12.5px; color: var(--text); white-space: nowrap; box-sizing: border-box; }
+        .tl-chip-k { flex: none; color: var(--text-light); }
+        .tl-chip-name { min-width: 0; padding: 0; border: 0; background: none; font: inherit; font-family: var(--font-serif); font-size: 13px; font-weight: 600; color: var(--text);
+            overflow: hidden; text-overflow: ellipsis; cursor: pointer; text-decoration: underline; text-decoration-color: transparent; text-underline-offset: 2px; }
+        .tl-chip-name:focus-visible, .tl-chip-x:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; border-radius: var(--r-sm); }
+        .tl-chip-x { flex: none; width: 24px; height: 24px; padding: 0; border: 0; border-radius: var(--r-sm); background: none; font: inherit; font-size: 16px; line-height: 1; color: var(--text-light); cursor: pointer; }
+        .tl-chip.is-off .tl-chip-name { color: var(--text-light); font-weight: 400; }
+        .tl-chip-note { color: var(--text-light); }
+        @media (hover: hover) { .tl-chip-name:hover { text-decoration-color: currentColor; } .tl-chip-x:hover { background: var(--hover-bg); color: var(--text); } }
+        /* A phone (spec 128 §11): the chips on a line of their own under "Scope: … ▾", a long name cut. */
+        @media (max-width: 640px) {
+            .tl-toolbar { flex-wrap: wrap; }
+            .tl-toolbar .tl-chips { flex: 1 0 100%; max-width: 100%; }
+            .tl-toolbar .tl-chip { max-width: 100%; }
+        }
+        @media (pointer: coarse) { .tl-chip-x { width: 44px; height: 44px; margin: -8px -2px -8px 0; } }
+        .tl-open-band { fill: var(--sel-fill); }
+        .tl-open-line { fill: var(--sel-line); }
+        .timeline-bar.is-open .tl-name, .timeline-bar.is-pinned .tl-name { font-weight: 600; }
+        .timeline-bar.is-open .tl-name { align-items: flex-start; }
+        .tl-open-name { display: flex; flex-direction: column; min-width: 0; padding-top: 7px; font-family: var(--font-serif); font-size: 13px; }
+        .tl-open-name .tl-nm { white-space: normal; overflow-wrap: anywhere; -webkit-hyphens: auto; hyphens: auto; }
+        .tl-open-meta { margin-top: 2px; font-family: var(--font-sans); font-size: 11px; font-weight: 400; color: var(--text-light); white-space: normal; }
+        .tl-chart { position: relative; width: 100%; height: 100%; overflow: hidden; cursor: default; }
+        .tl-chart .pp-chart { margin: 0; }
+        .tl-chart-note { padding: 4px 0; font-size: 12.5px; color: var(--text-light); }
+        .tl-kids-more { position: absolute; right: 0; bottom: 0; padding: 0; font-size: 11.5px; }
+        .timeline-container { right: var(--tl-detail-w, 0px); }
+        #tree-container > .tld { position: absolute; top: 0; right: 0; bottom: 0; z-index: 4; width: var(--tl-detail-w, 360px); box-sizing: border-box; }
+        .tld { display: flex; flex-direction: column; min-height: 0; background: var(--surface); box-shadow: inset 1px 0 0 var(--border); font-size: 13px; color: var(--text); }
+        .tld-top { flex: none; padding: 12px 16px 10px 17px; box-shadow: 0 1px 0 var(--divider); }
+        .tld-head { display: flex; align-items: flex-start; gap: 12px; }
+        .tld-av { flex: none; display: flex; align-items: center; justify-content: center; width: 44px; height: 44px; border-radius: 50%; border: 1px solid var(--border);
+            background: var(--surface-2); font-family: var(--font-serif); font-size: 16px; color: var(--text-light); box-sizing: border-box; }
+        .tld-id { flex: 1 1 auto; min-width: 0; }
+        .tld-name { margin: 0; font-family: var(--font-serif); font-size: 20px; font-weight: 600; line-height: 1.25; overflow-wrap: anywhere; outline: none; }
+        .tld-name:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; border-radius: var(--r-sm); }
+        .tld-years { margin: 2px 0 0; font-size: 13px; color: var(--text-light); font-variant-numeric: tabular-nums; }
+        .tld-note { margin: 2px 0 0; font-size: 12.5px; color: var(--text-light); }
+        .tld-x { flex: none; }
+        .tld-acts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+        .tld-acts > button { min-height: 32px; padding: 0 12px; font-size: 13px; }
+        .tld-acts > .tld-more { padding: 0 10px; }
+        .tld-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 2px 16px 16px 17px; }
+        .tld-sec + .tld-sec { border-top: 1px solid var(--divider); }
+        .tld-sec-h { margin: 0; }
+        .tld-sec-btn { display: flex; align-items: center; gap: 6px; width: 100%; min-height: 36px; padding: 6px 0; border: 0; background: none; font: inherit; font-size: 11px;
+            font-weight: 600; letter-spacing: 0.1em; text-transform: uppercase; text-align: left; color: var(--accent-text); cursor: pointer; }
+        .tld-sec-btn:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; border-radius: var(--r-sm); }
+        .tld-sec-chev { width: 12px; letter-spacing: 0; color: var(--text-light); }
+        .tld-sec-n { margin-left: auto; font-weight: 400; letter-spacing: 0; text-transform: none; color: var(--text-light); font-variant-numeric: tabular-nums; }
+        .tld-sec-body { padding: 0 0 10px; }
+        .tld-sec:not(.is-open) .tld-sec-body { display: none; }
+        .tld-evs, .tld-who, .tld-places { list-style: none; margin: 0; padding: 0; }
+        .tld-ev { display: grid; grid-template-columns: 38px 50px minmax(0, 1fr); column-gap: 8px; padding: 5px 4px; }
+        .tld-ev-y { color: var(--text-light); font-variant-numeric: tabular-nums; }
+        .tld-ev-a { font-size: 12.5px; color: var(--text-light); font-variant-numeric: tabular-nums; white-space: nowrap; }
+        .tld-ev-main { min-width: 0; }
+        .tld-ev-t { line-height: 1.4; overflow-wrap: anywhere; }
+        .tld-ev-meta { display: block; font-size: 12px; color: var(--text-light); overflow-wrap: anywhere; }
+        .tld-ev--fam .tld-ev-t { color: var(--text-light); }
+        .tld-ev.is-on { background: var(--sel-fill); box-shadow: inset 0 -2px 0 var(--sel-line); }
+        .tld-proof--no { color: var(--text-faint); }
+        .tld .tld-pl, .tld .tld-house { display: inline; padding: 0; font-size: inherit; text-align: left; white-space: normal; }
+        .tld-pl { font-family: var(--font-serif); }
+        .tld-who li { display: grid; grid-template-columns: 92px minmax(0, 1fr); column-gap: 8px; padding: 4px 0; }
+        .tld-who-r { font-size: 12.5px; color: var(--text-light); overflow-wrap: break-word; hyphens: auto; }
+        .tld-who-m { display: block; font-size: 12px; color: var(--text-light); overflow-wrap: anywhere; }
+        .tld-hist { margin: 0; padding: 0; list-style: none; }
+        .tld-hev .tl-pop-y { display: flex; flex-direction: column; }
+        .tld-hev-a { font-size: 12px; color: var(--text-light); }
+        .tld-places li { display: grid; grid-template-columns: 82px minmax(0, 1fr); column-gap: 8px; padding: 4px 0; }
+        .tld-sec-act { margin-top: 4px; padding: 0; font-size: 13px; }
+        .bottom-sheet.tld-sheet { display: flex; flex-direction: column; max-height: 85vh; padding: 0; }
+        .bottom-sheet.tld-sheet > .bottom-sheet-handle { flex: none; }
+        .bottom-sheet.tld-sheet .tld { flex: 1 1 auto; min-height: 0; box-shadow: none; background: none; }
+        @media (max-width: 1180px) { #tree-container > .tld { width: var(--tl-detail-w, 320px); } }
+        @media print { #tree-container > .tld { display: none !important; } .timeline-container { right: 0 !important; } }
+        /* The head (part B): the portrait's photo, the lineage sign before the name (spec 112). */
+        .tld-av { overflow: hidden; }
+        .tld-av img { display: block; width: 100%; height: 100%; object-fit: cover; }
+        .tld-name .tld-sign { display: inline-flex; align-items: center; gap: 3px; margin-right: 6px; vertical-align: middle; }
+        .tld-place { min-width: 0; overflow-wrap: anywhere; }
+        .tld-ev:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; border-radius: var(--r-sm); }
+        .tld-ev { outline: none; }
+        /* The larger detail (spec 128 §4): over the axis under the view's bar, the axis kept under it.
+           Two columns on a wide screen (the chart and the places | the chronology, the kin, the history);
+           narrower the chart over the whole width and the text in two columns under it. */
+        #tree-container > .tld.tld-big { left: 0; right: 0; width: auto; box-shadow: none; z-index: 4; }
+        body.tl-big-on #timeline-container > .tl-body { visibility: hidden; }
+        /* Its scroll kept for the way back (spec 128 §4), but no scrollbar of its own beside the view's bar: one scrollbar, the detail's. */
+        body.tl-big-on .timeline-container { right: 0; overflow-y: hidden; }
+        body.tl-big-on #tree-container > .tl-fzoom, body.tl-big-on .tl-toolbar .tl-zoom { display: none !important; }
+        .tld-big-head { flex: none; display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; padding: 10px 24px; box-shadow: 0 1px 0 var(--divider); }
+        .tld-big-head .tld-head { flex: 1 1 240px; align-items: center; min-width: 0; }
+        .tld-big-head .tld-acts { margin: 0 0 0 auto; }
+        .tld-back { flex: none; min-height: 32px; padding: 0 12px; font-size: 13px; }
+        .tld-big-body { flex: 1 1 auto; min-height: 0; display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(300px, 1fr); gap: 28px; align-content: start; padding: 18px 24px; overflow: auto; }
+        .tld-big-body > div { min-width: 0; }
+        /* Back / forward (↩ ↪) float in the bottom-left corner over the larger detail: while they show, its
+           content ends above them (their 44px, the 16-24px under them and a gap), never under them. */
+        body.focus-nav-shown #tree-container > .tld.tld-big { padding-bottom: 76px; }
+        .tld-big-body--one { grid-template-columns: minmax(0, 1fr); gap: 14px; padding: 14px 16px; }
+        .tld-big-cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 24px; }
+        .tld-big-cols > div { min-width: 0; }
+        .tld-big-chart { min-width: 0; margin-bottom: 8px; }
+        .tld-big-chart .pp-chart { margin: 0; }
+        /* The chart's legend as on the person page (its rule is scoped to .pp there). */
+        .tld-big-chart .pp-legend { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 8px 0 0; font-size: 12.5px; color: var(--text-faint); }
+        @media (max-width: 640px), (max-width: 1024px) and (max-height: 500px) and (orientation: landscape) {
+            .tld-big-head { padding: 8px 12px; }
+            .tld-big-body, .tld-big-body--one { padding: 12px; }
+            .tld-big-cols { grid-template-columns: minmax(0, 1fr); gap: 0; }
+        }
+        @media print { #tree-container > .tld-big, .tl-hover { display: none !important; } body.tl-big-on #timeline-container > .tl-body { visibility: visible; } }
+        /* The keyboard on a row (spec 128 §10): a ring around the whole row; the rows' own outline none. */
+        .timeline-bar { outline: none; }
+        .tl-kbd-ring { fill: none; stroke: none; pointer-events: none; }
+        .timeline-bar:focus-visible .tl-kbd-ring { stroke: var(--primary); stroke-width: 2; }
+        /* The ruler and the focused person's pinned row under the bar while the rows scroll (spec 128 §6). */
+        .tl-sticky-bg { fill: var(--bg-color, var(--surface)); }
+        .tl-sticky-line { fill: var(--divider); }
+        @media print { .tl-sticky { display: none; } }
+        /* The hover card (spec 128 §5): a mouse resting on a line, a dot or a shared mark; never in the pointer's way. */
+        .tl-hover { position: fixed; z-index: 300; box-sizing: border-box; max-width: min(300px, calc(100vw - 16px)); padding: 8px 12px;
+            background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-lg); box-shadow: var(--shadow-lg);
+            font-size: 13px; line-height: 1.4; color: var(--text); pointer-events: none; overflow-wrap: anywhere; }
+        /* The phone's sheet of the detail (spec 128 §11): no veil, the axis above stays usable; half or whole height. */
+        .tld-sheet-overlay, .tld-sheet-overlay.active { background: transparent; pointer-events: none; }
+        .tld-sheet-overlay > .tld-sheet { pointer-events: auto; transition: transform 0.22s ease, max-height 0.22s ease; }
+        .bottom-sheet.tld-sheet.is-half { max-height: 50dvh; }
+        .bottom-sheet.tld-sheet.is-full { max-height: calc(100dvh - 16px); }
+        .tld-sheet .tld-acts-list { display: flex; flex-direction: column; margin: 4px 0 8px; }
+        .tld-sheet .tld-acts-list .bottom-sheet-item { justify-content: space-between; }
+        .tld-item-note { font-size: 12px; color: var(--text-light); }
+        /* An event label under an age at the line of time waits while the age stands there (spec 128 §8). */
+        .tl-dot-lbl.is-under-age, .tl-shared-label.is-under-age { visibility: hidden; }
+        .tl-hover-t { display: block; font-family: var(--font-serif); font-weight: 600; }
+        .tl-hover-m { display: block; font-size: 12.5px; color: var(--text-light); font-variant-numeric: tabular-nums; }
+        /* The axis' zoom (spec 128 §7, §11): − ＋, the years and Whole axis at the end of the bar;
+           on a phone a column bottom right; the event labels and the grid of a closer look; the chevrons
+           where a line goes on past the years shown; the wheel's hint. */
+        .tl-zoom { flex: none; display: inline-flex; align-items: center; gap: 2px; }
+        .tl-zoom .fan-zoom-btn { width: 32px; height: 32px; font-size: 17px; }
+        .tl-zoom .fan-zoom-btn:disabled, .tl-fzoom .fan-zoom-btn:disabled { opacity: 0.4; cursor: default; }
+        .tl-zoom .tl-zoom-whole, .tl-fzoom .tl-zoom-whole { width: auto; padding: 0 10px; font-size: 13px; color: var(--text); white-space: nowrap; }
+        .tl-zoom-span { padding: 0 6px; font-size: 12.5px; color: var(--text-light); font-variant-numeric: tabular-nums; white-space: nowrap; }
+        .tl-zoom [hidden], .tl-fzoom [hidden] { display: none; }
+        .tl-live { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+        @media (pointer: coarse) { .tl-zoom .fan-zoom-btn { width: 44px; height: 44px; } }
+        /* A tablet (or the axis narrowed by the panel): the bar wraps, the zoom group to a line of its own, not a squeezed switch. */
+        @media (max-width: 1180px) { .tl-toolbar { flex-wrap: wrap; } }
+        .tl-fzoom.fan-zoom-controls { display: none; }
+        @media (max-width: 640px), (max-width: 1024px) and (max-height: 500px) and (orientation: landscape) {
+            .tl-toolbar .tl-zoom { display: none; }
+            body[data-view-mode="timeline"] #tree-container > .tl-fzoom.fan-zoom-controls:not([hidden]) {
+                display: flex; position: absolute; right: calc(var(--tl-detail-w, 0px) + 12px); bottom: 16px; z-index: 3;
+                flex-direction: column; align-items: flex-end; gap: 8px; padding: 0; border: 0; background: none; box-shadow: none;
+            }
+            .tl-fzoom .fan-zoom-btn { display: block; width: 44px; height: 44px; border: 1px solid var(--border); border-radius: var(--r-md); background: var(--surface); box-shadow: var(--shadow-sm); color: var(--text); }
+            .tl-fzoom .tl-zoom-whole { width: auto; }
+            .tl-fzoom .fan-zoom-btn[hidden] { display: none; }
+        }
+        .tl-body { position: relative; touch-action: pan-y; }
+        /* The line of time (spec 128 §8): its own layer over the axis; only a year's tag takes a click. */
+        .tl-overlay-box, .tl-underlay-box { position: absolute; left: 0; right: 0; z-index: 2; pointer-events: none; }
+        /* The band between two years lies under the rows (the axis' SVG over it). */
+        .tl-underlay-box { z-index: 0; }
+        .tl-body > svg.timeline-svg { position: relative; z-index: 1; }
+        .tl-overlay { display: block; pointer-events: none; overflow: visible; }
+        .tl-cursor { stroke: var(--text-light); stroke-width: 1; stroke-dasharray: 3 3; }
+        .tl-cursor-tag rect { fill: var(--surface); stroke: var(--border); }
+        .tl-cursor-tag text { fill: var(--text); }
+        .tl-cursor-tag text, .tl-pin-tag text, .tl-drag-tag text, .tl-pin-off text { font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; }
+        .tl-pin { stroke: var(--text); stroke-width: 1.5; }
+        .tl-pin-tag, .tl-pin-off { pointer-events: auto; cursor: pointer; }
+        .tl-pin-tag rect:not(.tl-pin-hit), .tl-drag-tag rect { fill: var(--text); }
+        .tl-pin-tag text, .tl-drag-tag text { fill: var(--surface); }
+        .tl-pin-tag .tl-pin-x { font-weight: 400; font-size: 13px; }
+        .tl-pin-off text { fill: var(--text); }
+        @media (hover: hover) { .tl-pin-off:hover text { text-decoration: underline; } }
+        .tl-span, .tl-drag { fill: var(--sel-fill); opacity: 0.75; }
+        .tl-age { font-size: 10.5px; font-weight: 600; fill: var(--text); font-variant-numeric: tabular-nums; paint-order: stroke; stroke: var(--bg); stroke-width: 3px; stroke-linejoin: round; }
+        .tl-age--dead { fill: var(--text-faint); font-weight: 400; }
+        .timeline-container.is-panning, .timeline-container.is-panning * { cursor: grabbing !important; user-select: none; }
+        .timeline-container.is-slicing, .timeline-container.is-slicing * { cursor: col-resize !important; user-select: none; }
+        .tl-grid--minor { stroke: var(--divider); }
+        .tl-dot-lbl, .tl-hist-lbl { font-size: 10.5px; fill: var(--text-light); paint-order: stroke; stroke: var(--bg); stroke-width: 3px; stroke-linejoin: round; pointer-events: none; }
+        .tl-hist-lbl { fill: var(--hist-meta); stroke: var(--hist-bg); }
+        .tl-cut { fill: none; stroke: var(--text-faint); stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; pointer-events: none; }
+        #tree-container > .tl-zoom-hint {
+            position: absolute; left: 50%; bottom: 18px; z-index: 5; transform: translateX(-50%); max-width: calc(100% - 32px);
+            padding: 6px 12px; border-radius: var(--r-md); background: var(--text); color: var(--surface);
+            font-size: 13px; line-height: 1.35; text-align: center; pointer-events: none; box-shadow: var(--shadow-sm);
+        }
+        #tree-container > .tl-zoom-hint[hidden] { display: none; }
+        @media print {
+            .tl-zoom, .tl-fzoom, #tree-container > .tl-zoom-hint, .tl-cut, .tl-overlay-box, .tl-underlay-box, .tl-chips { display: none !important; }
+        }
         .tl-dot { fill: var(--text-color, #444); }
         .tl-dot-wedding { fill: var(--surface); stroke: var(--warning); stroke-width: 2; }
         .tl-arrow { fill: var(--text-light, #aaa); }
@@ -15626,8 +15857,11 @@
         /* A long name wraps (the header names the person: never cut). */
         .fan-menu-name { overflow-wrap: anywhere; }
         .fan-menu-sub { font-family: var(--font-sans); font-size: 12px; font-weight: 400; color: var(--text-light); }
-        .fan-menu .context-menu-item { min-height: 36px; padding: 0 14px; justify-content: space-between; box-sizing: border-box; outline: none; }
-        .fan-menu .context-menu-item:focus-visible { background: var(--hover-bg); }
+        .fan-menu .context-menu-item { min-height: 36px; padding: 7px 14px; justify-content: space-between; box-sizing: border-box; outline: none; }
+        /* A long name in "Back: …" wraps inside the row's padding, the key beside it whole. */
+        .fan-menu .context-menu-item > span { min-width: 0; overflow-wrap: anywhere; }
+        /* The item with the focus is marked after a click too (spec 158: Re-centre preselected, Enter runs it); the pointer moves the focus. */
+        .fan-menu .context-menu-item:focus { background: var(--hover-bg); }
         /* Keys: one sector in the tab order; its outline instead of the browser's ring. */
         #fan-chart [data-fan-key]:focus { outline: none; }
         #fan-chart .fan-key-ring { stroke: var(--primary); stroke-width: 2.5px; }
@@ -16863,6 +17097,9 @@
         .view-window-item-label { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
         .view-window-item-note { flex: none; font-size: 11.5px; color: var(--text-faint); }
         .view-window-item-icon { flex: none; font-size: 14px; color: var(--text-light); }
+        /* "Window layout" (spec 162 §2): the remembered windows, Restore windows (N), Forget the layout. */
+        .view-window-layout { display: flex; flex-direction: column; }
+        .view-window-layout-sum { padding: 0 12px 4px; font-size: 12px; line-height: 1.4; color: var(--text-light); overflow-wrap: anywhere; }
         .view-window-menu :is(.view-window-front, .view-window-close, .view-window-closeall, .view-window-item):focus-visible {
             outline: none; background: var(--surface-2); box-shadow: inset 0 0 0 2px var(--primary);
         }
@@ -18969,6 +19206,9 @@
             font-size: 20px; cursor: pointer;
             box-shadow: var(--shadow-sm);
         }
+        /* ↩ / ↪ are drawn (src/icons.ts back / forward): the characters were emoji on iOS and Android (1129). */
+        .focus-nav-btn { display: inline-flex; align-items: center; justify-content: center; padding: 0; }
+        .focus-nav-icon { display: block; vertical-align: 0; }
         .focus-back-btn { left: 16px; }
         .focus-forward-btn { left: 68px; }
         /* The legend shares this corner (T54 H1, as on a phone since spec 082 K1.2): it keeps its
@@ -19021,6 +19261,7 @@
         }
         @media (hover: hover) { .focus-toast-back:hover { background: color-mix(in srgb, var(--primary) 12%, transparent); } }
         .focus-toast-back:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
+        .focus-toast-back .ui-icon { width: 1.15em; height: 1.15em; vertical-align: -0.22em; margin-right: 4px; }
         @media (prefers-reduced-motion: reduce) { .focus-toast-box { transition: none; transform: none; } }
         body.view-mode-print .focus-toast,
         body.slideshow-mode .focus-toast,
@@ -22631,6 +22872,9 @@
         }
         .toast-body { display: flex; flex-direction: column; gap: 2px; font-size: 13px; }
         .toast-title { font-size: 14px; font-weight: 600; }
+        /* The restore bar (spec 162 §1): its lead, under it quietly "one window per click". */
+        .toast[data-kind="win-restore"] > .toast-body { flex: 0 1 auto; min-width: 0; font-size: inherit; }
+        .toast-note { display: block; margin-top: 2px; line-height: 1.4; max-width: 60ch; font-size: 12.5px; opacity: .8; }
         .toast--rich > .busy-spin { margin-top: 2px; }
         /* The one working state (src/ui/busy.ts, waiting buttons §1.3): the one spinner, the idle / working / done
            words in one grid cell (the width never changes), the end's sentence under the element. Working is not
@@ -22989,6 +23233,8 @@
            top-right under the toolbar. */
         /* The research's card: its width and its gap to the window's right edge (the map's zoom buttons step left of it). */
         body { --live-card-w: 300px; --live-card-right: 16px; }
+        /* The Timeline's detail panel on the right (spec 128 §1): the followed research's card moves left of it. */
+        body[data-view-mode="timeline"] .live-panel:not(.phone-strip) { right: calc(var(--live-card-right) + var(--tl-detail-w, 0px)); }
         .live-panel {
             position: fixed;
             top: 64px;
@@ -24854,7 +25100,7 @@
         body.device-down #tree-container .person-card { opacity: .62; }
         /* A phone's Research screen (spec 094 K3.13, phone-research-ui.ts): on a phone in the device mode whose
            research gives its data, the page between the header and the bar — Now, Waiting, Finds, Lines,
-           "Progress and queue ›", the dock fixed at the bottom; the tree under it until asked for. Held sideways
+           "Diary and queue ›", the dock fixed at the bottom; the tree under it until asked for. Held sideways
            two columns, each scrolled on its own. The bar there: Research | Family | (+) | Table | More. */
         #bb-view-research { display: none; }
         .toolbar .phone-conn-btn { display: none; }
@@ -26291,6 +26537,31 @@
             .research-overview__window { position: relative; }
             .research-overview__window::before { content: ""; position: absolute; inset: -6px -1px; }
         }
+        /* An overview section in a window of its own (spec 161): ⧉ in its heading, its row while away, the section's window. */
+        /* §1 */
+        .live-section__window.research-overview__window { width: 24px; height: 22px; font-size: 14px; align-self: center; }
+        .live-section__headrow--win { flex-wrap: nowrap; column-gap: 8px; align-items: center; }
+        .live-section__headrow--win > .live-section__head { flex: 1 1 auto; min-width: 0; }
+        /* §3 */
+        .live-section__head--away > .live-section__title { flex: 0 0 auto; }
+        .live-section__head--away .live-section__away { flex: 0 1 auto; min-width: 0; font-size: 12px; font-weight: 400;
+          letter-spacing: 0; text-transform: none; color: var(--text-light); overflow-wrap: anywhere; }
+        .live-section__head--away .live-section__away-mark { flex: 1 0 auto; font-size: 13px; color: var(--text-light); }
+        .research-overview__body .live-section__head--away + .live-section__head--away,
+        .research-overview__away-list > .live-section__head--away + .live-section__head--away { margin-top: 6px; }
+        .research-overview__away-list { display: flex; flex-direction: column; padding: 2px 0 6px; grid-column: 1 / -1; }
+        @media (hover: hover) { .live-section__head--away:hover .live-section__away { color: var(--text); text-decoration: underline; text-underline-offset: 2px; } }
+        /* §2 */
+        .research-overview--section .research-overview__head--window { flex-wrap: nowrap; }
+        .research-overview--section .research-overview__head--window > .research-overview__titles { flex: 1 1 0; min-width: 0; }
+        .research-overview__sec-meta { flex: 0 1 auto; min-width: 0; max-width: 45%; margin-left: auto; display: inline-flex;
+          flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 4px 6px; font-size: 12px; color: var(--text-light); }
+        .research-overview__sec-meta > .live-section__sum { flex: 0 1 auto; text-align: right; }
+        .research-overview__sec-meta:empty { display: none; }
+        .research-overview--section .research-overview__body > .live-section__headrow--aside { justify-content: flex-end; margin: 10px 0 0; }
+        .research-overview--section .research-overview__empty { margin-top: 14px; }
+        /* §6 */
+        @media (min-width: 900px) { .research-overview--section > .research-overview__body { width: 100%; max-width: 760px; margin-inline: auto; box-sizing: border-box; } }
         /* The overview in a window of its own (spec 079 K3, §6): the whole window, its own head
            (no ⤡, ×, ⧉ or "Follow in"), the tiles across, the sections in one column under 1100 px,
            in two or three columns above it (spec 083 §4), always in the overview's order. */
@@ -26310,6 +26581,8 @@
         .research-overview__head--window .research-overview__title { font-size: 15px; font-weight: 600; }
         .research-overview__head--window > .live-follow-btn,
         .research-overview__head--window > .research-overview__more { width: 32px; height: 32px; }
+        /* ⧉ "Remember this window" (spec 162) as in a view's window. */
+        .research-overview__head--window > .sat-window-btn { flex: none; }
         /* Two classes: dialogs style every button. */
         .research-overview__head--window > .research-overview__stop,
         .research-overview__head--window > .research-overview__follow-live {
@@ -26358,7 +26631,8 @@
         /* A touch screen: 44px tall targets in the head. */
         @media (pointer: coarse) {
             .research-overview__head--window > .live-follow-btn,
-            .research-overview__head--window > .research-overview__more { width: 44px; height: 44px; }
+            .research-overview__head--window > .research-overview__more,
+            .research-overview__head--window > .sat-window-btn { width: 44px; height: 44px; }
             .research-overview__head--window > .research-overview__stop,
             .research-overview__head--window > .research-overview__follow-live { height: 44px; }
         }
@@ -26533,7 +26807,7 @@
         @media (hover: hover) { .live-sec-top__parts > .live-sec-chip[aria-disabled="false"]:hover { background: var(--hover-bg); } }
         .live-sec-chip:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
 
-        /* The foot: Restore defaults (off without a choice), the way to Settings. */
+        /* The foot: Reset to default (off without a choice), the way to Settings. */
         .live-sec-edit__foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; padding-top: 2px; }
         button.live-sec-reset.live-sec-reset {
             display: inline-flex; align-items: center; min-width: 0; min-height: 30px; padding: 0 12px; margin: 0; box-sizing: border-box;
@@ -26644,7 +26918,7 @@
             .live-sec-sheet.live-sec-edit, .live-sec-sheet.live-sec-menu { transition: none; }
             .live-sec-switch, .live-sec-switch__knob { transition: none; }
         }
-        /* Its toasts (Restore defaults, a section hidden) over the popover, the sheets and the overview's sheet. */
+        /* Its toasts (Reset to default, a section hidden) over the popover, the sheets and the overview's sheet. */
         .toast.toast[data-kind="live-sections"] { z-index: 1200; }
         /* Settings › Following research: the name on the left, the segment on the right. */
         .live-sec-set__row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; }
@@ -27033,6 +27307,9 @@
         .research-overview__book-pending { color: var(--text); }
         .research-overview__book-login { color: var(--text-faint); }
         .research-overview__book-offer { flex: 0 1 auto; min-width: 0; font-size: 12.5px; color: var(--text); }
+        /* How to download it by hand (spec 105 K6.1): quieter than the offer, wraps whole on a narrow row. */
+        .research-overview__book-get { flex: 0 1 auto; min-width: 0; font-size: 12.5px; color: var(--text-light); overflow-wrap: anywhere; }
+        .research-overview__book-whole-settings { font-size: inherit; }
         /* "No book": the places after the books. */
         .research-overview__nobook {
             margin-top: 16px; padding-bottom: 2px; font-size: 11px; font-weight: 600; letter-spacing: .5px;
@@ -28653,9 +28930,260 @@
             .research-overview .research-overview__queue-filters { flex-wrap: wrap; overflow-x: visible; }
             .research-overview .research-overview__queue-filters > * { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
         }
+        /* The research diary (spec 142): ‹ the day › Today, the day's counts and sentences, its sessions. */
+        .dv-day { display: flex; align-items: center; gap: 6px; margin: 4px 0 6px; min-height: 32px; }
+        .dv-day-step {
+            flex: none; width: 28px; height: 28px; display: inline-flex; align-items: center; justify-content: center; padding: 0;
+            border: 1px solid var(--border); border-radius: var(--r-md); background: var(--surface); color: var(--text);
+            font: inherit; font-size: 15px; line-height: 1; cursor: pointer;
+        }
+        .dv-day-step[aria-disabled="true"] { color: var(--text-faint); border-color: var(--divider); cursor: default; }
+        @media (hover: hover) { .dv-day-step:not([aria-disabled="true"]):hover { background: var(--hover-bg); } }
+        .dv-day-step:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
+        .dv-day-label { min-width: 0; font-weight: 600; font-size: 13.5px; color: var(--text); padding: 0 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .dv-day-today { margin-left: auto; flex: none; }
+        .research-overview--frozen .dv-day-step, .research-overview--frozen .dv-day-today { opacity: .45; cursor: default; }
+        .dv-note { margin: 0 0 6px; font-size: 12px; color: var(--text-light); }
+        .dv-counts { margin: 0 0 6px; font-size: 12px; line-height: 1.45; color: var(--text-light); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+        .dv-summary { display: flex; flex-direction: column; gap: 4px; margin: 0 0 4px; }
+        .dv-summary p { margin: 0; font-size: 13.5px; line-height: 1.5; color: var(--text); overflow-wrap: anywhere; }
+        .research-overview__group-head.dv-sess-head { align-items: flex-start; }
+        .dv-sess-head .live-section__chevron { margin-top: 1px; }
+        .dv-sess-head .research-overview__group-title { white-space: normal; overflow: visible; overflow-wrap: anywhere; display: flex; flex-direction: column; gap: 2px; }
+        .dv-sess-what { font-weight: 600; }
+        .dv-sess-state { font-weight: 400; font-size: 12px; color: var(--text-light); }
+        .dv-sess-head .research-overview__group-span { margin-top: 1px; }
+        .dv-sess { padding: 8px 0 6px 18px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+        .dv-sess > p { margin: 0; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+        .dv-sub { margin: 4px 0 0; font-size: 11.5px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--text-light); }
+        .dv-sess .research-overview__rows { margin-top: -4px; }
+        /* A session's rows: the first column (a search's result, a person's years, a detail's kind, which may be its own
+           long description) takes at most a third and wraps by words; the text keeps 9em (spec 142 K6.8). */
+        .dv-sess .research-overview__row { grid-template-columns: fit-content(clamp(64px, 34%, 13em)) minmax(min(9em, 50%), 1fr); cursor: default; }
+        .dv-sess .research-overview__row-time { color: var(--text-light); white-space: normal; min-width: min(64px, 100%); overflow-wrap: break-word; }
+        .dv-q { display: block; overflow-wrap: anywhere; }
+        .dv-where { display: block; font-size: 12px; line-height: 1.4; color: var(--text-light); overflow-wrap: anywhere; }
+        .dv-status, .dv-not-in-tree { font-size: 12px; color: var(--text-light); }
+        .dv-next b { font-weight: 600; }
+        .dv-sess .research-overview__group-more { margin: -4px 0 0; }
+        .dv-task { align-self: flex-start; padding: 0; }
+        .dv-cost { font-size: 12px; color: var(--text-light); }
+        .research-overview__filters.dv-line-filters { flex-wrap: wrap; overflow: visible; margin: 2px 0 6px; }
+        .research-overview--sheet .research-overview__filters.dv-line-filters { flex-wrap: nowrap; overflow-x: auto; }
+        /* A long direction's name shortens with "…" within the panel; the count stays in sight (phone: scrolls sideways whole). */
+        .dv-line-filters .research-overview__filter { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; min-width: 0; }
+        .dv-line-filters .dv-chip-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .dv-line-filters .dv-chip-n { flex: none; }
+        .research-overview--sheet .dv-line-filters .research-overview__filter, .dv-scroll .dv-line-filters .research-overview__filter { max-width: none; }
+        .dv-line-head { display: flex; align-items: baseline; gap: 8px; margin: 12px 0 0; font-size: 12.5px; font-weight: 600; color: var(--text-light); overflow-wrap: anywhere; }
+        .dv-line-head span { font-weight: 400; font-variant-numeric: tabular-nums; }
+        .dv-more { margin: 10px 0 0; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; font-size: 12px; color: var(--text-light); }
+        .dv-state { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; margin: 6px 0; }
+        .dv-state .live-empty { margin: 0; }
+        .dv-loading-old { opacity: .5; }
+        /* What happened (spec 142 §2–§8, §11): a part = its heading (with counts) + rows .research-overview__rows;
+           "where" quietly, on the right in the docked panel and the own window (it wraps in its column), else under
+           the text; a person's details under the name; "N more ▸" / "fewer ▴"; the counts at the end. */
+        .dv-found { display: flex; flex-direction: column; min-width: 0; }
+        .dv-head { margin: 14px 0 4px; font-size: 13.5px; font-weight: 600; line-height: 1.35; color: var(--text); overflow-wrap: anywhere; }
+        .dv-head:first-child { margin-top: 6px; }
+        .dv-head-n { font-weight: 400; font-size: 12.5px; color: var(--text-light); font-variant-numeric: tabular-nums; }
+        .dv-found .dv-sub { margin: 8px 0 0; }
+        .dv-found .research-overview__rows + .dv-sub, .dv-found .research-overview__group-more + .dv-sub { margin-top: 12px; }
+        .dv-found .research-overview__row.dv-find { grid-template-columns: minmax(0, 1fr); gap: 2px 12px; cursor: default; }
+        /* A session's houses (spec 145 T11): the house and its items over the whole row, no time column. */
+        .dv-sess-houses > .research-overview__row.dv-find { grid-template-columns: minmax(0, 1fr); gap: 2px 12px; cursor: default; }
+        .dv-house-url { margin-left: 4px; text-decoration: none; color: var(--primary); }
+        @media (hover: hover) { .dv-house-url:hover { text-decoration: underline; } }
+        .dv-found .research-overview__row.dv-find.dv-trow { grid-template-columns: minmax(0, 1fr) auto; }
+        .dv-find .research-overview__row-text { min-width: 0; overflow-wrap: anywhere; }
+        .dv-who { display: block; }
+        .dv-at { font-size: 12px; line-height: 1.4; color: var(--text-light); overflow-wrap: anywhere; }
+        .dv-trow > .dv-at { padding-top: 2px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+        .research-overview--docked .dv-find.has-at { grid-template-columns: minmax(0, 1fr) auto; }
+        .research-overview--docked .dv-find > .dv-at, .research-overview--docked .dv-facts .dv-at { max-width: 200px; text-align: right; padding-top: 1px; }
+        .dv-facts { list-style: none; margin: 2px 0 0; padding: 0; display: flex; flex-direction: column; gap: 1px; }
+        /* A detail's kind (its own description may be long, an event without a kind) takes at most 45 % of the row (a third
+           beside a "where" on the right) and wraps by words; what it says keeps 9em: never a letter per line (spec 142 K6.8). */
+        .dv-facts > li { display: grid; grid-template-columns: fit-content(clamp(64px, 45%, 13em)) minmax(min(9em, 50%), 1fr); gap: 0 8px; font-size: 13px; line-height: 1.45; }
+        .dv-facts .dv-fact-kind { min-width: min(64px, 100%); overflow-wrap: break-word; }
+        .research-overview--docked .dv-facts > li.has-at { grid-template-columns: fit-content(clamp(64px, 34%, 13em)) minmax(min(9em, 50%), 1fr) auto; }
+        .dv-facts > li > .dv-at { grid-column: 2; }
+        .research-overview--docked .dv-facts > li > .dv-at { grid-column: 3; }
+        /* The own window: "where" on the right only in a column at least 480 px wide (spec 142 §14); its columns start at 1100 px. */
+        @media (min-width: 480px) {
+            .research-overview--window .dv-find.has-at { grid-template-columns: minmax(0, 1fr) auto; }
+            .research-overview--window .dv-find > .dv-at, .research-overview--window .dv-facts .dv-at { max-width: 200px; text-align: right; padding-top: 1px; }
+            .research-overview--window .dv-facts > li.has-at { grid-template-columns: fit-content(clamp(64px, 34%, 13em)) minmax(min(9em, 50%), 1fr) auto; }
+            .research-overview--window .dv-facts > li > .dv-at { grid-column: 3; }
+        }
+        .dv-fact-kind { color: var(--text-light); }
+        .dv-family { font-family: var(--font-serif); }
+        .dv-times { font-size: 12px; color: var(--text-light); font-variant-numeric: tabular-nums; white-space: nowrap; }
+        .dv-nexts { list-style: none; margin: 2px 0 0; padding: 0 4px; display: flex; flex-direction: column; gap: 4px; }
+        .dv-nexts > li { font-size: 13px; line-height: 1.45; color: var(--text-light); overflow-wrap: anywhere; }
+        .dv-nexts b { font-weight: 600; }
+        .dv-find .dv-task { display: inline-flex; margin-top: 2px; }
+        .dv-found .link-button.research-overview__group-more, .dv-sess .link-button.research-overview__group-more { margin: 4px 0 0 4px; align-self: flex-start; }
+        .dv-facts + .link-button.research-overview__group-more { margin: 2px 0 0; }
+        .dv-found + .dv-counts, .dv-counts.dv-counts--end { margin: 14px 0 2px; }
+        .dv-nothing { margin: 6px 0 2px; font-size: 13px; color: var(--text-light); }
+        .dv-to-sessions { align-self: flex-start; padding: 0; font-size: 13px; }
+        .dv-state + .dv-found .dv-head:first-child { margin-top: 10px; }
+        .dv-find[tabindex="-1"]:focus-visible, .dv-facts > li[tabindex="-1"]:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
+        @media (pointer: coarse) { .dv-to-sessions { min-height: 44px; } }
+        @media (max-width: 640px) {
+            .dv-facts > li { grid-template-columns: fit-content(clamp(52px, 45%, 11em)) minmax(min(9em, 50%), 1fr); }
+            .dv-facts .dv-fact-kind { min-width: min(52px, 100%); }
+        }
+        @media (max-width: 1024px) and (max-height: 500px) and (orientation: landscape) {
+            .dv-head { margin-top: 10px; }
+            .dv-found + .dv-counts, .dv-counts.dv-counts--end { margin-top: 10px; }
+        }
+        /* One section Diary (spec 142 §17, §18): the views across the whole width over the day row (a longer
+           German name wraps, nothing is cut); the kinds' row; a day's heading and since when the changes are;
+           the small panel's link to the whole diary. */
+        .dv-views.live-sec-seg { width: 100%; margin: 6px 0 2px; }
+        .dv-views.live-sec-seg > .live-sec-seg__opt { flex: 1 1 auto; height: auto; min-height: 32px; padding: 3px 8px; white-space: normal; line-height: 1.15; text-align: center; }
+        .dv-kinds-bar.research-overview__timeline-bar { margin: 0 0 6px; }
+        .dv-kinds-bar .research-overview__show-changed { flex: none; padding: 0; font-size: 13px; }
+        .dv-dayhead { margin: 14px 0 2px; padding-bottom: 4px; border-bottom: 1px solid var(--divider); font-size: 13px; font-weight: 600; color: var(--text); }
+        .dv-dayhead span { font-weight: 400; color: var(--text-light); font-size: 12.5px; }
+        .dv-since { margin: 2px 0 6px; font-size: 12px; color: var(--text-light); }
+        .live-panel .dv-all { margin-top: 4px; padding: 0; font-size: 13px; }
+        .research-overview--sheet .dv-views.live-sec-seg > .live-sec-seg__opt { min-height: 44px; }
+        .research-overview--sheet .dv-sess-head { min-height: 44px; }
+        @media (pointer: coarse) {
+            .dv-day { min-height: 44px; }
+            .dv-day-step { width: 44px; height: 44px; }
+            .dv-sess-head, .dv-task, .dv-more .link-button, .dv-day-today, .dv-last { min-height: 44px; }
+            .dv-views.live-sec-seg > .live-sec-seg__opt, .live-panel .dv-all { min-height: 44px; }
+        }
+        @media (max-width: 640px) {
+            .dv-sess { padding-left: 12px; }
+            .dv-sess .research-overview__row { grid-template-columns: fit-content(clamp(52px, 34%, 11em)) minmax(min(9em, 50%), 1fr); }
+            .dv-sess .research-overview__row-time { min-width: min(52px, 100%); }
+            .dv-views.live-sec-seg > .live-sec-seg__opt { padding: 3px 4px; }
+        }
+        @media (max-width: 1024px) and (max-height: 500px) and (orientation: landscape) {
+            .dv-views.live-sec-seg { margin: 2px 0 0; }
+            .dv-day { margin: 2px 0 4px; }
+            .dv-sess { padding-top: 4px; gap: 6px; }
+        }
+        /* The Diary's period and filters (spec 142 §19, §20): the period's kind beside ‹ the period ›, its menu (a sheet
+           on a phone) with a heading per group and a search over long lists; the kind, archive-or-place and person
+           filters (several kinds at once, the person a pill with ×), Clear filters; a period longer than the diary shows. */
+        .dv-period {
+            flex: none; display: inline-flex; align-items: center; gap: 4px; height: 28px; padding: 0 8px; box-sizing: border-box;
+            border: 1px solid var(--border); border-radius: var(--r-md); background: var(--surface); color: var(--text);
+            font: inherit; font-size: 12.5px; cursor: pointer; white-space: nowrap;
+        }
+        @media (hover: hover) { .dv-period:hover { background: var(--hover-bg); } }
+        .dv-period:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
+        .dv-period[aria-expanded="true"] { border-color: var(--sel-border); }
+        .research-overview--frozen .dv-period { opacity: .45; cursor: default; }
+        .research-overview__filters.dv-kinds { flex-wrap: wrap; overflow: visible; flex: 1 1 100%; }
+        .dv-filter-x { display: inline-flex; align-items: center; gap: 6px; }
+        .dv-filter-x .dv-x { color: var(--text-light); }
+        .dv-clear { flex: none; padding: 0; font-size: 13px; }
+        .dv-state .research-overview__older { margin: 0; }
+        .dv-period-last { padding: 0; font-size: 13px; }
+        /* The Diary's search (spec 142 §21): the section's field under the period row; on a phone a magnifier in the row
+           opens it in the row's place with Close (a dot while a text searches); the whole research's matches under the frame
+           of nothing found, each opening its day. The matches marked as the Table marks them (mark.tv-hit). */
+        .dv-search.research-overview__section-search { margin: 4px 0 6px; }
+        .dv-search .research-overview__section-search-icon { color: var(--text-faint); }
+        .dv-search .research-overview__section-search-clear { width: 28px; height: 28px; }
+        .dv-glass {
+            position: relative; flex: none; margin-left: auto; display: inline-flex; align-items: center; justify-content: center;
+            width: 44px; height: 44px; padding: 0; border: 0; background: none; color: var(--text-light); cursor: pointer;
+        }
+        .dv-glass:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; border-radius: var(--r-md); }
+        .dv-day > .dv-day-today + .dv-glass { margin-left: 4px; }
+        .dv-glass.has-new::after {
+            content: ''; position: absolute; top: 10px; right: 10px; width: 7px; height: 7px; border-radius: 50%;
+            background: var(--primary); box-shadow: 0 0 0 2px var(--surface);
+        }
+        @media (hover: hover) { .dv-glass:hover { color: var(--text); } }
+        .dv-search-close { flex: none; padding: 0 4px; min-height: 44px; }
+        .dv-day.is-search > .dv-search { flex: 1 1 auto; min-width: 0; margin: 0; }
+        .dv-whole { margin-top: 4px; }
+        .dv-whole > .live-empty { margin: 4px 0; }
+        .dv-found .research-overview__row.dv-match { grid-template-columns: minmax(52px, max-content) minmax(0, 1fr) auto; }
+        .dv-match > .research-overview__row-time { color: var(--text-light); }
+        .dv-match > .dv-at { text-align: right; white-space: nowrap; }
+        .dv-match-open { padding: 0; font-size: 13px; text-align: left; overflow-wrap: anywhere; }
+        .dv-whole .dv-status { color: var(--text-light); font-size: 12px; }
+        @media (pointer: coarse) {
+            .dv-match-open, .research-overview__search-empty .link-button { min-height: 44px; }
+            .dv-search .research-overview__section-search-clear { width: 44px; height: 44px; }
+        }
+        @media (max-width: 640px) {
+            .dv-found .research-overview__row.dv-match { grid-template-columns: minmax(0, 1fr) auto; }
+            .dv-match > .research-overview__row-time { display: none; }
+        }
+        @media (max-width: 1024px) and (max-height: 500px) and (orientation: landscape) {
+            .dv-day.is-search { margin: 2px 0 4px; }
+        }
+        .live-sec-menu__item[hidden], .live-sec-menu__sub[hidden] { display: none; }
+        .live-sec-menu__sub {
+            padding: 8px 10px 2px; font-size: 11.5px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase;
+            color: var(--text-light); overflow-wrap: anywhere;
+        }
+        /* The Diary's default view (spec 142 §22): a quiet head over its items in the period menu and the section's menu. */
+        .live-sec-menu__sub.live-sec-menu__extra-head { text-transform: none; letter-spacing: 0; font-weight: 400; font-size: 12px; line-height: 1.4; }
+        .live-sec-menu__search {
+            display: block; width: calc(100% - 8px); height: 30px; margin: 2px 4px 4px; padding: 0 8px; box-sizing: border-box;
+            border: 1px solid var(--border); border-radius: var(--r-md); background: var(--surface); color: var(--text);
+            font: inherit; font-size: 13px;
+        }
+        .live-sec-menu__search:focus-visible { outline: 2px solid var(--primary); outline-offset: 0; }
+        .live-sec-menu.dv-menu:not(.live-sec-sheet) { width: 260px; }
+        .live-sec-menu.dv-menu:not(.live-sec-sheet) .live-sec-menu__items { max-height: min(340px, calc(100vh - 120px)); overflow-y: auto; }
+        .live-sec-sheet .live-sec-menu__sub { padding: 12px 0 4px; }
+        .live-sec-sheet .live-sec-menu__search { width: calc(100% - 36px); height: 44px; margin: 4px 18px 8px; font-size: 16px; }
+        @media (pointer: coarse) {
+            .dv-period { position: relative; height: 36px; }
+            /* 36 px with its border: the target reaches 44 from the padding box. */
+            .dv-period::before { content: ''; position: absolute; left: 0; right: 0; top: -5px; bottom: -5px; }
+            .dv-kinds, .dv-line-filters { row-gap: 12px; }
+            .dv-kinds .research-overview__filter, .dv-line-filters .research-overview__filter { position: relative; height: 32px; }
+            .dv-kinds .research-overview__filter::before,
+            .dv-line-filters .research-overview__filter::before { content: ''; position: absolute; left: 0; right: 0; top: -6px; bottom: -6px; }
+            .dv-clear, .dv-period-last, .dv-kinds-bar .research-overview__show-changed { min-height: 44px; }
+            .live-sec-menu__search { height: 44px; font-size: 16px; }
+        }
+        @media (max-width: 640px) {
+            /* A phone: the day row wraps (Today under the period) rather than cutting the period's name. */
+            .dv-day { flex-wrap: wrap; row-gap: 4px; }
+            .dv-day-label { white-space: normal; overflow-wrap: anywhere; }
+        }
+        @media (max-width: 1024px) and (max-height: 500px) and (orientation: landscape) {
+            .dv-kinds-bar.research-overview__timeline-bar { margin: 0 0 4px; }
+            .dv-kinds, .dv-line-filters { row-gap: 6px; }
+        }
         @media (max-width: 1024px) and (max-height: 500px) and (orientation: landscape) {
             .research-overview__queue-search, .research-overview__section-search { margin: 2px 0 4px; }
             .research-overview__search-empty { padding: 8px 12px; }
+        }
+        /* The Diary narrow (spec 142 §23): a phone, a phone held sideways and an own window under 440 px (`dv-narrow`).
+           Under the period row with the magnifier one row scrolled sideways: the views, a divider, the directions, a
+           divider, the kinds and Archive or place (pills 36 px, their target 44 px); under it Clear filters and Show
+           changed in tree. Nothing else scrolls sideways. */
+        .dv-scroll {
+            display: flex; align-items: center; gap: 6px; margin: 0 -16px 2px; padding: 4px 16px; overflow-x: auto; overflow-y: hidden;
+            scrollbar-width: none; overscroll-behavior-x: contain;
+        }
+        .dv-scroll::-webkit-scrollbar { display: none; }
+        .dv-scroll > .dv-views.live-sec-seg { width: auto; flex: none; margin: 0; }
+        .dv-scroll > .dv-views.live-sec-seg > .live-sec-seg__opt { flex: none; white-space: nowrap; }
+        .dv-scroll > .research-overview__filters { flex: none; overflow: visible; flex-wrap: nowrap; margin: 0; }
+        .dv-scroll-sep { flex: none; width: 1px; height: 24px; background: var(--divider); }
+        .dv-scroll .research-overview__filter { position: relative; flex: none; height: 36px; white-space: nowrap; }
+        .dv-scroll .research-overview__filter::before { content: ''; position: absolute; left: 0; right: 0; top: -4px; bottom: -4px; }
+        .dv-narrow > .dv-kinds-bar.research-overview__timeline-bar { margin: 0 0 6px; }
+        @media (max-width: 1024px) and (max-height: 500px) and (orientation: landscape) {
+            .dv-scroll { margin-bottom: 0; padding-top: 2px; padding-bottom: 2px; }
         }
         .agent-mark--spin { animation: agSpin 1.4s linear infinite; }
         @media (prefers-reduced-motion: reduce) { .agent-mark--spin { animation: none; } }
@@ -30031,7 +30559,7 @@
         @media (pointer: coarse) {
             button.osw, .modal button.osw { width: 44px; height: 44px; }
         }
-        .gift-house-location { margin-top: 12px; }
+        .gift-house-location, .gift-house-stories { margin-top: 12px; }
         /* The saved house page's dialog (spec 151 §7, spec 145 T10). */
         .house-save-modal .house-save-sub { margin: 0 0 14px; color: var(--text-light); font-size: 13.5px; overflow-wrap: anywhere; }
         .house-save-modal .house-save-opts { display: flex; flex-direction: column; gap: 4px; margin-top: 14px; }
@@ -34864,7 +35392,7 @@
             .research-group > summary { min-height: 40px; }
         }
         /* Books (spec 105 §4, books-setting-view.ts): from how many tasks a book is offered (a number, saved on change
-           or Enter) and the downloaded book first (a switch); "Restore default" under an own value; the note as in
+           or Enter) and the downloaded book first (a switch); "Reset to default" under an own value; the note as in
            Reading documents. The row stacks on a phone. */
         .research-books-host:empty { display: none; }
         .research-books { margin-top: 6px; }
@@ -34895,6 +35423,41 @@
         @media (max-width: 1024px) and (max-height: 500px) and (orientation: landscape) {
             .modal .research-books-field input.research-books-min { height: 40px; }
             .research-books-reset, .research-books-retry { min-height: 40px; }
+        }
+        /* Whole book to download (spec 105 K6.2, K6.4, books-setting-view.ts): a row per archive with its segment
+           Yes | No | As the archive's terms say, what the terms say and the person's word, Fix and Undo, and the fix's
+           preview in the look of the task finding's (spec 109). */
+        .research-books-whole { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--divider, var(--border)); display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+        .research-books-whole-title { font-weight: 500; color: var(--text); }
+        .research-books-archive { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding: 10px 0 4px; min-width: 0; }
+        .research-books-archive + .research-books-archive { border-top: 1px dashed var(--divider, var(--border)); }
+        .research-books-archive-name { font-weight: 600; color: var(--text); overflow-wrap: anywhere; max-width: 100%; }
+        .research-books-whole-seg { max-width: 100%; flex-wrap: wrap; }
+        .research-books-whole-seg > .sel-opt { padding: 5px 12px; font-size: 13px; min-width: 0; overflow-wrap: anywhere; text-align: center; }
+        .research-books-whole-facts, .research-books-whole-hint { margin: 0; max-width: 100%; overflow-wrap: anywhere; }
+        .research-books-whole-hint { color: var(--text); }
+        .research-books-whole-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; max-width: 100%; }
+        .research-books-whole-fix {
+            padding: 5px 12px; border: 1px solid var(--border); border-radius: var(--r-md, 6px); background: var(--surface, transparent);
+            color: var(--text); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; max-width: 100%; overflow-wrap: anywhere; text-align: left;
+        }
+        .research-books-whole-fix:disabled, .research-books-whole-undo:disabled { opacity: 0.55; cursor: default; }
+        .research-books-whole-undo { font-size: 13px; font-weight: 600; color: var(--primary); }
+        @media (hover: hover) { .research-books-whole-fix:not(:disabled):hover { background: var(--hover-bg); } }
+        .research-books-archive > .research-stories-note { margin: 0; }
+        .research-books-whole-preview { align-self: stretch; margin-top: 2px; }
+        .research-books-whole-loading { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text-light); }
+        .research-books-whole-label { font-weight: 600; color: var(--text-light); }
+        .research-books-whole-text { color: var(--text); }
+        @media (pointer: coarse) {
+            .research-books-whole-seg > .sel-opt, .research-books-whole-fix, .research-books-whole-undo { min-height: 44px; }
+        }
+        @media (max-width: 640px) {
+            .research-books-whole-seg { align-self: stretch; }
+            .research-books-whole-seg > .sel-opt { flex: 1 1 auto; }
+        }
+        @media (max-width: 1024px) and (max-height: 500px) and (orientation: landscape) {
+            .research-books-whole-seg > .sel-opt, .research-books-whole-fix, .research-books-whole-undo { min-height: 40px; }
         }
         /* Work outside the directions (spec 038 §9.5, research-offline-ui.ts): the tree's choice as cards, the growing
            branches' question, branches with their own choice and tasks with a manual place; a refusal under its card. */
@@ -38138,6 +38701,10 @@
         .vfy-row-main, .vfy-opt-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
         .vfy-row-title, .vfy-opt-title { font-size: 14px; line-height: 1.35; overflow-wrap: anywhere; }
         .vfy-row-sub, .vfy-opt-sub { font-size: 12.5px; line-height: 1.4; color: var(--text-light); overflow-wrap: anywhere; }
+        /* The name an older research leaves out (066 K7.3): a row like the others, a link to the name's own Verify. */
+        .vfy-modal button.vfy-row--link { width: 100%; border: 0; border-radius: 0; background: none; text-align: start; font: inherit; }
+        .vfy-row--link .vfy-row-title { color: var(--primary); }
+        .vfy-row--link:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
         .vfy-cost {
             flex: none; padding: 2px 8px; border-radius: var(--r-tag); border: 1px solid var(--border);
             font-size: 12px; line-height: 1.4; white-space: nowrap; color: var(--text-light); background: var(--surface-2);
@@ -39271,6 +39838,8 @@
                     <!-- The showcase with its research (spec 143 §4): downloaded, or in a standalone file opened from a downloaded file. -->
                     <button class="link" onclick="window.Strom.UI.tryShowcase()"><span data-i18n="sample.tryTitle"></span><span class="es-arrow" aria-hidden="true"> &rarr;</span></button>
                     <button class="link" onclick="window.Strom.UI.loadDemoTree()"><span data-i18n="demo.tryDemoSmall"></span><span class="es-arrow" aria-hidden="true"> &rarr;</span></button>
+                    <!-- The beginners' guide on the website (spec 101 U6); its address follows the language (applyTranslations). -->
+                    <a class="es-learn" id="empty-state-learn" href="https://stromapp.info/learn/" target="_blank" rel="noopener"><span data-i18n="emptyState.learn"></span><span aria-hidden="true"> &#8599;</span></a>
                 </div>
             </div>
             <!-- View mode on an empty tree (spec 153 §6, L7): the sentence and Edit only. -->
@@ -39290,9 +39859,9 @@
     </div>
 
     <button id="focus-back-btn" class="focus-nav-btn focus-back-btn" style="display:none;"
-        onclick="window.Strom.TreeRenderer.goBack()" data-i18n-title="focus.back" data-i18n-aria-label="focus.back">↩</button>
+        onclick="window.Strom.TreeRenderer.goBack()" data-i18n-title="focus.back" data-i18n-aria-label="focus.back"><svg class="ui-icon focus-nav-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M9 14 4 9l5-5"/><path d="M4 9h11a5 5 0 0 1 0 10h-4"/></svg></button>
     <button id="focus-forward-btn" class="focus-nav-btn focus-forward-btn" style="display:none;"
-        onclick="window.Strom.TreeRenderer.goForward()" data-i18n-title="focus.forward" data-i18n-aria-label="focus.forward">↪</button>
+        onclick="window.Strom.TreeRenderer.goForward()" data-i18n-title="focus.forward" data-i18n-aria-label="focus.forward"><svg class="ui-icon focus-nav-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M15 14l5-5-5-5"/><path d="M20 9H9a5 5 0 0 0 0 10h4"/></svg></button>
     <div id="focus-toast" class="focus-toast" role="status" aria-live="polite"></div>
     <div id="window-notice" class="window-notice"></div>
     <div id="window-notice-status" class="window-notice-status" role="status" aria-live="polite"></div>
@@ -40122,7 +40691,7 @@
                     <input type="text" id="rel-birthplace" autocomplete="off">
                 </div>
                 <button type="button" id="rel-expand-btn" class="expand-btn">
-                    <span class="expand-icon">▶</span> <span data-i18n="labels.moreInfo"></span>
+                    <span class="expand-icon">▶&#xFE0E;</span> <span data-i18n="labels.moreInfo"></span>
                 </button>
                 <div id="rel-extended-fields" class="extended-fields">
                     <div class="form-row">
@@ -40691,6 +41260,7 @@
                             <label class="pv-radio"><input type="radio" name="output-privacy" value="initials" onchange="window.Strom.UI.setOutputPrivacy(this.value)"><span data-i18n="privacy.modeInitials"></span></label>
                             <label class="pv-radio"><input type="radio" name="output-privacy" value="minimal" onchange="window.Strom.UI.setOutputPrivacy(this.value)"><span data-i18n="privacy.modeMinimal"></span></label>
                             <label class="pv-radio"><input type="radio" name="output-privacy" value="anonymous" onchange="window.Strom.UI.setOutputPrivacy(this.value)"><span data-i18n="privacy.modeAnonymous"></span></label>
+                            <label class="pv-radio"><input type="radio" name="output-privacy" value="omit" onchange="window.Strom.UI.setOutputPrivacy(this.value)"><span data-i18n="privacy.modeOmit"></span></label>
                         </div>
                         <span class="settings-desc" id="output-privacy-desc" data-i18n="privacy.settingDesc"></span>
                         <span class="settings-desc" data-i18n="privacy.who"></span>
@@ -41130,6 +41700,22 @@
             </div>
             <p class="modal-description" data-i18n="poster.description"></p>
             <p class="poster-view-line" id="poster-view-label"></p>
+            <!-- The timeline's span (spec 128 §9): the whole axis or only the years shown, offered only while the axis
+                 is zoomed; the whole axis at each opening, never kept (src/ui/export-image-ui.ts). -->
+            <div class="form-group poster-range" id="poster-range" hidden>
+                <label id="poster-range-label" data-i18n="poster.range.label"></label>
+                <div class="settings-options settings-segment sel-seg" role="radiogroup" aria-labelledby="poster-range-label" aria-describedby="poster-range-desc">
+                    <label class="settings-radio sel-opt" data-sel-form="seg">
+                        <input type="radio" name="poster-range" value="all" checked onchange="window.Strom.UI.setPosterRange('all')">
+                        <span class="spacing-opt-text"><span class="spacing-opt-label" data-i18n="poster.range.all"></span></span>
+                    </label>
+                    <label class="settings-radio sel-opt" data-sel-form="seg">
+                        <input type="radio" name="poster-range" value="slice" onchange="window.Strom.UI.setPosterRange('slice')">
+                        <span class="spacing-opt-text"><span class="spacing-opt-label" id="poster-range-slice"></span></span>
+                    </label>
+                </div>
+                <p class="settings-desc" id="poster-range-desc"></p>
+            </div>
             <!-- The fan's poster (spec 118 §10): its own look for this output only, prefilled from the screen; the preview
                  is the output itself made small (src/ui/export-image-ui.ts). Only in the fan view; folded to one row on a phone. -->
             <div class="form-group poster-look" id="poster-look" hidden>

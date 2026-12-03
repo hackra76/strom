@@ -17,6 +17,29 @@ import { sameSelectionRef, sanitizeSelectionRef, type SelectionRef } from './vie
 import { isViewScope, scopeDefault, type ScopedView, type ViewScope } from './view-scope.js';
 import { isKnowsGroup, type KnowsGroup } from './knows-group.js';
 
+/** The filters of the research diary's default view bound to a tree (spec 142 §22). */
+export interface DiaryDefaultFilters {
+    /** A direction (G…) or 'none' (no direction). */
+    line?: string;
+    /** A person (P…, the research's id). */
+    person?: string;
+    place?: { kind: 'archive' | 'book' | 'place'; name: string; id?: string };
+}
+
+/** Known fields of a known shape only; nothing left: null. */
+export function cleanDiaryDefaultFilters(raw: unknown): DiaryDefaultFilters | null {
+    if (!raw || typeof raw !== 'object') return null;
+    const r = raw as { line?: unknown; person?: unknown; place?: unknown };
+    const out: DiaryDefaultFilters = {};
+    if (typeof r.line === 'string' && (r.line === 'none' || /^G\d{1,9}$/.test(r.line))) out.line = r.line;
+    if (typeof r.person === 'string' && /^[A-Z]\d{1,9}$/.test(r.person)) out.person = r.person;
+    const pl = r.place && typeof r.place === 'object' ? r.place as { kind?: unknown; name?: unknown; id?: unknown } : null;
+    if (pl && (pl.kind === 'archive' || pl.kind === 'book' || pl.kind === 'place') && typeof pl.name === 'string' && pl.name && pl.name.length <= 300) {
+        out.place = { kind: pl.kind, name: pl.name, ...(typeof pl.id === 'string' && pl.id.length <= 40 ? { id: pl.id } : {}) };
+    }
+    return Object.keys(out).length > 0 ? out : null;
+}
+
 /** How many recently cited sources the picker remembers per tree. */
 export const RECENT_SOURCES_MAX = 5;
 
@@ -170,6 +193,26 @@ export const CARD_SIGNALS_KEY = 'strom-card-signals';
 export const MAP_KINDS_KEY = 'strom.map.kinds';
 /** The Map tab's Family houses layer switched on or off on this device (spec 030 §9); absent: on. */
 export const MAP_HOUSES_KEY = 'strom.map.houses';
+/** The person page's fan as last switched on this device (1. 12. 2026): shape and colours; absent: the page's default. */
+export const PERSON_PAGE_FAN_KEY = 'strom.personPage.fan';
+/** The Timeline detail's sections open or folded on this device (spec 128 §2): section key → open. */
+export const TIMELINE_DETAIL_OPEN_KEY = 'strom.timeline.detailOpen';
+
+/** The person page's fan as chosen: a half circle of ancestors or two-way, and its colours; a missing field: the default. */
+export interface PersonPageFanSetting {
+    shape?: 'half' | 'two';
+    color?: 'gender' | 'line' | 'rod';
+}
+
+/** A stored fan choice, its known fields only (anything else: the default). */
+export function parsePersonPageFan(raw: unknown): PersonPageFanSetting {
+    const out: PersonPageFanSetting = {};
+    if (!raw || typeof raw !== 'object') return out;
+    const v = raw as Record<string, unknown>;
+    if (v.shape === 'half' || v.shape === 'two') out.shape = v.shape;
+    if (v.color === 'gender' || v.color === 'line' || v.color === 'rod') out.color = v.color;
+    return out;
+}
 
 /** Fallback sender names that older builds stored as if typed (cs/en/de). */
 const FORMER_SENDER_PLACEHOLDERS = new Set(['Příbuzný', 'A relative', 'Ein Verwandter', 'Ein Familienmitglied']);
@@ -200,8 +243,17 @@ class SettingsManagerClass {
     /** The Family houses layer switched in a read-only window: kept here, never stored. */
     private localMapHouses: boolean | null = null;
 
+    /** The person page's fan switched in a read-only window: kept here, never stored. */
+    private localPersonPageFan: PersonPageFanSetting | null = null;
+
+    /** The Timeline detail's sections folded in a read-only window: kept here, never stored. */
+    private localTimelineDetailOpen: Record<string, boolean> | null = null;
+
     /** The grouping of "What the research knows" chosen in a read-only window, per tree: kept here, never stored. */
     private localKnowsGroups: Map<string, KnowsGroup> | null = null;
+
+    /** The diary's default filters chosen in a read-only window, per tree (null: none): kept here, never stored. */
+    private localDiaryDefaults: Map<string, DiaryDefaultFilters | null> | null = null;
 
     init(): void {
         this.load();
@@ -215,7 +267,10 @@ class SettingsManagerClass {
     /** Settings only read in this window (spec 079 §0); set before init. */
     setReadOnly(on: boolean): void {
         this.readOnly = on;
-        if (!on) { this.localCardSignals = null; this.localMapKinds = null; this.localMapHouses = null; this.localKnowsGroups = null; }
+        if (!on) {
+            this.localCardSignals = null; this.localMapKinds = null; this.localMapHouses = null; this.localKnowsGroups = null;
+            this.localDiaryDefaults = null; this.localPersonPageFan = null; this.localTimelineDetailOpen = null;
+        }
     }
 
     isReadOnly(): boolean {
@@ -229,14 +284,17 @@ class SettingsManagerClass {
      */
     watchOtherWindows(onChange: (change: SettingsChange) => void): () => void {
         const handler = (e: StorageEvent): void => {
-            if (e.key !== null && e.key !== SETTINGS_KEY && e.key !== CARD_SIGNALS_KEY && e.key !== MAP_KINDS_KEY && e.key !== MAP_HOUSES_KEY) return;
+            if (e.key !== null && e.key !== SETTINGS_KEY && e.key !== CARD_SIGNALS_KEY && e.key !== MAP_KINDS_KEY && e.key !== MAP_HOUSES_KEY
+                && e.key !== PERSON_PAGE_FAN_KEY) return;
             const languageBefore = this.settings.language;
             this.settings = { ...DEFAULT_SETTINGS };
             // What the main window stores wins over a change made here, as for the other settings.
             this.localCardSignals = null;
             this.localMapKinds = null;
             this.localMapHouses = null;
+            this.localPersonPageFan = null;
             this.localKnowsGroups = null;
+            this.localDiaryDefaults = null;
             this.load();
             this.applyTheme();
             onChange({ languageBefore });
@@ -432,7 +490,8 @@ class SettingsManagerClass {
         // The tree's selection and map scope go with it (spec 039 §3.5, 098 §7).
         let changed = false;
         // And the grouping of "What the research knows" (spec 140 K1.4).
-        for (const all of [this.settings.selectionByTree, this.settings.scopeByTree, this.settings.knowsGroupByTree]) {
+        // And the research diary's default filters (spec 142 §22).
+        for (const all of [this.settings.selectionByTree, this.settings.scopeByTree, this.settings.knowsGroupByTree, this.settings.diaryDefaultByTree]) {
             if (all?.[treeId]) { delete all[treeId]; changed = true; }
         }
         if (!this.settings.lifelineByTree?.[treeId]) { if (changed) this.save(); return; }
@@ -510,6 +569,32 @@ class SettingsManagerClass {
         if (group === 'none') delete all[treeId];
         else all[treeId] = group;
         if (Object.keys(all).length === 0) delete this.settings.knowsGroupByTree;
+        this.save();
+    }
+
+    /** The research diary's default filters for a tree (spec 142 §22), checked; null: none. */
+    getDiaryDefaultForTree(treeId: string | null): DiaryDefaultFilters | null {
+        if (!treeId) return null;
+        if (this.localDiaryDefaults?.has(treeId)) return this.localDiaryDefaults.get(treeId) ?? null;
+        return cleanDiaryDefaultFilters(this.settings.diaryDefaultByTree?.[treeId]);
+    }
+
+    /**
+     * Keep (or, with null or no filter, forget) a tree's diary default filters. Stored by the main window only;
+     * a read-only window keeps them here until the main window's settings change.
+     */
+    setDiaryDefaultForTree(treeId: string, f: DiaryDefaultFilters | null): void {
+        const next = cleanDiaryDefaultFilters(f);
+        const now = this.getDiaryDefaultForTree(treeId);
+        if (JSON.stringify(now) === JSON.stringify(next)) return;
+        if (this.readOnly) {
+            (this.localDiaryDefaults ??= new Map()).set(treeId, next);
+            return;
+        }
+        const all = (this.settings.diaryDefaultByTree ??= {});
+        if (next) all[treeId] = next;
+        else delete all[treeId];
+        if (Object.keys(all).length === 0) delete this.settings.diaryDefaultByTree;
         this.save();
     }
 
@@ -728,7 +813,7 @@ class SettingsManagerClass {
      */
     getOutputPrivacy(): PrivacyMode {
         const m = this.settings.outputPrivacy;
-        return m === 'full' || m === 'initials' || m === 'minimal' || m === 'anonymous' ? m : 'initials';
+        return m === 'full' || m === 'initials' || m === 'minimal' || m === 'anonymous' || m === 'omit' ? m : 'initials';
     }
 
     setOutputPrivacy(mode: PrivacyMode): void {
@@ -1124,6 +1209,38 @@ class SettingsManagerClass {
         const on = MAP_KINDS.filter(k => kinds.includes(k));
         if (this.readOnly) { this.localMapKinds = on.length ? on : [...MAP_KINDS]; return; }
         try { localStorage.setItem(MAP_KINDS_KEY, JSON.stringify(on.length ? on : [...MAP_KINDS])); } catch { /* not kept */ }
+    }
+
+    /** The person page's fan as last switched on this device (shape, colours); an empty choice: the page's default. */
+    getPersonPageFan(): PersonPageFanSetting {
+        if (this.localPersonPageFan) return { ...this.localPersonPageFan };
+        try {
+            return parsePersonPageFan(JSON.parse(localStorage.getItem(PERSON_PAGE_FAN_KEY) ?? 'null'));
+        } catch { return {}; }
+    }
+
+    /** Remember the person page's fan for this device (merged into what is kept). */
+    setPersonPageFan(change: PersonPageFanSetting): void {
+        const next = parsePersonPageFan({ ...this.getPersonPageFan(), ...change });
+        if (this.readOnly) { this.localPersonPageFan = next; return; }
+        try { localStorage.setItem(PERSON_PAGE_FAN_KEY, JSON.stringify(next)); } catch { /* not kept */ }
+    }
+
+    /** The Timeline detail's sections as last opened or folded on this device (spec 128 §2); absent key: the default. */
+    getTimelineDetailOpen(): Record<string, boolean> {
+        if (this.localTimelineDetailOpen) return { ...this.localTimelineDetailOpen };
+        try {
+            const v: unknown = JSON.parse(localStorage.getItem(TIMELINE_DETAIL_OPEN_KEY) ?? 'null');
+            if (!v || typeof v !== 'object') return {};
+            return Object.fromEntries(Object.entries(v as Record<string, unknown>).filter(([, on]) => typeof on === 'boolean')) as Record<string, boolean>;
+        } catch { return {}; }
+    }
+
+    /** Remember a Timeline detail's section open or folded on this device. */
+    setTimelineDetailOpen(key: string, open: boolean): void {
+        const next = { ...this.getTimelineDetailOpen(), [key]: open };
+        if (this.readOnly) { this.localTimelineDetailOpen = next; return; }
+        try { localStorage.setItem(TIMELINE_DETAIL_OPEN_KEY, JSON.stringify(next)); } catch { /* not kept */ }
     }
 
     /** The Family houses layer as last switched on this device; null: never switched (on). */

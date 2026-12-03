@@ -31,6 +31,7 @@ import { ZoomPan } from '../zoom.js';
 import { PERSON_MENU_ACTION, runSatelliteResearchRow, SatelliteResearchMenu, setSatelliteResearchMenu } from './window-research-menu.js';
 import { startOverviewMain } from './overview-main.js';
 import { onOverviewChanged } from './overview-window.js';
+import { openInNewWindow } from './window-open.js';
 import { startAgentMain, type AgentMain } from './agent-main.js';
 import { setAgentStateHint } from '../ui/research-ui.js';
 import { onBridgeStatus } from '../ui/research-sync-ui.js';
@@ -123,6 +124,8 @@ export function startMainWindow(): WindowRegistry {
         }),
     });
     registry.start();
+    // The research's stream rests only while every window of the app is hidden (K063): the satellites say when they are seen.
+    UI.watchSatellitesSeen(registry);
     wireMainSelection(registry, { ...selectionDeps(), mainFocus: mainFocusDeps() });
     // The person menu's research rows of a satellite (§2, 2g): listed and run here, as this window's own menu.
     const researchItems = (personId: string) => (DataManager.getPerson(personId as PersonId) ? UI.personResearchMenuItems(personId as PersonId) : null);
@@ -132,6 +135,12 @@ export function startMainWindow(): WindowRegistry {
         state: () => UI.overviewWindowState(),
         run: (a) => UI.runOverviewWindowAction(a),
         openChanged: (open) => UI.overviewWindowOpenChanged(open),
+        // The overview's sections in windows of their own (spec 161): rows in the overview here, a section back when its window closed.
+        sectionsChanged: (open, closed) => UI.sectionWindowsChanged(open, closed),
+        openSection: (key) => {
+            UI.noteSectionWindowOpening(key);
+            openInNewWindow('overview', undefined, key);
+        },
     });
     wireAgentMain(registry);
     // "On the map" of a satellite (spec 098 §6): its selection on this window's map, in the same tree only.

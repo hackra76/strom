@@ -78,6 +78,8 @@ export interface ManagedBridge {
     paged?: { rev: number };
     /** Each `GET /queue` asked (its query, without `app`). */
     queueReads: string[];
+    /** Every `/log` read's query (without `app`), in order ('' = the plain /log). */
+    logReads: string[];
     /** A task's number outside the queue and its state now (`queue.search`'s `elsewhere`: done, waiting, parked, dropped). */
     elsewhere: Record<string, string>;
     /** Answers for the next `GET /queue` reads, first first (empty: the research's own answer). */
@@ -315,6 +317,9 @@ function answer(b: ManagedBridge, method: string, path: string, body: Record<str
         const run = b.runs?.find(r => r.id === body.run);
         if (!run) return { status: 404, body: { error: 'runs.unknown' } };
         run.state = 'finishing';
+        // How it ends (`run.finish`, spec 157 K3.3): once "finish", always "finish".
+        if (body.finish === true) run.stop = 'finish';
+        else if (run.stop !== 'finish') run.stop = 'stop';
         return { status: 200, body: { ok: true, run } };
     }
     if (path === 'settings/runs' && b.limits) {
@@ -487,6 +492,13 @@ export async function followManaged(page: Page, opts: {
     preview?: { inside: string[]; move: number };
     /** `/status.health` (absent: none sent). */
     health?: Record<string, unknown>;
+    /**
+     * The research's history, newest first (absent: 404, no history): the plain `/log` gives its newest 500, as the
+     * research does; with `log.since` in `features`, `?since=&until=` gives those of that period (both ends in it),
+     * `logPage` at a time (default 500) with `cut` when the period holds more; a bad moment is 400 `log.since`.
+     */
+    log?: { entries: Record<string, unknown>[] };
+    logPage?: number;
 } = {}): Promise<ManagedBridge> {
     const links = [...ALL_LINKS, ...(opts.links ?? [])];
     await page.setViewportSize(opts.size ?? { width: 1440, height: 900 });
@@ -509,6 +521,7 @@ export async function followManaged(page: Page, opts: {
         ...(opts.people ? { people: structuredClone(opts.people) } : {}),
         ...(opts.paged ? { paged: { rev: 1 } } : {}),
         queueReads: [],
+        logReads: [],
         elsewhere: opts.elsewhere ?? {},
         queueReplies: [],
         queueHold: null,
@@ -570,6 +583,25 @@ export async function followManaged(page: Page, opts: {
             // Held: a status asked once a write came (the app's next status), not the one asked right before it.
             if (b.statusHold && b.writes.length > b.statusHold.after) await b.statusHold.until;
             return route.fulfill(json(status()));
+        }
+        if (path === 'log' && opts.log) {
+            const query = new URL(req.url()).searchParams;
+            query.delete('app');
+            b.logReads.push(query.toString());
+            const since = query.get('since');
+            const until = query.get('until');
+            if (!opts.features?.includes('log.since') || (since === null && until === null)) {
+                return route.fulfill(json({ ...opts.log, entries: opts.log.entries.slice(0, 500) }));
+            }
+            const from = since === null ? -Infinity : Date.parse(since);
+            const to = until === null ? Infinity : Date.parse(until);
+            if (Number.isNaN(from) || Number.isNaN(to) || to < from) return route.fulfill(json({ error: 'since', code: 'log.since' }, 400));
+            const inside = opts.log.entries.filter(e => {
+                const at = Date.parse(String(e.at));
+                return at >= from && at <= to;
+            });
+            const n = opts.logPage ?? 500;
+            return route.fulfill(json({ entries: inside.slice(0, n), ...(since ? { since } : {}), ...(until ? { until } : {}), ...(inside.length > n ? { cut: true } : {}) }));
         }
         if (path === 'tree.ged') return route.fulfill({ status: 200, headers: { ...cors, 'content-type': 'text/plain; charset=utf-8' }, body: opts.ged ?? GED });
         if (path === 'events') {

@@ -116,6 +116,31 @@ konci. Všechny mají definice ve všech čtyřech jazycích.
 - **Genealogicky:** místní dějiny (local history) jako kontext.
 - **Čísla:** [R4.7](cs/R4-places.md#R4.7), R4.6, [A6.3.3](cs/A6-views.md#A6.3.3), A7.5.1
 
+<a id="batch-of-images"></a>
+### Dávka snímků
+
+| Jazyk | Termín | Definice |
+|---|---|---|
+| cs | dávka snímků (terminál, `strom media save --image 2-80`) | Řada snímků, kterou v Claude Code strom načte jeden po druhém uvnitř karty archivu, v časech předem zamluvených podle tempa archivu. Agent opakuje jedno krátké volání. |
+| en | batch of images (terminal, `strom media save --image 2-80`) | A run of images that strom in Claude Code loads one after another inside the archive's tab, at times reserved ahead by the archive's pace. The agent repeats one short call. |
+| de | Stapel von Bildern (terminal, `strom media save --image 2-80`) | Eine Reihe von Bildern, die strom in Claude Code nacheinander im Tab des Archivs lädt, zu Zeiten, die nach dem Tempo des Archivs vorab reserviert sind. Der Agent wiederholt einen kurzen Aufruf. |
+| pl | partia skanów (terminal, `strom media save --image 2-80`) | Seria skanów, które strom w Claude Code wczytuje jeden po drugim wewnątrz karty archiwum, w czasach zarezerwowanych z góry według tempa archiwum. Agent powtarza jedno krótkie wywołanie. |
+
+- **Čísla:** [R9.5.4](cs/R9-archives.md#R9.5.4), R9.5.3, R9.5
+
+<a id="research-diary"></a>
+### Deník výzkumu
+
+| Jazyk | Termín | Definice |
+|---|---|---|
+| cs | Deník výzkumu (terminal, `strom diary`) · Deník (app, **Přehled výzkumu**) | Co výzkum dělal a našel, den po dni nebo za období. V terminálu u dne počty a několik vět, pod nimi každé sezení s úkolem, hledáním, novými osobami a údaji, výsledkem a dalším krokem. V aplikaci pohledy **Co se stalo**, **Podle osob**, **Sezení** a **Změny** s obdobím, filtry a hledáním. Skládá se jen ze zapsaných sezení a změn, bez AI. |
+| en | Research diary (terminal, `strom diary`) · Diary (app, **Research overview**) | What the research did and found, day by day or over a period. In the terminal for each day its counts and a few sentences, under them each session with its task, its searches, new people and details, its result and its next step. In the app the views **What happened**, **By person**, **Sessions** and **Changes** with a period, filters and a search. Made only of the sessions and changes written down, without AI. |
+| de | Forschungstagebuch (terminal, `strom diary`) · Tagebuch (app, **Forschungsübersicht**) | Was die Forschung getan und gefunden hat, Tag für Tag oder über einen Zeitraum. Im Terminal zu jedem Tag die Zahlen und einige Sätze, darunter jede Sitzung mit Aufgabe, Suchen, neuen Personen und Angaben, Ergebnis und nächstem Schritt. In der App die Ansichten **Was passiert ist**, **Nach Personen**, **Sitzungen** und **Änderungen** mit Zeitraum, Filtern und Suche. Nur aus den aufgezeichneten Sitzungen und Änderungen, ohne KI. |
+| pl | Dziennik badań (terminal, `strom diary`) · Dziennik (app, **Przegląd badania**) | Co badanie robiło i znalazło, dzień po dniu lub w okresie. W terminalu przy każdym dniu liczby i kilka zdań, pod nimi każda sesja z zadaniem, wyszukiwaniami, nowymi osobami i danymi, wynikiem i następnym krokiem. W aplikacji widoki **Co się stało**, **Według osób**, **Sesje** i **Zmiany** z okresem, filtrami i wyszukiwaniem. Tylko z zapisanych sesji i zmian, bez AI. |
+
+- **Genealogicky:** výzkumný deník (research log), tady složený ze zapsaných sezení a hledání.
+- **Čísla:** [R1.11](cs/R1-research-in-brief.md#R1.11), [S4.1.9](cs/S4-research-from-the-app.md#S4.1.9), S4.1.10, S4.1.11, S4.1, S4.1.2, S4.1.6
+
 <a id="todays-name"></a>
 ### Dnešní název a starý název
 
@@ -140,6 +165,18 @@ konci. Všechny mají definice ve všech čtyřech jazycích.
 | pl | Dokończ i zakończ (app) | Prośba, aby agent zapisał, co znalazł, i zamknął sesję. Kolejna sesja przebiegu się nie zaczyna. |
 
 - **Čísla:** [R7.3](cs/R7-when-the-agent-works.md#R7.3)
+
+<a id="end-now"></a>
+### Ukončit hned
+
+| Jazyk | Termín | Definice |
+|---|---|---|
+| cs | Ukončit hned (app) · `strom run stop <run-…> --finish` (terminál) | Žádost, aby běh skončil hned: agent zapíše, co k úkolu našel, a sezení zavře; rozpracovaný úkol zůstane ve frontě. Z aplikace i ze zařízení přímo, bez terminálu. |
+| en | End now (app) · `strom run stop <run-…> --finish` (terminal) | A request that a run ends at once: the agent writes what it found for the task and closes the session; the task at work stays in the queue. From the app and from a device directly, without the terminal. |
+| de | Sofort beenden (app) · `strom run stop <run-…> --finish` (Terminal) | Die Bitte, dass ein Lauf sofort endet: der Agent erfasst, was er zur Aufgabe gefunden hat, und schließt die Sitzung; die begonnene Aufgabe bleibt in der Warteschlange. Aus der App und von einem Gerät direkt, ohne Terminal. |
+| pl | Zakończ teraz (app) · `strom run stop <run-…> --finish` (terminal) | Prośba, aby przebieg zakończył się od razu: agent zapisuje, co znalazł do zadania, i zamyka sesję; rozpoczęte zadanie zostaje w kolejce. Z aplikacji i z urządzenia bezpośrednio, bez terminala. |
+
+- **Čísla:** [S4.1.8](cs/S4-research-from-the-app.md#S4.1.8), R7.10.2, S5.12
 
 <a id="proven"></a>
 ### Doložené
@@ -265,6 +302,18 @@ konci. Všechny mají definice ve všech čtyřech jazycích.
 
 - **Čísla:** [R13.1](cs/R13-reporting-a-problem.md#R13.1), R13.2, R13.3, R13.5, R13.7
 
+<a id="strom-ask"></a>
+### Nápověda Stromu v rozhovoru
+
+| Jazyk | Termín | Definice |
+|---|---|---|
+| cs | `strom ask` · `strom doc <kód>` (terminál) | Rozhovor s agentem jako nápovědou ke Stromu: odpovídá z dokumentace, nápovědy příkazů, stavu stromu a kódu nainstalované verze a nic nemění. `strom doc <kód>` vypíše pravidla dokumentace k chybě s tím kódem. |
+| en | `strom ask` · `strom doc <code>` (terminal) | A conversation with the agent as Strom's help: it answers from the documentation, the commands' help, the tree's state and the code of the installed version, and changes nothing. `strom doc <code>` prints the documentation's rules for an error with that code. |
+| de | `strom ask` · `strom doc <Code>` (Terminal) | Ein Gespräch mit dem Agenten als Strom-Hilfe: er antwortet aus der Dokumentation, der Hilfe der Befehle, dem Zustand des Stammbaums und dem Code der installierten Version und ändert nichts. `strom doc <Code>` gibt die Regeln der Dokumentation zu einem Fehler mit diesem Code aus. |
+| pl | `strom ask` · `strom doc <kod>` (terminal) | Rozmowa z agentem jako pomocą do Stromu: odpowiada z dokumentacji, pomocy poleceń, stanu drzewa i kodu zainstalowanej wersji i niczego nie zmienia. `strom doc <kod>` wypisuje reguły dokumentacji do błędu z tym kodem. |
+
+- **Čísla:** [R1.12](cs/R1-research-in-brief.md#R1.12), R1.8
+
 <a id="in-hand"></a>
 ### Náskok
 
@@ -300,7 +349,7 @@ konci. Všechny mají definice ve všech čtyřech jazycích.
 | pl | negatywne wyszukiwanie (terminal) | Zapisane wyszukiwanie, które w dokładnie określonym zakresie niczego nie znalazło. Jest wynikiem i chroni przed ponownym szukaniem tego samego. |
 
 - **Genealogicky:** negativní nález (negative search); podklad negativního důkazu.
-- **Čísla:** [R3.6](cs/R3-verification-and-citation.md#R3.6), S3.6, R8.3.3, R8.3.5, R8.6
+- **Čísla:** [R3.6](cs/R3-verification-and-citation.md#R3.6), R3.6.1, S3.6, R8.3.3, R8.3.5, R8.6
 
 <a id="parked-task"></a>
 ### Odložený úkol
@@ -432,7 +481,7 @@ konci. Všechny mají definice ve všech čtyřech jazycích.
 | de | Browser (Claude in Chrome) (terminal) · Browser (app, Dialog **Forschung für diesen Stammbaum**) | Chrome mit der Erweiterung Claude in Chrome, gesteuert von Claude Code. strom prüft jedes Öffnen einer Seite wie einen Webabruf und zählt beide zusammen. Den Browser eines anderen Agenten und die eingebauten Browser der Desktop-Apps überwacht strom nicht und empfiehlt sie nicht: in Archive, die nur im Browser zugänglich sind, geht der Agent damit nicht von sich aus, er nutzt sie nur, wenn ein Mensch ausdrücklich darum bittet. |
 | pl | przeglądarka (Claude in Chrome) (terminal) · Przeglądarka (app, okno **Badanie dla drzewa**) | Chrome z rozszerzeniem Claude in Chrome, sterowany przez Claude Code. strom sprawdza każde otwarcie strony jak pobranie strony i liczy je razem. Przeglądarki innego agenta ani wbudowanych przeglądarek aplikacji desktopowych strom nie śledzi i nie poleca: do archiwów dostępnych tylko przez przeglądarkę agent nie wchodzi z nimi sam, używa ich tylko na wyraźną prośbę człowieka. |
 
-- **Čísla:** [R9.4](cs/R9-archives.md#R9.4), R9.4.1, R9.4.2, R9.4.3, R9.5
+- **Čísla:** [R9.4](cs/R9-archives.md#R9.4), R9.4.1, R9.4.2, R9.4.3, R9.5, R9.5.3, R6.2.3
 
 <a id="jurisdiction"></a>
 ### Příslušnost místa
@@ -708,6 +757,18 @@ Pojmy aplikace a jejího spojení s výzkumem, v abecedním pořadí.
 | pl | Archiwum Strom (w przełączniku **Archiwum**) | Drzewo, które badanie przechowuje ze źródłami na dysku, bez agenta. Zmiany z aplikacji przyjmuje zawsze jako ważne. |
 
 - **Čísla:** [R7.8](cs/R7-when-the-agent-works.md#R7.8), R7.8.1, S1.3, S2.4
+
+<a id="whole-book-download"></a>
+### Celá kniha ke stažení
+
+| Jazyk | Termín | Definice |
+|---|---|---|
+| cs | Celá kniha ke stažení (app) · `strom task books whole` · `strom task books fix` (terminál) | Přepínač člověka pro archiv, jehož podmínky nabízejí celou knihu najednou (Je, Není, Podle podmínek archivu): zda účet člověka celou knihu dostane. Platí pro všechny knihy archivu na tomto počítači. Oprava úkolů přepíše čekající úkoly archivu na platný způsob stažení a jde vrátit. |
+| en | Whole book to download (app) · `strom task books whole` · `strom task books fix` (terminal) | The person's switch for an archive whose terms offer the whole book at once (Yes, No, As the archive's terms say): whether the person's account gets the whole book. It holds for all books of the archive on this computer. Fixing the tasks rewrites the archive's waiting tasks to the way of download that holds, and can be undone. |
+| de | Ganzes Buch zum Herunterladen (app) · `strom task books whole` · `strom task books fix` (Terminal) | Der Schalter der Person für ein Archiv, dessen Bedingungen das ganze Buch auf einmal anbieten (Ja, Nein, Laut Archivbedingungen): ob das Konto der Person das ganze Buch bekommt. Gilt für alle Bücher des Archivs auf diesem Computer. Die Korrektur der Aufgaben schreibt die wartenden Aufgaben des Archivs auf die geltende Art des Herunterladens um und lässt sich zurücknehmen. |
+| pl | Cała księga do pobrania (app) · `strom task books whole` · `strom task books fix` (terminal) | Przełącznik osoby dla archiwum, którego warunki oferują całą księgę naraz (Tak, Nie, Według warunków archiwum): czy konto osoby dostaje całą księgę. Dotyczy wszystkich ksiąg archiwum na tym komputerze. Poprawka zadań przepisuje czekające zadania archiwum na obowiązujący sposób pobierania i można ją cofnąć. |
+
+- **Čísla:** [R6.8.5](cs/R6-awaiting-action.md#R6.8.5), R6.8.1, R6.8.2, S4.4.5, S4.4.6
 
 <a id="what-will-be-sent"></a>
 ### Co se pošle
@@ -1259,7 +1320,19 @@ Pojmy aplikace a jejího spojení s výzkumem, v abecedním pořadí.
 | de | Schutz lebender Personen (Block der Ausgabe) · Einstellungen › Daten und Datenschutz › Schutz lebender Personen in Ausgaben | Der Schutz, durch den jede Ausgabe nach außen geht: die Stufe Alle Angaben, Initialen + Geburtsjahr, Nur Nachname oder Namen ausblenden, standardmäßig aus den Einstellungen. Verstorbene bleiben vollständig, auch mit Quellen; die Struktur des Stammbaums bleibt. |
 | pl | Ochrona osób żyjących (blok wyniku) · Ustawienia › Dane i prywatność › Ochrona osób żyjących w eksportach | Ochrona, przez którą przechodzi każdy wynik na zewnątrz: tryb Pełne dane, Inicjały + rok urodzenia, Tylko nazwisko lub Ukryj imiona i nazwiska, domyślnie z Ustawień. Zmarli zostają w całości, także ze źródłami; struktura drzewa zostaje. |
 
-- **Čísla:** [S11.2](cs/S11-protecting-living-people.md#S11.2), S11.3, S11.4, S11.7
+- **Čísla:** [S11.2](cs/S11-protecting-living-people.md#S11.2), S11.3, S11.4, S11.7, S11.8
+
+<a id="leave-out-living"></a>
+### Vynechat žijící
+
+| Jazyk | Termín | Definice |
+|---|---|---|
+| cs | Vynechat žijící (app) · Bez žijících (krátce) · `--living omit` · `omit` (terminál) | Pátý režim ochrany žijících: soubor žijící osoby vůbec nemá, kresba nechá prázdnou kartu bez textu, text o nich nemluví. Zemřelí a jejich rodiny zůstanou celí. |
+| en | Leave out the living (app) · No living (short) · `--living omit` · `omit` (terminal) | The fifth mode of protecting living people: a file has no living people at all, a drawing keeps an empty card without text, a text does not mention them. The deceased and their families stay whole. |
+| de | Lebende weglassen (app) · `--living omit` · `omit` (Terminal) | Die fünfte Stufe des Schutzes lebender Personen: eine Datei enthält lebende Personen gar nicht, eine Zeichnung behält eine leere Karte ohne Text, ein Text erwähnt sie nicht. Verstorbene und ihre Familien bleiben vollständig. |
+| pl | Pomiń żyjących (app) · Bez żyjących (krótko) · `--living omit` · `omit` (terminal) | Piąty tryb ochrony osób żyjących: plik w ogóle nie zawiera osób żyjących, rysunek zostawia pustą kartę bez tekstu, tekst o nich nie wspomina. Zmarli i ich rodziny zostają w całości. |
+
+- **Čísla:** [S11.2](cs/S11-protecting-living-people.md#S11.2), S11.4, S11.6, S11.7, S11.8
 
 <a id="checked-against-scan"></a>
 ### Potvrdit podle skenu
@@ -1632,7 +1705,7 @@ Pojmy aplikace a jejího spojení s výzkumem, v abecedním pořadí.
 | pl | Podarować rodowód… · Rodowód osoby · obdarowany | Część drzewa z perspektywy jednej osoby (obdarowanego) lub pary: jej przodkowie z partnerami, rodzeństwo przodków z rodzinami do wybranej głębokości, własni domownicy i potomkowie; bez przodków partnerów. Podarować rodowód robi z niej paczkę ZIP z listem przewodnim, aplikacją, stronami, księgą, wachlarzem i GEDCOM; Rodowód osoby to ten sam wycinek jako zakres eksportu i wybór dla księgi i stron. Dane drzewa się nie zmieniają. |
 
 - **Nepoužívat:** „export stromu osoby“ ani „nový strom“: dar strom nedělí ani nekopíruje (to je Rozdělit, [A14.4](cs/A14-trees-and-structure.md#A14.4)).
-- **Čísla:** [A7.9](cs/A7-book-pages-and-export.md#A7.9), A7.9.1, A7.9.2, A7.9.3, A7.9.4, A7.9.5, A7.9.6, A7.4.1, A7.3
+- **Čísla:** [A7.9](cs/A7-book-pages-and-export.md#A7.9), A7.9.1, A7.9.2, A7.9.3, A7.9.4, A7.9.5, A7.9.6, A7.4.1, A7.3, S11.8
 
 <a id="search-scope"></a>
 ### Rozsah hledání

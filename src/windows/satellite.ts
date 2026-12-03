@@ -17,6 +17,7 @@
  *   heartbeat may be slowed down by the browser).
  */
 
+import { layoutKey } from './window-layout.js';
 import { findPoolSource, type PoolSource } from './window-images.js';
 import { noteOwnImages, noteImageMeta } from '../image-meta.js';
 import { treeImages } from '../image-intern.js';
@@ -26,7 +27,7 @@ import { memoryImageIds } from '../pool-memory.js';
 import { DataManager, type WindowEditSink } from '../data.js';
 import type { TreeId } from '../types.js';
 import { WindowBus, answerWhenFocused, FOCUS_WAIT_MS, type MessageOf, type WindowStatus, type EditRefusal, type WindowBounds } from './window-bus.js';
-import { isMainAlive, MAIN_WINDOW_NAME, newWindowId, type LocksLike, type SatelliteParams, type SatelliteKind } from './window-role.js';
+import { isMainAlive, MAIN_WINDOW_NAME, newWindowId, type LocksLike, type OverviewSectionKey, type SatelliteParams, type SatelliteKind } from './window-role.js';
 import { effectiveFollowMode, followChoiceToStore, parseFollowChoice, getSendModeChoice, sendModeAvailable, setSendMode, type FollowMode, type SendMode } from './follow-mode.js';
 import type { AgentFollow } from './agent-follow-state.js';
 
@@ -123,6 +124,12 @@ export const MAIN_SILENCE_MS = 3000;
 const EMPTY_TREE_JSON = '{"persons":{},"partnerships":{}}';
 /** How often the silence is checked (a closed main window is said within 2–3.5 s: the heartbeat is 1 s). */
 export const MAIN_CHECK_MS = 500;
+/**
+ * A window seen says so to the main window this often (K063): the research's
+ * stream stays open while one is seen. A window gone without a word (a crash)
+ * counts as seen until its last word, so the stream rests HIDDEN_PARK_MS after it.
+ */
+export const SEEN_SAY_MS = 30_000;
 
 export interface SatelliteClientOptions {
     bus?: WindowBus;
@@ -137,6 +144,8 @@ export interface SatelliteClientOptions {
     bounds?: () => WindowBounds | undefined;
     /** The main window's image pool (window-images.ts findPoolSource; tests pass their own). */
     poolSource?: () => PoolSource | null;
+    /** This window is seen now (default: the document is not hidden). */
+    visible?: () => boolean;
 }
 
 interface QueuedEdit {
@@ -159,12 +168,17 @@ export class SatelliteClient {
     private readonly hasFocus: () => boolean;
     private readonly bounds: () => WindowBounds | undefined;
     private readonly poolSource: () => PoolSource | null;
+    private readonly visible: () => boolean;
+    /** When this window last said it is seen or hidden (seen: said again every SEEN_SAY_MS). */
+    private seenSaidAt = -Infinity;
     /** Images asked of the main window over the channel (no opener), by request id. */
     private readonly imageWaiters = new Map<string, (blobs: Record<string, Blob | null>) => void>();
     private readonly listeners = new Map<keyof SatelliteEvents, Set<(p: unknown) => void>>();
     private readonly unsubscribe: (() => void)[] = [];
 
     private _kind: SatelliteKind;
+    /** The overview's one section this window shows (spec 161; null: the whole overview or a view). */
+    readonly section: OverviewSectionKey | null;
     private _treeId: TreeId | null = null;
     private _treeName = '';
     private _revision = -1;
@@ -202,6 +216,7 @@ export class SatelliteClient {
     constructor(params: SatelliteParams, opts: SatelliteClientOptions = {}) {
         this.windowId = params.windowId;
         this._kind = params.kind;
+        this.section = params.section ?? null;
         this.requestedTreeId = params.treeId;
         this.bus = opts.bus ?? new WindowBus(params.windowId);
         this.data = opts.data ?? DataManager;
@@ -211,6 +226,7 @@ export class SatelliteClient {
         this.hasFocus = opts.hasFocus ?? (() => typeof document !== 'undefined' && document.hasFocus());
         this.bounds = opts.bounds ?? defaultBounds;
         this.poolSource = opts.poolSource ?? (() => findPoolSource());
+        this.visible = opts.visible ?? (() => typeof document === 'undefined' || document.visibilityState !== 'hidden');
         this.sentMode = this.sendMode;
     }
 
@@ -372,6 +388,7 @@ export class SatelliteClient {
             b.on('close', () => { this.emit('close', {}); this.closeSelf(); }),
             b.on('research-menu', m => this.menuWaiters.get(m.reqId)?.(Array.isArray(m.items) ? m.items : [])),
             b.on('research-action-result', m => this.actionWaiters.get(m.reqId)?.(m.result)),
+            b.on('remember-result', m => { if (m.to === this.windowId) this.actionWaiters.get(m.reqId)?.(m.ok); }),
             b.on('research-state', m => { if (!this.mainId || m.from === this.mainId) this.emit('research-state', m.state); }),
             b.on('agent-state', m => { if (!this.mainId || m.from === this.mainId) this.emit('agent-state', m.state); }),
             b.on('fan-rod-colors', m => {
@@ -387,8 +404,16 @@ export class SatelliteClient {
             window.addEventListener('pagehide', bye);
             this.unsubscribe.push(() => window.removeEventListener('pagehide', bye));
         }
+        if (typeof document !== 'undefined') {
+            const seen = () => this.saySeen();
+            document.addEventListener('visibilitychange', seen);
+            this.unsubscribe.push(() => document.removeEventListener('visibilitychange', seen));
+        }
         this.lastHeard = Date.now();
-        this.watchdog = setInterval(() => this.checkMain(), MAIN_CHECK_MS);
+        this.watchdog = setInterval(() => {
+            this.checkMain();
+            if (this.visible() && Date.now() - this.seenSaidAt >= SEEN_SAY_MS) this.saySeen();
+        }, MAIN_CHECK_MS);
         this.hello();
     }
 
@@ -446,8 +471,11 @@ export class SatelliteClient {
      * at its hello and hands it `state` as its starting state (`init`), as
      * for a window it opened.
      */
-    announceSpawn(windowId: string, kind: SatelliteKind, state: unknown): void {
-        this.bus.post({ type: 'spawn', windowId, kind, treeId: this._treeId ?? this.requestedTreeId, ...(state !== undefined ? { state } : {}) });
+    announceSpawn(windowId: string, kind: SatelliteKind, state: unknown, section?: OverviewSectionKey | null): void {
+        this.bus.post({
+            type: 'spawn', windowId, kind, treeId: this._treeId ?? this.requestedTreeId,
+            ...(state !== undefined ? { state } : {}), ...(section ? { section } : {}),
+        });
     }
 
     undo(): void {
@@ -535,6 +563,33 @@ export class SatelliteClient {
         });
     }
 
+    /**
+     * "Remember this window" (again), or with `forget` "Forget this window"
+     * (spec 162): the main window keeps it in the tree's layout. True when it
+     * was written; false without the main window or its answer.
+     */
+    remember(forget: boolean, extra: { inner?: { width: number; height: number }; screen?: unknown } = {}, waitMs = 2000): Promise<boolean> {
+        if (this._connection !== 'connected') return Promise.resolve(false);
+        const reqId = `${this.windowId}:r${++this.menuReqs}`;
+        const bounds = this.bounds();
+        return new Promise((resolve) => {
+            const timer = setTimeout(() => { this.actionWaiters.delete(reqId); resolve(false); }, waitMs);
+            this.actionWaiters.set(reqId, (ok) => { clearTimeout(timer); this.actionWaiters.delete(reqId); resolve(ok === true); });
+            this.bus.post({
+                type: 'remember', windowId: this.windowId, reqId, kind: this._kind, treeId: this._treeId,
+                ...(this.section ? { section: this.section } : {}),
+                ...(forget ? { forget: true as const } : { ...(bounds ? { bounds } : {}), ...extra }),
+            });
+        });
+    }
+
+    /** This window's kind (and section) is remembered for the main window's tree (its last status). */
+    get remembered(): boolean {
+        const keys = this._status?.remembered;
+        if (!Array.isArray(keys)) return false;
+        return keys.includes(layoutKey(this._kind, this.section));
+    }
+
     // ---- inside ----
 
     private emit<K extends keyof SatelliteEvents>(event: K, payload: SatelliteEvents[K]): void {
@@ -543,10 +598,18 @@ export class SatelliteClient {
         }
     }
 
+    /** Tell the main window whether this window is seen now (K063). */
+    saySeen(): void {
+        if (!this.started) return;
+        this.seenSaidAt = Date.now();
+        this.bus.post({ type: 'seen', windowId: this.windowId, visible: this.visible() });
+    }
+
     private hello(): void {
         this.helloAt = Date.now();
+        this.seenSaidAt = this.helloAt;
         // The tree's pooled images are read through the main window (its pool, or asked over the channel): references as they are.
-        this.bus.post({ type: 'hello', windowId: this.windowId, kind: this._kind, treeId: this._treeId ?? this.requestedTreeId, agent: this._agent, takesData: true, poolRefs: true });
+        this.bus.post({ type: 'hello', windowId: this.windowId, kind: this._kind, treeId: this._treeId ?? this.requestedTreeId, agent: this._agent, takesData: true, poolRefs: true, visible: this.visible(), ...(this.section ? { section: this.section } : {}) });
     }
 
     private setConnection(c: SatelliteConnection): void {

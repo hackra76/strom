@@ -24,8 +24,11 @@ import { IMAGES_ARRIVED_EVENT } from '../image-loads.js';
 import { TreeManager } from '../tree-manager.js';
 import type { TreeId } from '../types.js';
 import { WindowBus, answerWhenFocused, FOCUS_WAIT_MS, type MessageOf, type WindowMessageBody, type WindowBounds, type WindowStatus, type EditRefusal } from './window-bus.js';
-import { newWindowId, satelliteUrl, satelliteWindowName, type SatelliteKind } from './window-role.js';
+import { newWindowId, overviewSectionKey, satelliteUrl, satelliteWindowName, type OverviewSectionKey, type SatelliteKind } from './window-role.js';
+import { placeSectionWindow, rememberSectionBounds } from './section-window-place.js';
 import { parseAgentFollow, type AgentFollow } from './agent-follow-state.js';
+import { forgetWindow, layoutKey, readLayoutWindow, rememberWindow, rememberedKeys, rememberedWindow, setWindowInMain } from './window-layout.js';
+import { placeRemembered, screensNow, type PlaceWhere, type ScreensNow, type WindowPlace } from './window-screens.js';
 
 /** What the registry needs of the main window (DataManager's by default; a test passes its own). */
 export interface MainWindowHost {
@@ -121,12 +124,18 @@ export interface WindowEntry {
     /** Its view's state from its hello (K4), and where it stood when it left. */
     state?: unknown;
     bounds?: WindowBounds;
+    /** An overview window of one section (spec 161): the section's key. */
+    section?: OverviewSectionKey;
     /** Its own following of the agent as it last said (spec 097; null: none, no live session). */
     agent?: AgentFollow | null;
     /** It reads the tree's pooled images from their references (spec 135): they go as they are. */
     poolRefs?: boolean;
     /** It takes the tree as `data` (an older window, 3.31 and before, only as one JSON string). */
     takesData?: boolean;
+    /** It is seen as it last said (K063; absent: it never said, an older window). */
+    visible?: boolean;
+    /** The last moment it was known to be seen (its last word while seen, or its word that it hid). */
+    seenAt?: number;
 }
 
 interface Entry extends WindowEntry {
@@ -209,6 +218,8 @@ export interface WindowRegistryOptions {
     /** window.open (a test passes its own). */
     openWindow?: (url: string, name: string, features: string) => Window | null;
     geometry?: () => ScreenGeometry | null;
+    /** The screens and the Window Management permission as read (spec 162 §3; a test passes its own). */
+    screens?: () => ScreensNow;
 }
 
 /** Patches go out at most this often (a burst of changes, e.g. Undo ×10, makes one). */
@@ -222,6 +233,11 @@ export const IMAGES_SETTLE_MAX_MS = 10_000;
 export const IMAGES_PER_REQUEST = 256;
 /** The status is sent at least this often (the satellites tell a closed main window by its silence). */
 export const HEARTBEAT_MS = 1000;
+/**
+ * A remembered window closed is written "back in the main window" this long after (spec 162): a main window
+ * going meanwhile (closed, reloaded, the browser quit) never writes it.
+ */
+export const IN_MAIN_DELAY_MS = 1500;
 
 /** What a satellite's choice does here (spec 110): `focus` makes the person the centre; its number rises in that window. */
 export interface SelectMeta {
@@ -247,6 +263,8 @@ export class WindowRegistry {
     private readonly host: MainWindowHost;
     private readonly openWindowFn: (url: string, name: string, features: string) => Window | null;
     private readonly geometry: () => ScreenGeometry | null;
+    private readonly screens: () => ScreensNow;
+    private readonly layoutListeners = new Set<() => void>();
     private readonly entries = new Map<string, Entry>();
     private readonly spawned = new Map<string, Spawned>();
     private readonly changeListeners = new Set<() => void>();
@@ -260,6 +278,9 @@ export class WindowRegistry {
     private readonly heldLinks: { link: { search?: string; files?: unknown[] }; from: string }[] = [];
     private readonly heldActions: HeldAction[] = [];
     private readonly helloListeners = new Set<(id: string, kind: SatelliteKind) => void>();
+    private readonly seenListeners = new Set<() => void>();
+    /** The last moment a satellite that went away was seen (K063; null: none). */
+    private goneSeenAt: number | null = null;
     /** The fan's family-line slots last told (spec 114 §3). */
     private fanRodColors: Array<[string, string]> | null = null;
     private readonly agentReqListeners = new Set<(id: string) => void>();
@@ -292,11 +313,17 @@ export class WindowRegistry {
     /** Messages behind a tree still being made whole for an older window (outgoing): sent in their order. */
     private sendQueue: Promise<void> | null = null;
 
+    /** Remembered windows closed meanwhile, to be written back in the main window (key: tree and layoutKey). */
+    private readonly inMainTimers = new Map<string, ReturnType<typeof setTimeout>>();
+    /** This main window is going (its pagehide): windows closing now go with it. */
+    private leaving = false;
+
     constructor(opts: WindowRegistryOptions) {
         this.bus = opts.bus;
         this.host = opts.host ?? dataManagerHost();
         this.openWindowFn = opts.openWindow ?? ((url, name, features) => (typeof window !== 'undefined' ? window.open(url, name, features) : null));
         this.geometry = opts.geometry ?? currentGeometry;
+        this.screens = opts.screens ?? screensNow;
         // Pooled images' bytes for the satellites (they keep no storage, no key); what they hold of the pool, for its cleanup.
         publishPoolSource({ blobs: ids => loadImageBlobs(ids), hold: holdSatelliteImages });
     }
@@ -319,6 +346,8 @@ export class WindowRegistry {
             b.on('undo', () => { this.host.undo(); this.sync(); }),
             b.on('redo', () => { this.host.redo(); this.sync(); }),
             b.on('bye', m => this.onBye(m)),
+            b.on('remember', m => this.onRemember(m)),
+            b.on('seen', m => this.onSeen(m.windowId || m.from, m.visible)),
             b.on('view', m => this.onView(m)),
             b.on('spawn', m => this.onSpawn(m)),
             b.on('select', m => this.handleSelect(m)),
@@ -339,7 +368,8 @@ export class WindowRegistry {
         );
         if (typeof window !== 'undefined') {
             const sync = () => this.sync();
-            const bye = () => this.send({ type: 'main-bye' });
+            const bye = () => this.leave();
+            const back = () => { this.leaving = false; };
             const rodColors = (e: Event) => this.postFanRodColors((e as CustomEvent<Array<[string, string]>>).detail);
             window.addEventListener('strom:fan-rod-colors', rodColors);
             window.addEventListener('strom:data-changed', sync);
@@ -348,7 +378,9 @@ export class WindowRegistry {
             // Images that came after the tree (spec 116, I6): to the satellites as any change of the data, no edit.
             window.addEventListener(IMAGES_ARRIVED_EVENT, sync);
             window.addEventListener('pagehide', bye);
+            window.addEventListener('pageshow', back);
             this.unsubscribe.push(() => {
+                window.removeEventListener('pageshow', back);
                 window.removeEventListener('strom:data-changed', sync);
                 window.removeEventListener('strom:tree-switched', sync);
                 window.removeEventListener('strom:tree-renamed', sync);
@@ -365,10 +397,18 @@ export class WindowRegistry {
         if (!this.started) return;
         this.started = false;
         for (const u of this.unsubscribe.splice(0)) u();
+        this.cancelInMain();
         if (this.heartbeat) clearInterval(this.heartbeat);
         if (this.broadcastTimer) clearTimeout(this.broadcastTimer);
         this.heartbeat = null;
         this.broadcastTimer = null;
+    }
+
+    /** This main window goes (its pagehide): the satellites hear it; windows closing now are not "back in the main window" (spec 162). */
+    leave(): void {
+        this.leaving = true;
+        this.cancelInMain();
+        this.send({ type: 'main-bye' });
     }
 
     /** The open tree's window revision (read from its state now). */
@@ -379,7 +419,9 @@ export class WindowRegistry {
 
     /** The satellite windows, in the order they appeared. */
     list(): WindowEntry[] {
-        return [...this.entries.values()].map(({ id, kind, treeId, opened, connected, state, bounds, agent }) => ({ id, kind, treeId, opened, connected, state, bounds, ...(agent ? { agent } : {}) }));
+        return [...this.entries.values()].map(({ id, kind, treeId, opened, connected, state, bounds, agent, section }) => ({
+            id, kind, treeId, opened, connected, state, bounds, ...(agent ? { agent } : {}), ...(section ? { section } : {}),
+        }));
     }
 
     get size(): number {
@@ -397,23 +439,81 @@ export class WindowRegistry {
      * (sent as `init` after its hello). Call only from a click's handler (a
      * browser blocks a window opened later). Returns the window's id, or null
      * when the browser blocked it (§4d: the caller says so and offers a retry).
+     * `section`: the overview's window of that one section (spec 161), 480 × 800 or where it last stood.
+     * A remembered window of the kind (spec 162) opens where it was remembered; `place` puts it elsewhere.
      */
-    openSatellite(kind: SatelliteKind, initial?: unknown): string | null {
+    openSatellite(kind: SatelliteKind, initial?: unknown, section?: OverviewSectionKey | null, place?: WindowPlace): string | null {
         const id = newWindowId();
-        const size = DEFAULT_WINDOW_SIZE[kind];
-        const g = this.geometry();
-        const place = g ? placeNextTo(size.width, size.height, g, this.entries.size) : { left: 0, top: 0, ...size };
-        const features = `popup,width=${place.width},height=${place.height},left=${place.left},top=${place.top}`;
+        const sec = kind === 'overview' && section ? section : null;
+        const at = place ?? this.placeOf(kind, sec);
+        const features = `popup,width=${at.width},height=${at.height},left=${at.left},top=${at.top}`;
         let win: Window | null = null;
         try {
-            win = this.openWindowFn(satelliteUrl(kind, this.host.treeId(), id), satelliteWindowName(id), features);
+            win = this.openWindowFn(satelliteUrl(kind, this.host.treeId(), id, sec), satelliteWindowName(id), features);
         } catch {
             win = null;
         }
         if (!win) return null;
-        this.entries.set(id, { id, kind, treeId: this.host.treeId(), opened: true, connected: false, win, initial, initSent: false });
+        this.entries.set(id, {
+            id, kind, treeId: this.host.treeId(), opened: true, connected: false, win, initial, initSent: false, ...(sec ? { section: sec } : {}),
+        });
+        // A remembered window back in the main window is out again: offered after the start again.
+        this.clearInMain(this.host.treeId(), kind, sec);
         this.emitChange();
         return id;
+    }
+
+    /**
+     * Where a new window of `kind` opens: where it was remembered (spec 162:
+     * whole on its screen, else on this one), else a section's window where it
+     * last stood or beside this window, any other beside this window.
+     */
+    placeOf(kind: SatelliteKind, section: OverviewSectionKey | null): WindowPlace {
+        const size = DEFAULT_WINDOW_SIZE[kind];
+        const g = this.geometry();
+        const kept = g ? rememberedWindow(this.host.treeId(), kind, section) : null;
+        if (g && kept) {
+            const at = placeRemembered(kept, g, this.screens()).place;
+            // One of the same kind open already (there): the next a step down and right of it.
+            const same = [...this.entries.values()].filter(e => e.kind === kind && (e.section ?? null) === section).length;
+            return same ? { ...at, left: at.left + 30 * same, top: at.top + 30 * same } : at;
+        }
+        return section ? placeSectionWindow(section, g, this.entries.size)
+            : g ? placeNextTo(size.width, size.height, g, this.entries.size) : { left: 0, top: 0, ...size };
+    }
+
+    /**
+     * Where a remembered window of `kind` would open now (spec 162 §3): `ask` its screen there but the
+     * permission not asked yet, `denied` refused (both: this screen); null: none remembered (or no screen known).
+     */
+    rememberedWhere(kind: SatelliteKind, section: OverviewSectionKey | null): PlaceWhere | null {
+        const g = this.geometry();
+        const kept = g ? rememberedWindow(this.host.treeId(), kind, kind === 'overview' ? section : null) : null;
+        return g && kept ? placeRemembered(kept, g, this.screens()).where : null;
+    }
+
+    /** The main window's screen now (null: none, a test). */
+    geometryNow(): ScreenGeometry | null {
+        return this.geometry();
+    }
+
+    /** The screens and the permission as read (spec 162 §3). */
+    screensNow(): ScreensNow {
+        return this.screens();
+    }
+
+        /** Listen to changes of the remembered windows (spec 162). Returns the unsubscribe. */
+    onLayoutChange(cb: () => void): () => void {
+        this.layoutListeners.add(cb);
+        return () => { this.layoutListeners.delete(cb); };
+    }
+
+    /** The remembered windows changed (here, or from a satellite): the satellites hear it in the status. */
+    layoutChanged(): void {
+        this.postStatus(false);
+        for (const cb of [...this.layoutListeners]) {
+            try { cb(); } catch (err) { console.error('layout listener failed', err); }
+        }
     }
 
     /**
@@ -438,12 +538,13 @@ export class WindowRegistry {
     closeWindow(id: string): void {
         const entry = this.entries.get(id);
         if (!entry) return;
+        this.markInMain(entry.treeId, entry.kind, entry.section ?? null);
         if (entry.win && !entry.win.closed) {
             try { entry.win.close(); } catch { /* gone already */ }
         } else {
             this.send({ type: 'close', to: id });
         }
-        this.entries.delete(id);
+        this.dropEntry(id);
         this.emitChange();
     }
 
@@ -503,6 +604,83 @@ export class WindowRegistry {
     setResearchActionHandler(cb: ResearchActionHandler | null): void {
         this.researchHandler = cb;
         if (cb) for (const a of this.heldActions.splice(0)) this.runResearchAction(a);
+    }
+
+    /**
+     * The last moment a satellite was known to be seen (K063): now-ish while
+     * one is seen (each says so every SEEN_SAY_MS), when the last one hid, or
+     * the last word of one gone without a word, the moment one seen went
+     * away. Null: none ever said.
+     */
+    lastSeenAt(): number | null {
+        let at: number | null = this.goneSeenAt;
+        for (const e of this.entries.values()) if (e.seenAt !== undefined && (at === null || e.seenAt > at)) at = e.seenAt;
+        return at;
+    }
+
+    /** A satellite said it is seen or hidden (K063). Returns the unsubscribe. */
+    onSeenChange(cb: () => void): () => void {
+        this.seenListeners.add(cb);
+        return () => { this.seenListeners.delete(cb); };
+    }
+
+    /** A satellite leaves the list; one seen until now was seen until now (the stream rests HIDDEN_PARK_MS after it). */
+    /**
+     * A remembered window closed while this main window runs on: back in the main window (spec 162, Milan's
+     * word of 2 Dec 2026), written a moment later, so that windows closing with this one (its close, a reload,
+     * the browser quit) are not counted, nor one of them reloading.
+     */
+    private markInMain(treeId: string | null | undefined, kind: SatelliteKind, section: OverviewSectionKey | null): void {
+        const sec = kind === 'overview' ? section : null;
+        if (this.leaving || !treeId || !rememberedWindow(treeId, kind, sec)) return;
+        const key = `${treeId}\n${layoutKey(kind, sec)}`;
+        const old = this.inMainTimers.get(key);
+        if (old) clearTimeout(old);
+        this.inMainTimers.set(key, setTimeout(() => {
+            this.inMainTimers.delete(key);
+            if (this.leaving) return;
+            const runs = [...this.entries.values()].some(e => e.treeId === treeId && e.kind === kind && (e.section ?? null) === sec);
+            if (!runs && setWindowInMain(treeId, kind, sec, true)) this.layoutChanged();
+        }, IN_MAIN_DELAY_MS));
+    }
+
+    /** A window of the kind runs again: no longer back in the main window. */
+    private clearInMain(treeId: string | null | undefined, kind: SatelliteKind, section: OverviewSectionKey | null): void {
+        if (!treeId) return;
+        const sec = kind === 'overview' ? section : null;
+        const key = `${treeId}\n${layoutKey(kind, sec)}`;
+        const old = this.inMainTimers.get(key);
+        if (old) { clearTimeout(old); this.inMainTimers.delete(key); }
+        if (setWindowInMain(treeId, kind, sec, false)) this.layoutChanged();
+    }
+
+    private cancelInMain(): void {
+        for (const t of this.inMainTimers.values()) clearTimeout(t);
+        this.inMainTimers.clear();
+    }
+
+    private dropEntry(id: string): boolean {
+        const e = this.entries.get(id);
+        if (!e) return false;
+        this.entries.delete(id);
+        const at = e.visible ? Date.now() : e.seenAt;
+        if (at !== undefined && (this.goneSeenAt === null || at > this.goneSeenAt)) this.goneSeenAt = at;
+        return true;
+    }
+
+    private onSeen(id: string, visible: unknown): void {
+        const entry = this.entries.get(id);
+        if (!entry || typeof visible !== 'boolean') return;
+        this.noteSeen(entry, visible);
+        for (const cb of [...this.seenListeners]) {
+            try { cb(); } catch (err) { console.error('seen listener failed', err); }
+        }
+    }
+
+    /** Seen now, or hidden now after being seen (it was seen until now); hidden again changes nothing. */
+    private noteSeen(entry: Entry, visible: boolean): void {
+        if (visible || entry.visible !== false) entry.seenAt = Date.now();
+        entry.visible = visible;
     }
 
     /** A window said hello (a new one, or one reloaded): what only it needs now goes to it (K3: the research's state). */
@@ -725,6 +903,7 @@ export class WindowRegistry {
             undoOpen: this.host.canUndo() && !(this.host.undoLocked?.('undo') ?? this.host.readOnly()),
             redoOpen: this.host.canRedo() && !(this.host.undoLocked?.('redo') ?? this.host.readOnly()),
             windows: [...this.entries.keys()],
+            remembered: rememberedKeys(treeId),
             agentRev: this.agentRev,
             ...this.agentsField(),
             ...(this.host.followingAgent?.() ? { followingAgent: true } : {}),
@@ -759,7 +938,7 @@ export class WindowRegistry {
         if (++this.ticks % 2 === 0) {
             let changed = false;
             for (const [id, e] of this.entries) {
-                if (e.win && e.win.closed) { this.entries.delete(id); changed = true; this.sendEnded(id); }
+                if (e.win && e.win.closed) { this.dropEntry(id); changed = true; this.sendEnded(id); }
             }
             if (changed) this.emitChange();
         }
@@ -779,12 +958,23 @@ export class WindowRegistry {
             }
         }
         entry.kind = m.kind;
+        // The overview's window of one section (spec 161) says which (a reload of this window learns it so).
+        const section = m.kind === 'overview' ? overviewSectionKey(m.section) : null;
+        if (section) entry.section = section;
+        else delete entry.section;
         entry.treeId = m.treeId;
+        // Out of the main window again (a reload of it, or opened another way).
+        this.clearInMain(m.treeId, m.kind, section);
         entry.connected = true;
         entry.agent = parseAgentFollow(m.agent);
         entry.poolRefs = m.poolRefs === true;
         entry.takesData = m.takesData === true;
         if (m.state !== undefined) entry.state = m.state;
+        // Seen at its hello (K063); one that starts hidden was not seen meanwhile.
+        if (typeof m.visible === 'boolean') {
+            if (m.visible) entry.seenAt = Date.now();
+            entry.visible = m.visible;
+        }
         this.entries.set(id, entry);
         if (!entry.initSent) {
             entry.initSent = true;
@@ -854,9 +1044,40 @@ export class WindowRegistry {
 
     private onBye(m: MessageOf<'bye'>): void {
         const id = m.windowId || m.from;
+        // A section's window keeps where it stood on this device (spec 161 P2): the next one of it opens there.
+        const gone = this.entries.get(id);
+        const section = gone?.section;
+        if (section && m.bounds) rememberSectionBounds(section, m.bounds);
+        if (gone) this.markInMain(gone.treeId, gone.kind, section ?? null);
         this.sendEnded(id);
-        if (!this.entries.delete(id)) return;
+        if (!this.dropEntry(id)) return;
         this.emitChange();
+    }
+
+    /** A satellite's "Remember this window" / "Forget this window" (spec 162): written to its tree's layout. */
+    private onRemember(m: MessageOf<'remember'>): void {
+        const id = m.windowId || m.from;
+        const treeId = m.treeId ?? this.entries.get(id)?.treeId ?? this.host.treeId();
+        const section = m.kind === 'overview' ? overviewSectionKey(m.section) : null;
+        let ok = false;
+        let remembered = false;
+        if (treeId) {
+            if (m.forget) {
+                forgetWindow(treeId, m.kind, section);
+                ok = true;
+            } else {
+                const win = readLayoutWindow({ kind: m.kind, section, bounds: m.bounds, inner: m.inner, screen: m.screen });
+                if (win) {
+                    rememberWindow(treeId, win);
+                    ok = true;
+                    remembered = true;
+                }
+            }
+        }
+        if (!ok) remembered = rememberedWindow(treeId, m.kind, section) !== null;
+        // The status first: the window's menu says "again" by the time it hears the result.
+        if (ok) this.layoutChanged();
+        this.send({ type: 'remember-result', to: m.from, reqId: m.reqId, ok, remembered });
     }
 
     private handleSelect(m: MessageOf<'select'>): void {

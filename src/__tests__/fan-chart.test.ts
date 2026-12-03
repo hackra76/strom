@@ -12,7 +12,7 @@ import {
     fanPortraitPeople, fanPrintPortraitMinPx, FAN_PORTRAIT_MIN_PX, FAN_PORTRAIT_MIN_MM, FAN_SVG_TEXT_FLOOR_PX,
 } from '../fan-chart.js';
 import { FAN_PALETTES, fanLineColor, fanPalette } from '../fan-colors.js';
-import { estimateFanMeasure as estimate, fanScreenSizes } from '../fan-labels.js';
+import { estimateFanMeasure as estimate, fanPrintSizes, fanScreenSizes } from '../fan-labels.js';
 import { StromData, Person, PersonId, Gender, Partnership, PartnershipId } from '../types.js';
 import { calibrationWorkload, machineFactor, normalizedMs, measureAgainstBudget, budgetReport } from './helpers/perf-budget.js';
 import type { FanPortrait } from '../fan-chart.js';
@@ -453,6 +453,37 @@ describe('labels of wide short sectors on a phone (1101)', () => {
             if (rows.length > 1) expect(rows[0].text.endsWith('…')).toBe(false);
             expect(disc).toMatch(/<title>[^<]*Wendelin Bonifatius Haselbrunner-Quellenstein/);
         }
+    });
+
+    it('the outer descendants on a phone carry a name beside the horizontal too, as the ancestors\' outer ring (157 P1)', () => {
+        // One line down to six great-grandchildren: 30° each in the third descendant ring (56 units, the ancestors' fourth is 68).
+        const kids = ['g1', 'g2', 'g3', 'g4', 'g5', 'g6'];
+        const d = withUnions([
+            person('me', 'male', [], { lastName: 'Berg' }), person('w', 'female'),
+            person('c', 'male', [], { firstName: 'Thomas', lastName: 'Berg' }), person('cw', 'female'),
+            person('gc', 'male', [], { firstName: 'Thomas', lastName: 'Berg' }), person('gw', 'female'),
+            ...kids.map((id, i) => person(id, i % 2 ? 'female' : 'male', [], { firstName: 'Thomas', lastName: 'Berg', birthDate: String(1950 + i) })),
+        ], [union('u1', 'me', 'w', ['c']), union('u2', 'c', 'cw', ['gc']), union('u3', 'gc', 'gw', kids)]);
+        const m = buildFanModel(d, 'me' as PersonId, { generations: 4, shape: 'two', descGenerations: 3 })!;
+        const outer = m.desc.filter(s => s.kind === 'desc' && s.depth === 3);
+        expect(outer.length).toBe(6);
+        // The phone at 390 px: the two-way fan's whole width on the screen.
+        const ppu = 0.48;
+        const svg = buildFanSvg(m, { ...svgOpts, editable: false, ppu, measure: estimate, sizes: fanScreenSizes(true) });
+        for (const s of outer) {
+            const g = svg.match(new RegExp(`<g class="fan-sector [^"]*fan-desc"[^>]*data-fan-key="${s.key}"[^]*?</g>`))![0];
+            expect(g, s.key).toContain('class="fan-name"');
+        }
+        // Beside the horizontal (180–210°, 330–360°) the text runs along the radius, within the ring's whole width.
+        for (const s of [outer[0], outer[5]]) {
+            const g = svg.match(new RegExp(`data-fan-key="${s.key}"[^]*?</g>`))![0];
+            const rows = [...g.matchAll(/<text[^>]*class="fan-name"[^>]*font-size="([\d.]+)"[^>]*>([^<]*)<\/text>/g)];
+            expect(rows.length, s.key).toBeGreaterThan(0);
+            for (const r of rows) expect(estimate(r[2], Number(r[1]) * ppu, true)).toBeLessThanOrEqual((s.r2 - s.r1) * ppu - 2 + 0.01);
+        }
+        // The ancestors' rings keep their own boxes (4 px off each end): unchanged.
+        const anc = buildFanSvg(buildFanModel(d, 'g1' as PersonId, { generations: 4, shape: 'half' })!, { ...svgOpts, editable: false, ppu, measure: estimate, sizes: fanScreenSizes(true) });
+        expect(anc).toContain('data-fan-person="me"');
     });
 
     it('a sector whose own box holds the name keeps that direction', () => {
@@ -916,6 +947,66 @@ describe('content of the sectors (spec 118 §5)', () => {
         console.log(budgetReport('fan 10 rings full, places', m, BUDGET_MS));
         if (m.judged) expect(m.ms).toBeLessThan(BUDGET_MS);
     }, 30_000);
+});
+
+describe('a partner band beside the horizontal names the partner (1201)', () => {
+    // me ⚭ w: six children; the first-born c1 (a portrait) on the far left beside the horizontal,
+    // with a column below: c1 ⚭ Ilsabeth Quorenka (no portrait) → k1 ⚭ q1 → g1.
+    const PHOTO = 'data:image/png;base64,iVBORw0KGgo=';
+    const fam = () => withUnions([
+        person('me', 'male'), person('w', 'female'),
+        person('c1', 'male', [], { birthDate: '1951', firstName: 'Arno', lastName: 'Varnholt', photo: PHOTO }),
+        ...[2, 3, 4, 5, 6].map(i => person(`c${i}`, 'female', [], { birthDate: `${1951 + i}` })),
+        person('p1', 'female', [], { firstName: 'Ilsabeth', lastName: 'Quorenka' }),
+        person('k1', 'male', [], { birthDate: '1980' }), person('q1', 'female', [], { firstName: 'Mira', lastName: 'Quorenka' }),
+        person('g1', 'female', [], { birthDate: '2005' }),
+    ], [
+        union('u0', 'me', 'w', ['c1', 'c2', 'c3', 'c4', 'c5', 'c6']),
+        union('u1', 'c1', 'p1', ['k1']),
+        union('u2', 'k1', 'q1', ['g1']),
+    ]);
+    const sectorOf = (svg: string, key: string) => svg.match(new RegExp(`<g class="fan-sector[^"]*" data-fan-key="${key}"[^]*?</title></g>`))?.[0] ?? '';
+
+    it('along its arc (upright there), on the screen, in the poster and with portraits; the title stays', () => {
+        const m = buildFanModel(fam(), 'me' as PersonId, { generations: 3, shape: 'two', descGenerations: 3 })!;
+        const band = (id: string) => m.desc.find(s => s.person?.id === id && s.kind === 'partner')!;
+        // The band lies beside the horizontal (where a ring's sector writes along its radius).
+        const mid = (band('p1').lo + band('p1').hi) / 2;
+        expect(mid).toBeLessThan(180 + 22);
+        for (const ppu of [2, 3]) {
+            const svg = buildFanSvg(m, { ...svgOpts, uid: 'hb', measure: estimate, ppu, portrait: p => (p.photo ? { href: p.photo } : null) });
+            for (const id of ['p1', 'q1']) {
+                const g = sectorOf(svg, band(id).key);
+                expect(g, `${id} at ${ppu}`).toMatch(/<textPath[^>]*>[^<]*Quorenka|<textPath[^>]*>[^<]*(Ilsabeth|Mira)/);
+                expect(g).toContain('<title>');
+            }
+        }
+        // The poster draws through the same builder, with the print sizes at its scale.
+        const print = buildFanSvg(m, { ...svgOpts, uid: 'hp', measure: estimate, ppu: 3, theme: 'print', sizes: fanPrintSizes(0.26) });
+        expect(sectorOf(print, band('p1').key)).toMatch(/<textPath[^>]*>[^<]*(Quorenka|Ilsabeth)/);
+    });
+
+    it('a band too narrow for its arc names the partner along its radius once zoomed in, the ladder cutting it as elsewhere', () => {
+        // c1's column beside the horizontal among eighty grandchildren: Ilsabeth's band a couple of degrees wide.
+        const d = fam();
+        const many: Person[] = [];
+        const us: Partnership[] = [];
+        for (const c of ['c2', 'c3', 'c4', 'c5', 'c6']) {
+            const kids = Array.from({ length: 16 }, (_, i) => person(`${c}k${i}`, 'male', [], { birthDate: `${1980 + i}` }));
+            many.push(...kids, person(`${c}s`, 'male'));
+            us.push(union(`${c}u`, `${c}s`, c, kids.map(k => k.id)));
+        }
+        const fam2 = withUnions([...Object.values(d.persons).map(p => ({ ...p, partnerships: [], childIds: [] })), ...many],
+            [...Object.values(d.partnerships), ...us]);
+        const m = buildFanModel(fam2, 'me' as PersonId, { generations: 3, shape: 'two', descGenerations: 3 })!;
+        const p1 = m.desc.find(s => s.person?.id === 'p1' && s.kind === 'partner')!;
+        expect(p1.hi - p1.lo).toBeLessThan(2.5);
+        const text = (ppu: number) => sectorOf(buildFanSvg(m, { ...svgOpts, uid: 'hn', measure: estimate, ppu }), p1.key).match(/<text[^>]*>([^<]*)<\/text>/)?.[1] ?? '';
+        // The whole fan: too thin for anything (its title says it).
+        expect(text(1)).toBe('');
+        // Zoomed in: along the radius, the name as far as it fits.
+        expect(text(6)).toMatch(/Quorenka|Quor…|I\. Q\./);
+    });
 });
 
 describe('portraits (spec 118 §6)', () => {

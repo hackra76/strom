@@ -1,7 +1,8 @@
 /**
  * Section choices of research following (spec 044, 057): one record for the
  * panel and the overview, taken over once from the old fold records; the
- * record v2 with the order and the top (the cost hidden by default); which
+ * record v2 with the order and the top (the cost hidden by default), v3 with
+ * Progress and the research diary as one section, Diary (spec 142); which
  * waiting items are new and which are important.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
@@ -37,7 +38,7 @@ describe('migration from the old fold records', () => {
     it('(a) only the panel record: its choices, true = collapsed, false = expanded', () => {
         store.set(OLD_PANEL_KEY, JSON.stringify({ working: true, queue: false, changes: true }));
         expect(sectionPrefs()).toEqual({ working: 'collapsed', queue: 'expanded', changes: 'collapsed' });
-        expect(stored()).toEqual({ v: 2, s: { working: 'collapsed', queue: 'expanded', changes: 'collapsed' } });
+        expect(stored()).toEqual({ v: 3, s: { working: 'collapsed', queue: 'expanded', changes: 'collapsed' } });
     });
 
     it('(b) only the overview record: now → working, timeline → changes', () => {
@@ -55,7 +56,7 @@ describe('migration from the old fold records', () => {
         store.set(OLD_PANEL_KEY, JSON.stringify({ waiting: false }));
         store.set(OLD_OVERVIEW_KEY, JSON.stringify({ waiting: false }));
         expect(sectionPrefs()).toEqual({});
-        expect(stored()).toEqual({ v: 2, s: {} });
+        expect(stored()).toEqual({ v: 3, s: {} });
         expect(migratedSectionPrefs({ waiting: true }, {})).toEqual({ waiting: 'collapsed' });
         // The overview folded it, the panel's false is no choice: the overview's choice stays.
         expect(migratedSectionPrefs({ waiting: false }, { waiting: true })).toEqual({ waiting: 'collapsed' });
@@ -80,7 +81,7 @@ describe('migration from the old fold records', () => {
 
     it('nothing old: an empty record', () => {
         expect(sectionPrefs()).toEqual({});
-        expect(stored()).toEqual({ v: 2, s: {} });
+        expect(stored()).toEqual({ v: 3, s: {} });
     });
 
     it('unknown sections and values of the old records are dropped', () => {
@@ -131,7 +132,65 @@ describe('reading and writing', () => {
         expect(prefKeyOfOverview('now')).toBe('working');
         expect(prefKeyOfOverview('timeline')).toBe('changes');
         expect(prefKeyOfOverview('queue')).toBe('queue');
+        // The research diary's old key: the Diary (spec 142 §17).
+        expect(prefKeyOfOverview('diary')).toBe('changes');
         expect(prefKeyOfOverview('working')).toBeNull();
+    });
+});
+
+describe('record v3: Progress and the research diary are one section, Diary (spec 142 §17)', () => {
+    type P = 'expanded' | 'collapsed' | 'hidden';
+    const states: P[] = ['expanded', 'collapsed', 'hidden'];
+    // Progress × the diary → the Diary: hidden only when both were; collapsed when Progress was; Progress hidden alone: no choice.
+    const want = (progress: P, diary: P): P | undefined => (progress === 'hidden' ? (diary === 'hidden' ? 'hidden' : undefined) : progress);
+
+    for (const progress of states) {
+        for (const diary of states) {
+            it(`Progress ${progress}, the diary ${diary} → ${want(progress, diary) ?? 'no choice'}`, () => {
+                store.set(SECTION_PREFS_KEY, JSON.stringify({ v: 2, s: { changes: progress, diary, queue: 'collapsed' } }));
+                const w = want(progress, diary);
+                expect(sectionPrefs()).toEqual(w ? { changes: w, queue: 'collapsed' } : { queue: 'collapsed' });
+                expect(stored()).toEqual({ v: 3, s: w ? { changes: w, queue: 'collapsed' } : { queue: 'collapsed' } });
+            });
+        }
+    }
+
+    it('the diary alone hidden or collapsed: the Diary as Progress was (by default)', () => {
+        store.set(SECTION_PREFS_KEY, JSON.stringify({ v: 2, s: { diary: 'hidden' } }));
+        expect(sectionPrefs()).toEqual({});
+        expect(stored()).toEqual({ v: 3, s: {} });
+        store.set(SECTION_PREFS_KEY, JSON.stringify({ v: 2, s: { diary: 'collapsed' } }));
+        expect(sectionPrefs()).toEqual({});
+    });
+
+    it('the order without diary, before or after Progress; the default left is no order; the top stays', () => {
+        store.set(SECTION_PREFS_KEY, JSON.stringify({ v: 2, s: {}, o: ['queue', 'diary', 'working', 'waiting', 'directions', 'changes', 'knows'] }));
+        expect(sectionOrder()).toEqual(['queue', 'working', 'waiting', 'directions', 'changes', 'knows']);
+        expect(stored()).toEqual({ v: 3, s: {}, o: ['queue', 'working', 'waiting', 'directions', 'changes', 'knows'] });
+        store.set(SECTION_PREFS_KEY, JSON.stringify({ v: 2, s: {}, o: ['knows', 'changes', 'queue', 'diary', 'working'], t: { 'month.price': true } }));
+        expect(sectionOrder()).toEqual(['knows', 'changes', 'queue', 'working', 'waiting', 'directions']);
+        expect(stored()).toEqual({ v: 3, s: {}, o: ['knows', 'changes', 'queue', 'working'], t: { 'month.price': true } });
+        store.set(SECTION_PREFS_KEY, JSON.stringify({ v: 2, s: {}, o: ['working', 'waiting', 'directions', 'changes', 'diary', 'queue', 'knows'] }));
+        expect(sectionOrder()).toEqual([...DEFAULT_ORDER]);
+        expect(stored()).toEqual({ v: 3, s: {} });
+        expect(hasSectionPrefs()).toBe(false);
+    });
+
+    it('once: a v3 record is read as it is (Progress hidden stays hidden), nothing written', () => {
+        store.set(SECTION_PREFS_KEY, JSON.stringify({ v: 3, s: { changes: 'hidden' } }));
+        const before = sets;
+        expect(sectionPrefs()).toEqual({ changes: 'hidden' });
+        expect(sectionPrefs()).toEqual({ changes: 'hidden' });
+        expect(sets).toBe(before);
+        // Undo of a reset puts a v3 record back as it was.
+        const snap = resetSectionPrefs();
+        restoreSectionPrefs(snap);
+        expect(sectionPrefs()).toEqual({ changes: 'hidden' });
+    });
+
+    it('sectionOrder has six sections, none of them diary', () => {
+        expect(DEFAULT_ORDER).toEqual(['working', 'waiting', 'directions', 'changes', 'queue', 'knows']);
+        expect(sectionOrder()).not.toContain('diary');
     });
 });
 
@@ -149,8 +208,8 @@ describe('record v2: the order and the top', () => {
         expect(sectionOrder()).toEqual([...DEFAULT_ORDER]);
         expect(topPrefs()['month.price']).toBe(false);
         expect(topPrefs()).toEqual(TOP_DEFAULTS);
-        // Reading writes nothing (the record stays v1 until a change).
-        expect(stored()).toEqual({ v: 1, s: { queue: 'hidden', working: 'collapsed' } });
+        // Reading takes it over once: written as v3 (the same choices).
+        expect(stored()).toEqual({ v: 3, s: { queue: 'hidden', working: 'collapsed' } });
     });
 
     it('no record at all: everything but the cost shows', () => {
@@ -158,20 +217,20 @@ describe('record v2: the order and the top', () => {
         expect(hasSectionPrefs()).toBe(false);
     });
 
-    it('each write keeps the fields it does not change (a v1 record becomes v2)', () => {
+    it('each write keeps the fields it does not change (a v1 record becomes v3)', () => {
         announced();
         store.set(SECTION_PREFS_KEY, JSON.stringify({ v: 1, s: { queue: 'hidden' } }));
         setTopPref('month.price', true);
-        expect(stored()).toEqual({ v: 2, s: { queue: 'hidden' }, t: { 'month.price': true } });
+        expect(stored()).toEqual({ v: 3, s: { queue: 'hidden' }, t: { 'month.price': true } });
         setSectionOrder(['queue', 'working', 'waiting', 'directions', 'changes', 'knows']);
         setSectionPref('waiting', 'collapsed');
         expect(stored()).toEqual({
-            v: 2, s: { queue: 'hidden', waiting: 'collapsed' },
+            v: 3, s: { queue: 'hidden', waiting: 'collapsed' },
             o: ['queue', 'working', 'waiting', 'directions', 'changes', 'knows'], t: { 'month.price': true },
         });
         setTopPref('followIn', false);
         expect(stored()).toEqual({
-            v: 2, s: { queue: 'hidden', waiting: 'collapsed' },
+            v: 3, s: { queue: 'hidden', waiting: 'collapsed' },
             o: ['queue', 'working', 'waiting', 'directions', 'changes', 'knows'], t: { 'month.price': true, followIn: false },
         });
         // A part switched back to its default is no choice.
@@ -181,7 +240,7 @@ describe('record v2: the order and the top', () => {
         expect(hasSectionPrefs()).toBe(true);
     });
 
-    it('an order or a top choice alone counts as a choice (Restore defaults has something to do)', () => {
+    it('an order or a top choice alone counts as a choice (Reset to default has something to do)', () => {
         announced();
         setSectionOrder(['waiting', 'working']);
         expect(sectionPrefs()).toEqual({});
@@ -201,7 +260,7 @@ describe('record v2: the order and the top', () => {
         const before = resetSectionPrefs();
         expect(before).toEqual(full);
         expect(before).toEqual({ s: { queue: 'hidden' }, o: ['waiting', 'working', 'directions', 'changes', 'queue', 'knows'], t: { 'month.price': true, followIn: false } });
-        expect(stored()).toEqual({ v: 2, s: {} });
+        expect(stored()).toEqual({ v: 3, s: {} });
         expect(topPrefs()['month.price']).toBe(false);
         expect(sectionOrder()).toEqual([...DEFAULT_ORDER]);
         expect(hasSectionPrefs()).toBe(false);

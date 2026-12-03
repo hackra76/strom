@@ -51,11 +51,12 @@ import { PERSON_FINDINGS_COLUMNS } from './table-checks.js';
 import { sharedEventMarkSvg } from '../../icons.js';
 import { pinSvg } from './table-pins.js';
 import { branchSignsHtml } from '../../branch-sign.js';
-import { imgStateAttr, waitingTileHtml } from '../image-slot.js';
+import { imgStateAttr, waitingTileHtml, smallPhoto } from '../image-slot.js';
 import { type BranchMarker } from '../../types.js';
 import { BRANCH_MARKERS } from '../../model-values.js';
 import { isPoolRef } from '../../image-ref.js';
 import { imgSrcAttr } from '../../image-src.js';
+import { canvasFont } from '../canvas-font.js';
 
 export interface GridInput {
     model: TableModel;
@@ -501,7 +502,7 @@ export function thumbHtml(value: Pick<CellValue, 'thumb' | 'thumbState'>, col: C
         return waitingTileHtml('failed', { tag: 'span', cls: 'tv-thumb', px: 0, glyph: 11, attrs: ` role="img" aria-label="${label}"` });
     }
     const img = !value.thumb ? ''
-        : isPoolRef(value.thumb) ? `<img ${imgSrcAttr(value.thumb)} loading="lazy" decoding="async" alt="">`
+        : isPoolRef(value.thumb) ? `<img ${imgSrcAttr(smallPhoto(value.thumb))} loading="lazy" decoding="async" alt="">`
             : `<img src="${esc(thumbUrl(value.thumb))}" loading="lazy" decoding="async" alt="">`;
     return `<button type="button" class="tv-thumb" tabindex="-1" aria-label="${label}"${imgStateAttr(st === 'failed' ? 'none' : st ?? 'none')}>${img}</button>`;
 }
@@ -1738,7 +1739,7 @@ export class TableGrid {
         const ctx = this.measureCtx;
         if (!ctx) return input.widths[i];
         const sample = this.body.querySelector<HTMLElement>(`.tv-row [aria-colindex="${i + 1}"] .tv-cell-text`);
-        ctx.font = getComputedStyle(sample ?? this.el).font;
+        ctx.font = canvasFont(getComputedStyle(sample ?? this.el));
         const from = this.drawnRange().start;
         let max = 0;
         for (let r = from; r < Math.min(this.lines.length, from + FIT_ROWS); r++) {
@@ -1747,7 +1748,7 @@ export class TableGrid {
         }
         const headText = this.headRow.querySelector<HTMLElement>(`[data-col="${col.id}"] .tv-cell-text`);
         if (headText) {
-            ctx.font = getComputedStyle(headText).font;
+            ctx.font = canvasFont(getComputedStyle(headText));
             max = Math.max(max, ctx.measureText(columnLabel(col)).width / 2 + 8);
         }
         // Padding on both sides, the sort mark and the ▾.

@@ -381,6 +381,11 @@ export interface LifeChartCtx {
     mode: 'app' | 'file' | 'print' | 'book';
     /** The chart's width in px (app; from a ResizeObserver; the book's column). Default 680. */
     width?: number;
+    /**
+     * The years at the chart's two edges (the Timeline's open row, spec 128 §1):
+     * the chart drawn in the axis' scale, no margin, no axis of years, no legend.
+     */
+    axis?: { from: number; to: number };
 }
 
 /** Widths of the saved file's two sets: desktop column and a phone (100vw − 32 at 375). */
@@ -413,7 +418,7 @@ export function lifeChartHtml(input: LifeChartInput | null, ctx: LifeChartCtx): 
     if (!input) return '';
     const S = getStringsForLang(ctx.lang);
     const C = S.personPage.chart;
-    const legend = legendHtml(input, S);
+    const legend = ctx.axis ? '' : legendHtml(input, S);
     if (ctx.mode === 'app' || ctx.mode === 'print') {
         const w = Math.max(240, ctx.width ?? CHART_WIDE);
         return `<div class="pp-chart" role="group" aria-label="${esc(C.aria)}">`
@@ -431,7 +436,10 @@ const P = (n: number): string => `${(Math.round(n * 100) / 100).toString()}%`;
 export function chartSet(input: LifeChartInput, S: CS, ctx: LifeChartCtx, W: number, narrow: boolean): string {
     const C = S.personPage.chart;
     const span = input.end - input.start;
-    const xpx = (y: number): number => 8 + ((Math.min(Math.max(y, input.start), input.end) - input.start) / span) * (W - 16);
+    const axis = ctx.axis && ctx.axis.to > ctx.axis.from ? ctx.axis : null;
+    const xpx = axis
+        ? (y: number): number => ((Math.min(Math.max(y, input.start), input.end) - axis.from) / (axis.to - axis.from)) * W
+        : (y: number): number => 8 + ((Math.min(Math.max(y, input.start), input.end) - input.start) / span) * (W - 16);
     const x = (y: number): string => P((xpx(y) / W) * 100);
     const wpx = (a: number, b: number): number => Math.max(0, xpx(b) - xpx(a));
     const wpc = (a: number, b: number): string => P((wpx(a, b) / W) * 100);
@@ -508,7 +516,8 @@ export function chartSet(input: LifeChartInput, S: CS, ctx: LifeChartCtx, W: num
     // Partners and children alongside.
     for (const l of input.lines) rows.push(lineRow(l, input, S, xpx, x, wpc, W, narrow));
 
-    // Axis of years.
+    // Axis of years (on the Timeline its own axis is above).
+    if (axis) return rows.join('');
     const step = [1, 2, 5, 10, 20, 25, 50, 100].find(s => wpx(input.start, input.start + s) >= (narrow ? 44 : 40)) ?? 100;
     const ticks: number[] = [];
     for (let y = Math.ceil(input.start / step) * step; y <= input.end; y += step) ticks.push(y);
@@ -769,20 +778,76 @@ export function historyLabelLanes(glyphs: readonly Pick<ChartHistGlyph, 'x' | 'l
     });
 }
 
+/** Lines of the history's period bars (1. 12. 2026): at most this many, wide and narrow; more bars share the last ones, unlabelled. */
+const HIST_BAR_LANES = 4;
+const HIST_BAR_LANES_NARROW = 3;
+/** A period bar's height, the room between two lines of bars, and a bar label's line above its bar (px). */
+const HIST_BAR_H = 6;
+const HIST_BAR_GAP = 3;
+const HIST_BAR_LABEL = 14;
+
+/**
+ * The lines of the history's period bars (1. 12. 2026, Milan: several periods
+ * starting in one year wrote their labels over each other): left to right, a
+ * bar goes on the first line where the previous bar ended at least 2 px
+ * before it; with no such line a new one opens, up to `max`; past that the bar
+ * shares the line that frees up first and is `crowded` (drawn, never labelled).
+ * `spans`: the bars' [left, right] in px, any order; the result in that order.
+ */
+export function historyBarLanes(spans: readonly (readonly [number, number])[], max: number): { lane: number; crowded: boolean }[] {
+    const order = spans.map((s, i) => ({ s, i })).sort((a, b) => a.s[0] - b.s[0] || (b.s[1] - b.s[0]) - (a.s[1] - a.s[0]) || a.i - b.i);
+    const ends: number[] = [];
+    const out: { lane: number; crowded: boolean }[] = spans.map(() => ({ lane: 0, crowded: false }));
+    for (const { s, i } of order) {
+        let lane = ends.findIndex(e => s[0] >= e + 2);
+        let crowded = false;
+        if (lane < 0 && ends.length < Math.max(1, max)) { lane = ends.length; ends.push(-Infinity); }
+        if (lane < 0) {
+            crowded = true;
+            lane = ends.reduce((best, e, k) => (e < ends[best] ? k : best), 0);
+        }
+        ends[lane] = Math.max(ends[lane], s[1]);
+        out[i] = { lane, crowded };
+    }
+    return out;
+}
+
+/**
+ * Where the lines of bars go (px from the history row's top, the first line at
+ * 0 right above the glyphs, the others upwards) and the room they take above
+ * the row: a line with a label takes the label's line above its bar too.
+ */
+export function historyBarTops(labelled: readonly boolean[]): { tops: number[]; above: number } {
+    const tops: number[] = [];
+    let top = 0;
+    let reach = 0;
+    labelled.forEach((l, k) => {
+        if (k > 0) top = reach - HIST_BAR_GAP - HIST_BAR_H;
+        tops.push(top);
+        reach = l ? top - HIST_BAR_LABEL : top;
+    });
+    return { tops, above: Math.max(0, -reach) };
+}
+
 function historyRow(items: readonly ChartHistory[], S: CS, xpx: (y: number) => number, x: (y: number) => string,
     wpc: (a: number, b: number) => string, narrow: boolean, W: number): string {
     let html = '';
-    // Events of more years: a 6 px bar on a line of its own at the top, its label above it only when it fits (wide).
+    // Events of more years: 6 px bars in lines of their own at the top (periods at the same time one above the other),
+    // a label above its bar only when it fits within the bar (wide sets; clipped to the bar, never over a neighbour).
     const bars = items.filter(i => i.to !== undefined && i.to - i.from > 1);
-    let barLabels = false;
     const kinds = S.history.kinds as Record<string, string>;
-    for (const h of bars) {
-        const label = narrow ? '' : (kinds[h.kind] ?? h.kind);
-        const fits = !!label && xpx(h.to! + 1) - xpx(h.from) >= label.length * HIST_CH_PX + 4;
-        if (fits) barLabels = true;
-        html += `<a class="pp-ch-hbar" href="#${h.anchor}" data-pp-osa="${h.anchor}" style="left:${x(h.from)};width:${wpc(h.from, h.to! + 1)}" title="${esc(`${h.from}–${h.to} ${h.text}`)}">`
-            + `${fits ? `<span class="pp-ch-hbl" aria-hidden="true">${esc(label)}</span>` : ''}</a>`;
-    }
+    const lanes = historyBarLanes(bars.map(h => [xpx(h.from), xpx(h.to! + 1)] as const), narrow ? HIST_BAR_LANES_NARROW : HIST_BAR_LANES);
+    const labels = bars.map((h, i) => {
+        const label = narrow || lanes[i].crowded ? '' : (kinds[h.kind] ?? h.kind);
+        return !!label && xpx(h.to! + 1) - xpx(h.from) >= label.length * HIST_CH_PX + 4 ? label : '';
+    });
+    const laneCount = lanes.reduce((n, l) => Math.max(n, l.lane + 1), 0);
+    const { tops, above } = historyBarTops(Array.from({ length: laneCount }, (_, k) => lanes.some((l, i) => l.lane === k && !!labels[i])));
+    bars.forEach((h, i) => {
+        const top = tops[lanes[i].lane];
+        html += `<a class="pp-ch-hbar" href="#${h.anchor}" data-pp-osa="${h.anchor}" style="left:${x(h.from)};width:${wpc(h.from, h.to! + 1)}${top ? `;top:${top}px` : ''}" title="${esc(`${h.from}–${h.to} ${h.text}`)}">`
+            + `${labels[i] ? `<span class="pp-ch-hbl" aria-hidden="true">${esc(labels[i])}</span>` : ''}</a>`;
+    });
     // Point events: a glyph a year, near ones clustered with the count; their labels in two lines (wide only).
     const glyphs = historyGlyphs(items, S, xpx, narrow ? HIST_CLUSTER_PX_NARROW : HIST_CLUSTER_PX);
     const pc = (n: number): string => `${(Math.round((n / W) * 10000) / 100).toString()}%`;
@@ -803,10 +868,12 @@ function historyRow(items: readonly ChartHistory[], S: CS, xpx: (y: number) => n
         historyLabelLanes(glyphs, W).forEach((l, i) => {
             if (!l) return;
             const g = glyphs[i];
-            html += `<span class="pp-ch-hl${g.cluster ? ' pp-ch-hl--c' : ''}" aria-hidden="true" style="left:${pc(l.left)};top:${HIST_LANES[l.lane]}px">${esc(g.label)}</span>`;
+            // At most its reserved width (+4 px of the 6 free): a font wider than the estimate clips the label, never
+            // writes it over the next one; in percent, so a file's column of another width keeps the room in proportion.
+            html += `<span class="pp-ch-hl${g.cluster ? ' pp-ch-hl--c' : ''}" aria-hidden="true" style="left:${pc(l.left)};top:${HIST_LANES[l.lane]}px;max-width:${pc(l.width + 4)}">${esc(g.label)}</span>`;
         });
     }
-    return `<div class="pp-ch-row pp-ch-hist${narrow ? ' pp-ch-hist--n' : ''}${barLabels ? ' pp-ch-hist--bl' : ''}">${html}</div>`;
+    return `<div class="pp-ch-row pp-ch-hist${narrow ? ' pp-ch-hist--n' : ''}"${above ? ` style="margin-top:${above}px"` : ''}>${html}</div>`;
 }
 
 function legendHtml(input: LifeChartInput, S: CS): string {

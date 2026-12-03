@@ -99,6 +99,24 @@ test('GEDCOM for sharing: the protected file carries its mark', async ({ page })
     expect(ged).toContain('Orvald');
 });
 
+test('GEDCOM "Leave out the living" (spec 151 P2): the check under the modes, then a file without the living', async ({ page }) => {
+    await page.clock.setFixedTime(new Date('2026-06-15T12:00:00Z'));
+    await openApp(page);
+    await seedFamily(page);
+    const pwd = await openExport(page, 'gedcom');
+    const count = pwd.locator('#export-privacy-section .pv-count');
+    await expect(count).toHaveText('The output includes 1 living person: Initials + birth year');
+    await pwd.locator('#export-privacy-section input[value="omit"]').check();
+    await expect(count).toHaveText('1 living person left out');
+    const [download] = await Promise.all([page.waitForEvent('download'), pwd.locator('#export-submit-btn').click()]);
+    const ged = readFileSync((await download.path())!, 'utf-8');
+    expect(ged).toContain('1 _STROM_PRIVACY omit\n2 _LIVING 1\n');
+    expect(ged).not.toContain('Ysolde');
+    expect(ged).not.toContain('Living person');
+    expect(ged.match(/^0 @[^@]+@ INDI$/gm)).toHaveLength(1);
+    expect(ged).toContain('Orvald');
+});
+
 test('a tree without living people: one sentence instead of the choice, no sentence of an output for oneself', async ({ page }) => {
     await page.clock.setFixedTime(new Date('2026-06-15T12:00:00Z'));
     await openApp(page);
@@ -110,5 +128,35 @@ test('a tree without living people: one sentence instead of the choice, no sente
         await expect(block.locator('input[type="radio"]')).toHaveCount(0);
         await expect(block.locator('.pv-self')).toHaveCount(0);
         await page.evaluate(() => window.Strom.UI.closeExportPasswordDialog());
+    }
+});
+
+test('Book and pages: the count line says the living of the chosen scope, not of the tree (spec 151 P2.5)', async ({ page }) => {
+    await page.clock.setFixedTime(new Date('2026-06-15T12:00:00Z'));
+    await openApp(page);
+    await page.evaluate(async () => {
+        const base = { isPlaceholder: false, partnerships: [] as string[], parentIds: [] as string[], childIds: [] as string[] };
+        const persons: Record<string, unknown> = {
+            d1: { ...base, id: 'd1', firstName: 'Orvald', lastName: 'Quenby', gender: 'male', birthDate: '1900', deathDate: '1970', partnerships: ['u1'], childIds: ['l1'] },
+            d2: { ...base, id: 'd2', firstName: 'Merrin', lastName: 'Quenby', gender: 'female', birthDate: '1905', deathDate: '1980', partnerships: ['u1'], childIds: ['l1'] },
+            l1: { ...base, id: 'l1', firstName: 'Ysolde', lastName: 'Quenby', gender: 'female', birthDate: '1944', parentIds: ['d1', 'd2'] },
+        };
+        const partnerships = { u1: { id: 'u1', person1Id: 'd1', person2Id: 'd2', childIds: ['l1'], status: 'married' } };
+        await window.Strom.DataManager.importAsNewTree({ persons, partnerships } as never, 'Quenby');
+        await window.Strom.TreeRenderer.setFocus('d1' as never);
+    });
+    for (const output of ['book', 'pages'] as const) {
+        await page.evaluate((o) => window.Strom.UI.showBookDialog(o), output);
+        const dialog = page.locator('#book-modal');
+        await expect(dialog).toBeVisible();
+        const count = dialog.locator('.pv[data-pv-name="book-privacy"] .pv-count');
+        await dialog.locator('.book-kind[data-kind="tree"]').click();
+        await expect(count).toContainText('1 living person');
+        await dialog.locator('.book-kind[data-kind="ancestors"]').click();
+        await expect(count).toContainText('0 living people');
+        await dialog.locator('.book-kind[data-kind="descendants"]').click();
+        await expect(count).toContainText('1 living person');
+        await page.keyboard.press('Escape');
+        await expect(dialog).toBeHidden();
     }
 });

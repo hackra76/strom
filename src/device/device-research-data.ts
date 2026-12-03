@@ -45,6 +45,8 @@ export interface DeviceResearchFeatures {
     findsPerson: boolean;
     /** A Sent takes the day it went out, and a sent item's day is changed (`waiting.sentDay`, spec 149). */
     sentDay?: boolean;
+    /** A run ended at once (`runs/stop {finish}`, feature `run.finish`, spec 157 K3.3). */
+    runFinish?: boolean;
 }
 
 /** The features of a `/status` (its `features`, or the list itself); anything else: none. */
@@ -58,6 +60,7 @@ export function deviceResearchFeatures(statusOrFeatures: unknown): DeviceResearc
         finds,
         findsPerson: finds && has.has(FINDS_PERSON_FEATURE),
         ...(has.has(WAITING_SENT_DAY_FEATURE) ? { sentDay: true } : {}),
+        ...(has.has('run.finish') ? { runFinish: true } : {}),
     };
 }
 
@@ -607,7 +610,7 @@ export async function readDeviceResearchFeatures(treeId: string, signal?: AbortS
     const status = await readJson('status', treeId, signal);
     // What the gateway lets this device decide (spec 094 §6): the screen draws its actions before the tree is here.
     const device = asRecord(asRecord(status)?.device);
-    if (device) noteResearchDeviceActions(device.actions, device.others);
+    if (device) noteResearchDeviceActions(device.actions, device.others, asRecord(status)?.features);
     return deviceResearchFeatures(status);
 }
 

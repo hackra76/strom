@@ -23,6 +23,8 @@ export const TREE_SECTIONS: readonly PrefKey[] = ['waiting', 'directions', 'know
 /**
  * The sections the line "…: once the research is on." names: those only the
  * bridge fills, in the user's order, without the hidden ones (none: no line).
+ * The Diary (`changes`, spec 142 §17) is one of them: its view Changes comes
+ * from the bridge for any research.
  */
 export function afterTurnOnKeys(order: readonly PrefKey[], prefs: Readonly<SectionPrefs>): PrefKey[] {
     return order.filter(k => BRIDGE_ONLY_SECTIONS.includes(k) && prefs[k] !== 'hidden');

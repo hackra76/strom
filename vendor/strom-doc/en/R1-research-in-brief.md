@@ -44,6 +44,7 @@ work and the condition set by a person allows it (for example the pace of the we
   [R7.8](R7-when-the-agent-works.md#R7.8).
 - In detail: [R7](R7-when-the-agent-works.md).
 - Where the agent is talked to (the terminal, the Claude or ChatGPT app) and what strom watches where: [R12](R12-where-the-agent-works.md).
+- What the sessions found day by day and what stays open: `strom diary` ([R1.11](#R1.11)).
 
 <!-- zdroj: research:src/commands/run.ts · assets/method/core.md „The time is strom's to say“ -->
 
@@ -127,11 +128,18 @@ glossary and the text.
   - it works outside a research and in a Strom archive too, and writes nothing.
 - **Method only:** to a person's question how or why Strom does something, the agent answers from `strom doc`: with
   the number of the rule and with the link that `strom doc` prints.
-- **Controls:** terminal: `strom doc`, `strom doc R2.3`, `strom doc hypothesis --lang en`, `--json`. The help for
+- **From research 1.40.0:** `strom doc <code>` explains a message of strom by its code (as `--json` gives it in the
+  field `code`): what the message says, what to do, and its rules in this
+  documentation ("Its rules in How Strom works:"). The rules are those strom assigned to the message (for example
+  [R14.1](R14-seal-and-integrity.md#R14.1) to the messages about a tree changed outside strom and a seal with another key) and those whose text names
+  the code. `--json` gives the code, the message, the advice and the rules.
+- **Controls:** terminal: `strom doc`, `strom doc R2.3`, `strom doc hypothesis --lang en`,
+  `strom doc <code>`, `--json`. The help for
   a person (`strom help --human`) ends with a pointer to `strom doc`. The app has the same documentation in **How
   Strom works** ([A1.7](A1-the-app-in-brief.md#A1.7)).
-- **Since:** research 1.28.0
+- **Since:** research 1.28.0; a message by its code research 1.40.0
 
+<!-- zdroj: research:402a0af7, a7318b03 src/core/doc.ts CODE_RULES (tree.changed-outside→R14.1, tree.git-damaged→R14.1, tree.index-leftovers→R14, seal.other-key→R14.1, tree.history-reverted→R14.1.1; pravidla, jejichž text kód jmenuje) · src/commands/doc.ts (kód: message, hint, rules; --json) · assets/lang/cs.json ui.docs.code, ui.docs.code.rules · strom help doc (97f24e5a) · CHANGELOG.cs.md výzkumu 1.40.0 „Nápověda Stromu v rozhovoru“ -->
 <!-- zdroj: research:src/commands/doc.ts (SEARCH_ROWS=10, --limit, ui.docs.fallback, docUrl) · src/core/doc.ts · assets/strom-doc/ (PIN) · src/agents/files.ts:188 "answer from `strom doc`" · src/cli/help.ts (help --human, poslední řádek) · CHANGELOG.cs.md 1.28.0 · commity 314ab218, 4acfb170 -->
 
 <a id="R1.9"></a>
@@ -262,3 +270,128 @@ clear what is a choice, what is text and what is a command to copy. The shape ca
 - **Since:** research 1.38.0
 
 <!-- zdroj: research:0a1e3780, a9b88a54, ccb2942f, 99d46a56 src/cli/screen.ts (Role, SGR key 1, crumb 2, crumbLast 1, heading 1, dim 2, command 36, ok 32, err 31; MAX_WIDTH 100, MIN_WIDTH 60, widthOf; oldConsole, asciiMarks ✓→+ ✗→x; terminalStyle: tty, NO_COLOR, FORCE_COLOR 0/false, TERM dumb, agent; commandLine „$ “; optionLines LABEL_MAX 40; crumbLine CRUMB_MAX 32) · src/cli/context.ts choose (ui.choose.enter, details → [?] ui.details) · cs.json ui.choose.enter, ui.details · test/fixtures/screens/menu-cs-80.txt, waiting-cs-80.txt · CHANGELOG.cs.md 1.38.0 „Přehlednější menu v terminálu“ · dirigent:spec/144 K1–K4, K7 -->
+
+<a id="R1.11"></a>
+## R1.11 The research diary: `strom diary`
+
+`strom diary` shows day by day, the newest on top, what the research worked on: where it looked, what it found and
+what stays open. It is made only of what the research already has written down (the sessions, their searches and the
+log of changes): no AI, it writes nothing and costs nothing.
+
+- **Day:**
+  - the first line: the date, the number of sessions, tasks done and put aside, new people and new facts; when the
+    sessions gave their cost, the day's cost too ("+" when some session did not give it);
+  - below it two to four sentences: whom the work was about (for a session without a task, the person of its line;
+    when nobody, "Sessions without a task about one person: n."), what was found (the new people and the first three
+    new facts) or "Nothing new was found.", what was searched in vain and what stays open (the next step of the last
+    session of each line whose task is not done, at most two, and how many sessions wait for scans). A sentence names
+    at most three names, the rest as a count ("and n more").
+- **Session:** under the day each one on its own, by line and then by time:
+  - the time of its start and end, the line (for a session without a line, for example in an older research, "no
+    line"), the session's cost when it gave one;
+  - the task in plain words, not just its number, and how it ended: **done**, **put aside**, **waiting**, **goes on
+    next time**, **dropped**, **in progress**;
+  - each search: the question, the book with its archive, the images and how it ended (**found**, **nothing found**,
+    **partly found**, **inconclusive**);
+  - the people the session added to the tree, with their years ("Added to the tree: …"), and new facts with date,
+    place and level of certainty; at most five facts, the rest as a count;
+  - the result: **found**, **waits for a scan** (the task waits for scans) or **not found**; none for a session
+    without searches and without a find. A session that searched is **found** only when at least one search ended
+    with a find, also a partial one (or it wrote a find at a house); otherwise **not found**, even when it added
+    people (say a session continued later). A session without searches is **found** with a new person or a new
+    fact. **From research 1.40.0**; before, every new person or fact made the result **found** and the line of
+    people read "New people: …";
+  - the session's summary whole, not shortened; a session that ended without a summary has "Interrupted, nothing
+    written.", a running one "Still going on.";
+  - the next step.
+- **Only in `--json` and for the app** (the terminal listing does not have them):
+  - at a new fact, where it was found: the source, book, archive, folio and image. A family's fact names both
+    partners. A fact of a person later merged into another stands at the person it was merged into;
+  - at a task still waiting, what it waits for: images (the book and which images), a reply to a letter (to whom),
+    an answer from the family, a website, a check, permission, the agent's browser or something else;
+  - the sources and stories the session added (for a story its title, draft or final, and whom it is about), and
+    their counts at the day.
+- **Period:** `--from <YYYY-MM-DD>` is the first day of a period ending with the day `--day`; instead of `--days`,
+  not both at once. A period has at most 366 days. `--brief` gives only the days' counts, people, facts and
+  searches, without the day's sentences, summaries, next steps and the searches' findings: for a long period.
+- **Search in the whole research:** `strom diary --search <text>` searches regardless of the day and the line:
+  - it finds only people, facts, searches and tasks that an agent's session added or worked on; not imports and
+    edits by hand;
+  - a person by name; a fact by its kind, date, value, place, house number, description, cause, cited source, book
+    and archive (a person's name only together with a word of the fact; a name alone finds the person); a search by
+    its question, book, places and surnames; a task by its text and books;
+  - every word has to match, regardless of capitals and diacritics. The text has 1–200 characters and at least one
+    letter or digit;
+  - a match's row: day · kind (**person**, **fact**, **searched**, **task**): text, for a person its number. Newest
+    on top, at most 50 ("Only the newest 50 shown: more words narrow the search."); nothing: "Nothing found in the
+    sessions of the research."
+- **Bridge for the app:** the diary of a day or of at most 31 days back, a from–to period of at most 92 days at
+  once and the brief form like `--brief`; the search in the whole research like `--search`. The log of changes for
+  the period chosen (the view **Changes**, [S4.1.9](S4-research-from-the-app.md#S4.1.9)) gives at most the 500
+  newest changes and says when the period has more. A research without an agent offers neither the diary nor the
+  search.
+- **Limits:**
+  - a day is a day on this computer's clock. A session over midnight belongs to the day it started; its records from
+    the following days count for at most 2 days;
+  - only the records of the days asked for are read, so a research of thousands of sessions answers for one day as
+    fast as a small one;
+  - days without a session are left out. When none of the days has a session, it says so ("No session on ….") and
+    shows the last day with work together with the command that lists it (`strom diary --day 2026-11-18`);
+  - a Strom archive ([R7.8](R7-when-the-agent-works.md#R7.8)) keeps no diary: the command says that the data come
+    from the Strom app;
+  - the texts are in the research's language (`--lang` another); `--json` gives the same with the records' numbers
+    for a program and the Strom app.
+- **Controls:** terminal: `strom diary` (today); `--day <YYYY-MM-DD|today|yesterday>` the last day shown (default
+  today); `--days <n>` how many days back from it (default 1, at most 366); `--line <G…>` only the sessions of one
+  line; `--from <YYYY-MM-DD>`; `--brief`; `--search <text>`; `--json`. The command is in the help for a person
+  (`strom help --human`). In the research's menu it is the last item of "Look through the family tree: …": "The
+  research diary (what was worked on, day by day)" shows today like `strom diary`; in a Strom archive it is not
+  there. App: the section **Diary** in the **Research overview** ([S4.1.9](S4-research-from-the-app.md#S4.1.9)).
+- **Since:** research 1.39.0
+- **From research 1.40.0 (houses, [S10](S10-houses.md)):**
+  - at a session the row "Houses: …": the houses of its task (also the town skeleton) and the houses it wrote to,
+    with the house's name (its own name, otherwise the town and the number) and the record number `A…`;
+  - below it "Of the houses:" the house's items the session wrote, with their kind: **house number**, **on the map**,
+    **holder**, **resident**, **event**, **look**, **map**, **only in a reading room**, **not known**, **gone
+    through**, **by hand**, at a town **picture** and **field name**; at an event the date, at an item with a source
+    the book and folio. At most five items, the rest as a count;
+  - a house's item is a find, except **gone through**, **not known** and **by hand**: a session with such a find has
+    the result **found**, a session with only the other items **not found**;
+  - the day's first line has "houses: n"; the sentence about the finds names the houses with a find ("of houses (n):
+    …"), after the people;
+  - `--search` also finds a house: by its name, town, numbers (also earlier ones) and the words of its items, only
+    a house an agent's session wrote to or whose task it worked on. The match's row **house**: the house's name and
+    its number `A…`;
+  - `--json` and the bridge give the same to the Strom app (at an item also the web address it cites).
+
+<!-- zdroj: research:6d54d6b5, 90cd53ea src/commands/diary.ts (MAX_DAYS 366, FACTS 5, --day today|yesterday|YYYY-MM-DD, --days, --line resolveResearch, actsAsArchive → ui.diary.archive, ui.diary.none.day/none.days, ui.diary.last; cost „+“ costPartial) · src/core/diary.ts (localDay, session.start ve dni = jeho den, AFTER_MS 2 dny, OpsReader jen složky dnů, lineOf: vlastní linie nebo linie úkolu, OUTCOME_OPS, result found|waiting-images|not-found|none, interrupted, about: úkol nebo focus linie, daySummary NAMES 3, vain cut 80, next cut 140 nejvýš 2, images; lastWorkDay; diaryAsked DIARY_DAYS_MAX 31) · src/cli/help.ts HUMAN_COMMANDS diary · cs.json ui.diary.*, ui.help.cmd.diary · CHANGELOG.cs.md 1.39.0 „Deník výzkumu“ · dirigent:spec/142 K1.1–K1.5 · research:04be7cd0, 163bab5b, 9a619ca4 src/core/diary.ts (DiaryWhere source, book, archive, folio, image; DiaryFact partners; liveOwner sloučení; task.awaits kind images|letter|family|web|check|permission|other|browser, book, pages, to; sources, stories title status about; briefDay; daysBetween; diaryAsked DIARY_DAYS_MAX 31, DIARY_RANGE_MAX 92 ?from ?to ?brief) · src/commands/diary.ts (--from s --days ne, MAX_DAYS 366; --brief; --search DIARY_SEARCH_LONGEST 200; entryText bez where, awaits, sources, stories) · src/core/diarysearch.ts (DIARY_SEARCH_MAX 50, searchWords foldText, jen sezení agenta, hits newest first) · src/core/live.ts GET diary/search, logPeriodAsked ?since ?until LOG_MAX 500 cut, BRIDGE_FEATURES diary.range, diary.search, log.since, AGENT_FEATURES diary, diary.range, diary.search · cs.json ui.diary.search.* · research:43899c4a src/cli/menu.ts browse (ui.browse.diary, ne v archivu) · cs.json ui.menu.browse, ui.browse.diary · CHANGELOG.cs.md 1.39.0 „Víc v deníku a hledání v něm“ · 1.40.0: research:18e7b12f src/core/diaryhouses.ts (DiaryHouse id, name diaryHouseName: vlastní jméno, jinak obec a číslo; town; DIARY_HOUSE_KINDS; housesOfTaskRecords: subject A…, housesOfTask, townRecord; houseWrites; houseFound bez passed, unknown, manual) · src/core/diary.ts entryOf (houses, houseFacts, result found s houseFound), dayOf (houses, houseFacts počty, about), daySummary ui.diary.sum.houses · src/commands/diary.ts (ui.diary.houses, ui.diary.houseFacts, FACTS 5, ui.diary.day.houses; --search dům [A…]) · src/core/diarysearch.ts (kind house: jméno, obec, čísla bez notSame, slova položek; jen sezení, které do domu zapsalo nebo pracovalo na jeho úkolu) · src/core/live.ts BRIDGE_FEATURES, AGENT_FEATURES diary.houses · cs.json ui.diary.house.kind.*, ui.diary.search.house · test/cli/diary-houses.test.ts · CHANGELOG.cs.md 1.40.0 „Domy v deníku“ · dirigent:spec/145 T11 · research:26dce6c4 src/core/diary.ts entryOf (searched: hledání found|partial; bez hledání found/persons; houseFound), cs.json ui.diary.persons · CHANGELOG.cs.md 1.40.0 „Domy a deník“ -->
+
+<a id="R1.12"></a>
+## R1.12 Strom's help in a conversation: `strom ask`
+
+`strom ask` opens a conversation with the person's own agent (on their subscription or AI credit, like `strom chat`),
+which answers as Strom's help: how to do something in the research or in the Strom app, why strom refused something,
+what a message means. It changes nothing: it explains and gives the exact command, which the person runs.
+
+- **What the agent answers from:** the documentation strom carries (`strom doc`, [R1.8](#R1.8)), the help of the
+  commands, the state of this tree and the code of exactly the installed version (the public repositories at its
+  version tag, never work in progress). When it does not know the answer, it says so and offers a report for the
+  author (`strom error`, [R13](R13-reporting-a-problem.md)). The guide for the agent: `strom guide ask`.
+- **It changes nothing:**
+  - in the conversation strom refuses every command that writes or starts work; `--dry-run` only reads, `strom doctor
+    --fix` is refused;
+  - Claude Code runs without the tools for editing files, Codex read-only;
+  - it opens also over a tree strom refuses to write into, and writes nothing into it;
+  - in the agent's desktop app (`--where app` or the setting `agent.where app`) strom does not enforce the ban on
+    writing; only the instruction to the agent applies.
+- **A message without its own way on:** at errors that do not themselves say what to do (a tree changed outside
+  strom, a damaged history, leftovers in the index, a seal with another key, a history turned back;
+  [R14](R14-seal-and-integrity.md)), strom offers under the message: "Explained also by the agent as Strom's help (it
+  only reads, changes nothing): strom ask --error <code>". It does not offer it to the agent, with `--json`, in a
+  Strom archive or after system errors.
+- **Limits:** the Strom app has no link to `strom ask` yet; the options `--app` and `--from` are prepared for it.
+- **Controls:** terminal: `strom ask`, `strom ask "Why does the app not show the whole tree?"`, `strom ask --error <code>`,
+  `--where app|terminal`, `--print` (prints the agent's command instead of starting it).
+- **Since:** research 1.40.0
+
+<!-- zdroj: research:402a0af7, a7318b03, f2180fff, afcbbc2a, 7246cd9b src/commands/start.ts ask, src/core/helpmode.ts, src/commands/delegate.ts (STROM_HELP: zápis a spuštění práce odmítnuto, --dry-run čte, doctor --fix odmítnuto; Claude Code bez nástrojů úprav, Codex read-only; agent.where app jen pokyn; strom ve stavu odmítnutí zápisu) · src/core/doc.ts UNCLEAR_ERRORS (tree.changed-outside, tree.git-damaged, tree.index-leftovers, seal.other-key, tree.history-reverted; ne agent, --json, archiv, systémové chyby) · assets/lang/cs.json ui.ask.* (ui.ask.offer) · strom help ask (97f24e5a) · strom guide ask · CHANGELOG.cs.md výzkumu 1.40.0 „Nápověda Stromu v rozhovoru“ · app:a85c48b3 bez odkazu ask (grep) -->

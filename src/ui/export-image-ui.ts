@@ -9,7 +9,7 @@ import { TreeManager } from '../tree-manager.js';
 import { TreeRenderer } from '../renderer.js';
 import { strings } from '../strings.js';
 import {
-    buildTreeSvg, computeBounds, escapeXml, PosterOptions, PosterFooterMeta, posterFooterHeight, POSTER_PADDING, PNG_SCALE,
+    buildTreeSvg, computeBounds, escapeXml, PosterOptions, PosterFooterMeta, posterFooterHeight, posterViewLabel, POSTER_PADDING, PNG_SCALE,
 } from '../export-image.js';
 import { buildFanModel, buildFanPosterSvg, fanPosterGeometry, fanLineages, FAN_SVG_TEXT_FLOOR_PX } from '../fan-chart.js';
 import { svgToPngDataUrl } from './svg-png.js';
@@ -23,7 +23,7 @@ import { buildTimelinePosterSvg, timelinePosterGeometry } from '../timeline-char
 import { uiModule } from './module.js';
 import { runBusy, activatedElement, nextPaint } from './busy.js';
 import { imagesBeforeOutput } from './output-images.js';
-import { LayoutConfig, Person, StromData, TreeSpacing, ViewMode } from '../types.js';
+import { LayoutConfig, Person, PersonId, StromData, TreeSpacing, ViewMode } from '../types.js';
 import { layoutConfigFor, personCardHeight } from '../layout-config.js';
 import { applyLivingPrivacy, PrivacyMode, protectedPersonIds } from '../privacy.js';
 import { bindPrivacyBlock, privacyBlockHtml } from './privacy-block.js';
@@ -77,13 +77,24 @@ function posterPrivacyMode(): PrivacyMode {
  * people the rule takes for living in the tree (the cards' † and marks are
  * drawn only for the others).
  */
-function posterData(): { data: StromData; living: ReadonlySet<string> } {
+function posterData(): { data: StromData; living: ReadonlySet<string>; omit: boolean } {
     const full = DataManager.getData();
     const year = new Date().getFullYear();
+    const mode = posterPrivacyMode();
+    // "Leave out the living" (spec 151 P2): a drawing keeps their places — empty
+    // cards, empty sectors, no rows — so the data keeps them nameless ("Living person").
+    const omit = mode === 'omit';
     return {
-        data: applyLivingPrivacy(full, posterPrivacyMode(), year, { keepDeceasedSources: true }),
+        data: applyLivingPrivacy(full, mode, year, { keepDeceasedSources: true, ...(omit ? { omitAsBlank: true } : {}) }),
         living: new Set<string>(protectedPersonIds(full, year)),
+        omit,
     };
+}
+
+/** The fan's kept sectors without the living (spec 151 P2): within the view's own "Hide others", else the whole tree. */
+function fanKeepWithoutLiving(data: StromData, viewKeep: ReadonlySet<PersonId> | null | undefined, living: ReadonlySet<string>): ReadonlySet<PersonId> {
+    const pool: Iterable<PersonId> = viewKeep ?? (Object.keys(data.persons) as PersonId[]);
+    return new Set([...pool].filter(id => !living.has(id)));
 }
 
 /** The people the poster of the current view prints (its cards, the fan's sectors, the timeline's rows). */
@@ -127,23 +138,29 @@ function focusNameFrom(source: StromData): string {
     return p ? shownNameOrEmpty(p) : '';
 }
 
-/** The view label (no "Prints…" prefix), given the focus name to embed. */
-function viewLabelFor(mode: ViewMode, name: string): string {
+/** The view label (no "Prints…" prefix), given the focus name to embed (null: none, the focus left out). */
+function viewLabelFor(mode: ViewMode, name: string | null): string {
     switch (mode) {
         case 'fan':
-            return TreeRenderer.getFanShape() === 'two'
-                ? strings.poster.viewFanTwoWay(name, TreeRenderer.getFanGenerations(), TreeRenderer.getFanDescGenerations())
-                : strings.poster.viewFan(name, TreeRenderer.getFanGenerations());
+            return posterViewLabel({
+                mode, fanTwoWay: TreeRenderer.getFanShape() === 'two',
+                fanGenerations: TreeRenderer.getFanGenerations(), fanDescGenerations: TreeRenderer.getFanDescGenerations(),
+            }, name);
         case 'timeline':
-            return strings.poster.viewTimeline(name);
         case 'descendants':
-            return strings.poster.viewDescendants(name);
+            return posterViewLabel({ mode }, name);
         default: {
             // The depth the poster lays out with (a shown family's generations count on screen only).
             const depth = TreeRenderer.getOutputFocusDepth();
-            return strings.poster.viewFamily(name, depth.up, depth.down);
+            return posterViewLabel({ mode: 'family', depthUp: depth.up, depthDown: depth.down }, name);
         }
     }
+}
+
+/** A living focus under "Leave out the living" (spec 151 P2): the poster names nobody in its place. */
+function focusLeftOut(living: ReadonlySet<string>, omit: boolean): boolean {
+    const id = TreeRenderer.getFocusPersonId();
+    return omit && !!id && living.has(id);
 }
 
 /**
@@ -270,13 +287,14 @@ export function treeCardDrawing(data: StromData, layout: ReturnType<typeof TreeR
  * like in the book/GEDCOM exports (audit K2: it used to export raw full names
  * of living people with no option at all).
  */
-function posterFooterMeta(mode: ViewMode, data: StromData): PosterFooterMeta {
+function posterFooterMeta(mode: ViewMode, data: StromData, focusOut = false): PosterFooterMeta {
     return {
         treeName: TreeManager.getActiveTreeMetadata()?.name,
         // Footer leaves the house — build the label from the SAME privacy-
         // filtered data as the cards, so a living focus person is not named in
-        // full in the footer while their card shows only initials (audit K2).
-        viewLabel: viewLabelFor(mode, focusNameFrom(data)),
+        // full in the footer while their card shows only initials (audit K2);
+        // a focus left out ("Leave out the living") not named at all.
+        viewLabel: viewLabelFor(mode, focusOut ? null : focusNameFrom(data)),
         dateLabel: new Date().toLocaleDateString(),
         // Wrapped within the image's width by the texts' widths in its fonts.
         measureFooterTexts: measureCardTexts,
@@ -381,14 +399,45 @@ async function posterBusy(work: () => void | Promise<void>, el: HTMLElement | nu
  */
 const posterLook = new PosterLook(() => TreeRenderer.getFanLook());
 
+/**
+ * The timeline poster's span (spec 128 §9): the whole axis or only the years
+ * the zoomed axis shows. The whole axis at each opening of the dialog, never kept.
+ */
+let posterRange: 'all' | 'slice' = 'all';
+
+/** The zoomed axis' years in whole years (null: the axis is not zoomed, or not the timeline). */
+function posterSliceYears(): { from: number; to: number } | null {
+    if (TreeRenderer.getViewMode() !== 'timeline') return null;
+    const v = TreeRenderer.getTimelineView();
+    return v ? { from: Math.round(v.from), to: Math.round(v.to) } : null;
+}
+
+/** The span's row of the dialog: shown only for a zoomed timeline, its slice's years and the chosen option's description. */
+function renderPosterRange(): void {
+    const box = document.getElementById('poster-range');
+    if (!box) return;
+    const slice = posterSliceYears();
+    box.hidden = !slice;
+    if (!slice) { posterRange = 'all'; return; }
+    const R = strings.poster.range;
+    const sliceLabel = document.getElementById('poster-range-slice');
+    if (sliceLabel) sliceLabel.textContent = R.slice(slice.from, slice.to);
+    box.querySelectorAll<HTMLInputElement>('input[name="poster-range"]').forEach(radio => {
+        radio.checked = radio.value === posterRange;
+    });
+    const desc = document.getElementById('poster-range-desc');
+    if (desc) desc.textContent = posterRange === 'slice' ? R.sliceDesc(slice.from, slice.to) : R.allDesc;
+}
+
 /** The poster of the current view; `look`: the fan's look of this output (default: the screen's). */
 /** `file`: the SVG file, read by zooming in — the fan names every sector, below the print minimum where needed (1129). */
 function buildCurrentPoster(look?: FanLook, file = false): PosterBuild | null {
     const mode = TreeRenderer.getViewMode();
     if (mode === 'map' || mode === 'table') return null; // not printable
 
-    const { data, living } = posterData();
-    const meta = posterFooterMeta(mode, data);
+    const { data, living, omit } = posterData();
+    const focusOut = focusLeftOut(living, omit);
+    const meta = posterFooterMeta(mode, data, focusOut);
 
     if (mode === 'timeline') {
         // Persons = the SAME rows the on-screen timeline draws (its scope,
@@ -396,8 +445,13 @@ function buildCurrentPoster(look?: FanLook, file = false): PosterBuild | null {
         // through the privacy-filtered data so living people are not named
         // in full (audit K2). This view: the layout's output people (no one
         // seen only through a link "linked in the view only").
-        const ids = TreeRenderer.getTimelinePersonIds({ output: true });
-        const model = computeTimelineModel(data, ids, new Date().getFullYear());
+        const shownIds = TreeRenderer.getTimelinePersonIds({ output: true });
+        // "Leave out the living" (spec 151 P2): their rows are not drawn at all.
+        const ids = omit ? [...shownIds].filter(id => !living.has(id)) : shownIds;
+        // Only the slice (spec 128 §9): the zoomed years as the model's axis, the rows all of the scope's.
+        const slice = posterRange === 'slice' ? posterSliceYears() : null;
+        const model = computeTimelineModel(data, ids, new Date().getFullYear(),
+            slice ? { axis: { minYear: slice.from, maxYear: slice.to } } : {});
         if (model.rows.length === 0) return null;
         // Poster rasterises to PNG without a CSS context, so var(--male/--female)
         // cannot resolve — read the concrete token values now (light fallback).
@@ -413,6 +467,7 @@ function buildCurrentPoster(look?: FanLook, file = false): PosterBuild | null {
             femaleColor: rootStyle.getPropertyValue('--female').trim() || '#a1706e',
             unknownColor: rootStyle.getPropertyValue('--unknown').trim() || '#857d6c',
             branches: signs ? { marker, numbered: signs.numbered, lines: signs.map as ReadonlyMap<string, BranchSet> } : null,
+            slice: !!slice,
         }, meta);
         const geom = timelinePosterGeometry(model, meta);
         return { svg, widthPx: geom.width, heightPx: geom.height, hasContent: geom.hasContent };
@@ -446,11 +501,15 @@ function buildCurrentPoster(look?: FanLook, file = false): PosterBuild | null {
         const highlight = view?.getPrintHighlight() ?? null;
         const measure = fanMeasureFor(fanStyleFont(style));
         // "Hide others" of a selection (spec 098 §11b): the sectors outside it as empty outlines, as on screen.
-        const keepOnly = TreeRenderer.getFanKeepOnly();
+        // "Leave out the living" (spec 151 P2): their sectors the same empty outlines, a living focus's
+        // centre too, and the title without its name.
+        const viewKeep = TreeRenderer.getFanKeepOnly();
+        const keepOnly = omit ? fanKeepWithoutLiving(data, viewKeep, living) : viewKeep;
         const svg = buildFanPosterSvg(model, {
             ...(rodColors ? { rodColors } : {}),
             ...(highlight ? { highlight } : {}),
             ...(keepOnly ? { keepOnly } : {}),
+            ...(focusOut ? { blankFocus: true } : {}),
             esc: escapeXml,
             editable: false,
             addParentLabel: '',
@@ -466,7 +525,7 @@ function buildCurrentPoster(look?: FanLook, file = false): PosterBuild | null {
             fontFaceCss: appFontFaceCss([...POSTER_SERIF_FACES, ...POSTER_LINE_FACES]),
         }, meta);
         const geom = fanPosterGeometry(model, meta, { colorMode, style, measure, ...(rodColors ? { rodColors } : {}), ...(highlight ? { highlight } : {}),
-            ...(keepOnly ? { keepOnly } : {}) });
+            ...(keepOnly ? { keepOnly } : {}), ...(focusOut ? { blankFocus: true } : {}) });
         return { svg, widthPx: geom.width, heightPx: geom.height, hasContent: geom.hasContent };
     }
 
@@ -479,6 +538,8 @@ function buildCurrentPoster(look?: FanLook, file = false): PosterBuild | null {
     const ids = [...layout.positions.keys()];
     const deceased = new Set<string>(ids.filter(id => !living.has(id)));
     const { drawing } = treeCardDrawing(data, layout, spacing, deceased);
+    // "Leave out the living" (spec 151 P2): their cards empty, the outline only.
+    if (omit) drawing.blankIds = new Set(ids.filter(id => living.has(id)));
     // Marriage-order pills numbered as on screen, from the unfiltered data (T13): the order only, no text.
     // The status mark and the story's fold as the cards show them (spec 066 P4 §7), from the app's own data;
     // under a living-privacy mode only for the people it leaves as they are (the deceased by the rule).
@@ -641,6 +702,9 @@ export const exportImageMethods = uiModule({
         // Spacing: only for the tree of cards (the fan and the timeline have their own layout).
         const spacingRow = document.getElementById('poster-spacing');
         if (spacingRow) spacingRow.hidden = !isTreePosterView(TreeRenderer.getViewMode());
+        // The timeline's span (spec 128 §9): only while the axis is zoomed; the whole axis at each opening.
+        posterRange = 'all';
+        renderPosterRange();
         // The fan poster's own look (spec 118 §10): from the screen at each opening, only in the fan view.
         posterLook.reset();
         dropPreview();
@@ -705,6 +769,12 @@ export const exportImageMethods = uiModule({
         foldPosterLook(!document.getElementById('poster-look')?.classList.contains('is-open'));
     },
 
+    /** The timeline poster's span (spec 128 §9): for this output only, never kept. */
+    setPosterRange(range: string): void {
+        posterRange = range === 'slice' ? 'slice' : 'all';
+        renderPosterRange();
+    },
+
     /** The export's spacing (spec 069 §4): remembered on this device at once; the screen stays as it is. */
     setPosterSpacing(spacing: string): void {
         SettingsManager.setPosterSpacing(spacing === 'dense' ? 'dense' : 'normal');
@@ -721,7 +791,8 @@ export const exportImageMethods = uiModule({
         const mode = TreeRenderer.getViewMode();
         const counts = new Map<TreeSpacing, number>();
         if (isTreePosterView(mode)) {
-            const meta = posterFooterMeta(mode, posterData().data);
+            const { data, living, omit } = posterData();
+            const meta = posterFooterMeta(mode, data, focusLeftOut(living, omit));
             const { format, orientation } = posterPaper();
             for (const spacing of ['normal', 'dense'] as const) {
                 const geom = treePosterGeometry(spacing, meta);

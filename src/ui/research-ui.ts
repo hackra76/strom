@@ -54,7 +54,7 @@ import { generalQueueCount, lineRunGroups, lineRunOf, linesWithRun, liveRuns, qu
 import { isDesktop, isMobile } from '../breakpoints.js';
 import { livePanelDrawnSections, livePanelNothingAtWork, livePanelWorkingOnly } from './live-panel-working-only.js';
 import {
-    readResearchHeader, parseLoopbackUrl, parseLiveBridge, contentFingerprint, fingerprintLike,
+    readResearchHeader, parseLoopbackUrl, parseLiveBridge, contentFingerprint, fingerprintLike, isCurrentFingerprint,
     decideResearchOpen, stabilizeIds, keepContacts, keepEventShares, keepTitles, keepMarriedSurname, keepMarriageOrder, keepSurnameVariants, keepLineageOverrides, researchHasTitles, withResearchTitles, TITLES_FEATURE, carryOverMedia, carryOverUnknownPartners, sanitizeLiveStatus, sanitizeLiveChange,
     sanitizeLiveEnd, sanitizeWorking, WORKING_HELPS_FEATURE, WORKING_SAVING_FEATURE, holdsSaid, researchFamilyPartners, workingWithFamilyPersons, parseEventData, extractChangedRefs, personsByRefs,
     humanizeChange, isGedcomFileName, isSafariBrowser,
@@ -74,7 +74,8 @@ import { showcaseQueueActions } from './sample-why.js';
 import { inShowcase, researchNow, researchShowcaseShown, showcaseActionOfLink, showcaseActionOfUrl, showcaseWhy, parseShowcaseBridge } from '../research-link.js';
 import { showcaseEventSource } from '../showcase-bridge.js';
 import { deviceEventSource, isDeviceTunnelled } from '../device/device-bridge.js';
-import { withAppVersion, researchGedcomTitles, researchSendsReadings, researchSendsSourceFields, researchMediaOut, NO_MEDIA_FEATURES, type ResearchMediaOut, TitlesInGedcom, changeKind, changeAdds, sanitizeLiveLog, sourceIdsByRef, findSourceTitle, lineNewerThanLoaded, textKind, textPersonRefs, textWithoutRefs, LiveChangeKind, LiveLogEntry, LiveCommitAdds, LiveRecent, waitingAnswerPlace, booksOn, waitingGainOn } from '../research-link.js';
+import { withAppVersion, researchGedcomTitles, researchSendsReadings, researchSendsSourceFields, researchMediaOut, NO_MEDIA_FEATURES, type ResearchMediaOut, TitlesInGedcom, changeKind, changeAdds, sanitizeLiveLog, sourceIdsByRef, findSourceTitle, lineNewerThanLoaded, textKind, textPersonRefs, textWithoutRefs, LiveChangeKind, LiveLogEntry, LiveCommitAdds, LiveRecent, waitingAnswerPlace, booksOn, waitingGainOn, LOG_SINCE_FEATURE } from '../research-link.js';
+import { logPeriod, periodSpan } from '../research-period-log.js';
 import { overviewChanged, overviewInWindow } from '../windows/overview-window.js';
 import { AGENT_DONE_MS, AGENT_DONE_FADE_MS, ResearchCardInfo, setResearchCardInfoProvider } from '../card-signals.js';
 import {
@@ -84,7 +85,7 @@ import {
 import { iconSvg } from '../icons.js';
 import { queueHoldText, waitsText, workingHoldText } from '../research-holds.js';
 import {
-    branchName, focusQueueMoved, personByRefn, queueBranchFilter, queueNextFor, queueNextOffered, queueRowFlash, queueWhyText, setQueueBranchFilter, taskMenuOrders, taskOrderOffered,
+    branchName, focusQueueMoved, personByRefn, queueBranchFilter, queueNextFor, queueNextOffered, queueRowFlash, queueWhyText, setQueueBranchFilter, taskMenuOrders, taskOrderOffered, taskStateOffered,
     taskProblemBox, waitBranchText, workingWhyText,
 } from './research-offline-ui.js';
 import { drawRowMoreBusy } from './row-busy.js';
@@ -139,7 +140,7 @@ import { BRIDGE_ANSWER_MS } from '../bridge-ask.js';
 import { bridgeGivesEtag, bridgeGivesImagesByHash, bridgeGivesStale, staleTreeUrl, storedTreeEtag, treeAsksAppMedia, treeFamilyPartners, treeFileState, treeReplyEtag, treeReplyHeads, treeReplyImages, TREE_GED_TIMEOUT_MS, type TreeReplyHeads } from '../research-tree-file.js';
 import { addHeldImages, findImageRefs, findNamedFileShas, forgetHeldImages, heldImageIds, imagesUrlOf, internHeldImages, refTreeUrl, resolveHeldImageRefs, resolveImageRefs, sha256Hex, type ImageRef, type ImageResolveDeps } from '../research-image-refs.js';
 import { imageIdsBySha, imageMetaOf } from '../image-meta.js';
-import { pooledIds } from '../media-pool.js';
+import { arrivedPoolIds, poolArrivedImages, pooledIds } from '../media-pool.js';
 import { POOL_REF, poolIdOf } from '../image-ref.js';
 import { onImagesInterned } from '../image-intern.js';
 import { registerMemoryImages } from '../pool-memory.js';
@@ -154,6 +155,7 @@ import { localIsoDay } from '../import-origin.js';
 import { deviceClient, type DeviceClient } from '../device-client.js';
 import { otherDeviceWords, sendSourceWords } from '../conflict-devices.js';
 import { importAskWho } from '../research-import-ask.js';
+import { noteLastFollowed } from '../live-last-followed.js';
 
 /** What a research open needs to know from the file (or the bridge). */
 export interface ResearchSource {
@@ -397,6 +399,11 @@ export interface LiveSession {
     overview: boolean;
     /** The changes come from the research's own history (/log), not only from following. */
     logged: boolean;
+    /**
+     * The last /log held the research's whole history (fewer commits than it gives, every line kept): every
+     * day is in `changes`. Else a day older than the oldest change kept is read of the period (spec 142 D4).
+     */
+    logWhole?: boolean;
     changes: LiveChangeItem[];
     /** Every commit seen (also those with nothing to show), newest first. */
     adds: LiveAdds[];
@@ -459,12 +466,37 @@ function lostGraceMs(): number {
 }
 /** After the bridge said another one comes up on its address: so long its silence shows no loss. */
 const BACK_QUIET_MS = 15000;
+/**
+ * The app's windows all hidden this long close the event stream to the research's bridge (K063): an open
+ * stream keeps the bridge at work (git every tick). One seen again (this tab, or a satellite: the overview's
+ * window, a section's, a view's, all drawn from this window's state) opens it again; its hello, the /log and a
+ * new tree.ged bring what happened meanwhile.
+ */
+const HIDDEN_PARK_MS = 5 * 60_000;
+/** Runs while this tab is hidden, until HIDDEN_PARK_MS after the last moment a window of the app was seen. */
+let hiddenParkTimer: ReturnType<typeof setTimeout> | null = null;
+/** Since when this tab is hidden (null: seen). */
+let mainHiddenAt: number | null = null;
+/**
+ * The satellites' last moment seen (window-registry lastSeenAt; null: none said). A satellite seen says so
+ * every SEEN_SAY_MS; one gone without a word (a crash) counts as seen until its last word.
+ */
+let satellitesSeenAt: () => number | null = () => null;
+/** The tab has been hidden HIDDEN_PARK_MS: no stream to (and no reconnect of) the bridge until it is seen again. */
+let liveParked = false;
+
+/** Following of a bridge on this computer (not a gateway's device stream, not a showcase): the one a hidden tab lets rest. */
+function parksWhenHidden(s: LiveSession): boolean {
+    return !parseDeviceBridge(s.bridge.events) && !parseShowcaseBridge(s.bridge.events);
+}
 /** The first status asked after that (the new bridge starts). */
 const BACK_FIRST_MS = 500;
 /** The longest wait between two attempts while the bridge is silent. */
 const RETRY_MAX_MS = 5000;
 /** Most change lines kept while following (the overview lists them all). */
 const MAX_CHANGES = 3000;
+/** The most commits /log gives (sanitizeLiveLog's limit): fewer is the research's whole history. */
+const MAX_LOG_ENTRIES = 500;
 /** Change lines in the small panel. */
 const PANEL_CHANGES = 5;
 
@@ -585,6 +617,50 @@ export interface LiveFold {
     note?: HTMLElement;
     /** The section's own menu (right click, a long press, Menu / Shift+F10): at the pointer, or under the heading (null). */
     menu?: (head: HTMLElement, at: { x: number; y: number } | null) => void;
+    /** ⧉ "Open in a window" of an overview section (spec 161 K1.1): after the heading's control, before "?". */
+    window?: { label: string; open: () => void };
+    /**
+     * The section drawn alone in a window of its own (spec 161 §2): no heading; its title, chips, summary and "?"
+     * go to the window's head, its control stays at the top of the body.
+     */
+    alone?: (parts: LiveSectionParts) => void;
+}
+
+/** What a section's heading carries, handed to the head of a window that shows the section alone (spec 161 §2). */
+export interface LiveSectionParts {
+    title: string;
+    extra: HTMLElement[];
+    summary: HTMLElement | null;
+    help: HelpTopic | null;
+}
+
+/** ⧉ of a section's heading: the section in a window of its own (spec 161 K1.1). */
+function sectionWindowButton(w: NonNullable<LiveFold['window']>): HTMLElement {
+    const btn = el('button', 'research-overview__window live-section__window', '⧉');
+    btn.type = 'button';
+    btn.setAttribute('aria-label', strings.win.sectionOpenAria(w.label));
+    btn.title = strings.win.sectionOpen;
+    btn.onclick = () => w.open();
+    return btn;
+}
+
+/**
+ * A section in a window of its own, in its place in the overview (spec 161 §3): one button as a folded heading,
+ * "Diary is in a separate window · click brings it to the front".
+ */
+export function sectionAwayRow(key: string, title: string, focus: () => void): HTMLElement {
+    const W = strings.win;
+    const row = el('button', 'live-panel-heading live-section__head live-section__head--away');
+    row.type = 'button';
+    row.dataset.sec = key;
+    const whole = W.sectionAwayAria(title);
+    row.title = whole;
+    row.setAttribute('aria-label', whole);
+    row.appendChild(el('span', 'live-section__chevron')).setAttribute('aria-hidden', 'true');
+    row.append(el('span', 'live-section__title', title), el('span', 'live-section__away', W.sectionAway));
+    row.appendChild(el('span', 'live-section__sum live-section__away-mark', '⧉')).setAttribute('aria-hidden', 'true');
+    row.onclick = () => focus();
+    return row;
 }
 
 /**
@@ -604,7 +680,24 @@ export function liveSection(host: HTMLElement, o: {
     locked?: boolean;
     note?: HTMLElement;
     menu?: LiveFold['menu'];
+    window?: LiveFold['window'];
+    alone?: LiveFold['alone'];
 }): HTMLElement {
+    if (o.alone) {
+        // Alone in its window (spec 161 §2): the heading's parts go to the window's head; the body never folds.
+        const summary = o.summaryEl ?? (o.summary ? el('span', `live-section__sum${o.summaryCls ? ` ${o.summaryCls}` : ''}`, o.summary) : null);
+        o.alone({ title: o.title, extra: o.extra ?? [], summary, help: o.help ?? null });
+        if (o.aside) {
+            const row = el('div', 'live-section__headrow live-section__headrow--aside');
+            row.append(o.aside);
+            host.append(row);
+        }
+        if (o.note) host.append(o.note);
+        const body = el('div', 'live-section__body');
+        body.id = o.id;
+        host.append(body);
+        return body;
+    }
     const head = el('button', `live-panel-heading live-section__head${o.headCls ? ` ${o.headCls}` : ''}`);
     head.type = 'button';
     head.setAttribute('aria-expanded', String(!o.collapsed));
@@ -634,20 +727,26 @@ export function liveSection(host: HTMLElement, o: {
         head.classList.add('is-moved');
         body.classList.add('is-moved');
     }
+    // ⧉ of an overview section (spec 161 K1.1): after the control, before "?".
+    const win = o.window ? [sectionWindowButton(o.window)] : [];
     if (o.aside && o.help) {
         // The control and "?" go under the heading together when they do not fit beside it.
         const row = el('div', 'live-section__headrow live-section__headrow--m');
         const tail = el('span', 'live-section__tail');
-        tail.append(o.aside, helpMark(o.help));
+        tail.append(o.aside, ...win, helpMark(o.help));
         row.append(head, tail);
         host.append(row);
     } else if (o.aside) {
         const row = el('div', 'live-section__headrow');
-        row.append(head, o.aside);
+        row.append(head, o.aside, ...win);
         host.append(row);
     } else if (o.help) {
         const row = el('div', 'live-section__headrow live-section__headrow--help live-section__headrow--m');
-        row.append(head, helpMark(o.help));
+        row.append(head, ...win, helpMark(o.help));
+        host.append(row);
+    } else if (win.length) {
+        const row = el('div', 'live-section__headrow live-section__headrow--win');
+        row.append(head, ...win);
         host.append(row);
     } else {
         host.append(head);
@@ -757,6 +856,55 @@ function appendQueueNote(text: HTMLElement, q: LiveQueueItem, s: LiveSession): v
     }
     const note = queueNoteText(q);
     if (note) text.appendChild(el('span', 'live-queue-note', note));
+}
+
+/** The changes of the research's commits (newest first), with the people of the followed tree when it is open. */
+function logItems(s: LiveSession, entries: readonly LiveLogEntry[]): LiveChangeItem[] {
+    const data = DataManager.getCurrentTreeId() === s.treeId ? DataManager.getData() : null;
+    const nameOf = (ref: string): string | null => {
+        const [id] = data ? personsByRefs(data, [ref]) : [];
+        const p = id && data ? data.persons[id] : undefined;
+        return p ? shownNameOrEmpty(p) || null : null;
+    };
+    return entries.flatMap(e => entryItems(e, data, nameOf));
+}
+
+/** The changes of a period read of the research (by its entries), once per list read. */
+const periodItemLists = new WeakMap<readonly LiveLogEntry[], LiveChangeItem[]>();
+
+/**
+ * The research's changes of the days from–to when the session's own list does not reach them (spec 142 D4):
+ * read of the period with `log.since` (/log?since=&until=, paged), null when the list holds them, the research
+ * cannot say a period (an older one: the list as before), or the period is being read or failed (the list
+ * meanwhile; the overview draws again when it comes). The caller takes the days' changes out of it.
+ */
+export function periodChangeItems(s: LiveSession, from: string, to: string): LiveChangeItem[] | null {
+    if (!s.logged || !s.features?.includes(LOG_SINCE_FEATURE) || changesReach(s, from)) return null;
+    const entries = logPeriod(s.bridge.log, from, to, s.headAt);
+    if (!entries) return null;
+    let items = periodItemLists.get(entries);
+    if (!items) {
+        items = logItems(s, entries).slice(0, MAX_CHANGES);
+        periodItemLists.set(entries, items);
+    }
+    return items;
+}
+
+/** The session's changes hold every change of the day `from` and after (newest first: the oldest kept is older). */
+/**
+ * Where the changes held stop short of a period (spec 142 D4): the time of the oldest change held when the
+ * list does not reach `from` and the research cannot be asked for that period (no `log.since`); else null.
+ */
+export function changesHeldSince(s: LiveSession, from: string): string | null {
+    if (changesReach(s, from) || (s.logged && s.features?.includes(LOG_SINCE_FEATURE))) return null;
+    return s.changes[s.changes.length - 1]?.at ?? null;
+}
+
+function changesReach(s: LiveSession, from: string): boolean {
+    if (s.logWhole && s.changes.length < MAX_CHANGES) return true;
+    const oldest = Date.parse(s.changes[s.changes.length - 1]?.at ?? '');
+    const start = Date.parse(periodSpan(from, from)?.since ?? '');
+    return Number.isFinite(oldest) && Number.isFinite(start) && oldest < start;
 }
 
 function entryItems(e: LiveLogEntry, data: StromData | null, nameOf: (ref: string) => string | null): LiveChangeItem[] {
@@ -1479,6 +1627,7 @@ onImagesInterned((treeId, map) => {
     if (load && load.treeId === treeId) load.internArrived(map);
 });
 registerMemoryImages(heldImageIds);
+registerMemoryImages(arrivedPoolIds);
 
 /** The images coming after a tree stop when another tree opens (wired once). */
 let imageLoadsWired = false;
@@ -1750,7 +1899,7 @@ export async function fetchStatus(url: string, ms = BRIDGE_ANSWER_MS): Promise<L
     // the gateway announced for it (status.device.actions); the gateway hands over no links.
     if (status && researchDevice()) {
         const device = (json as { device?: { actions?: unknown; others?: unknown } } | null)?.device;
-        noteResearchDeviceActions(device?.actions, device?.others);
+        noteResearchDeviceActions(device?.actions, device?.others, status.features);
     }
     else if (status) noteResearchLinks(status.links, status.linkScheme);
     if (status?.treeId) {
@@ -2107,6 +2256,20 @@ export interface OverviewViewing {
 let viewing: OverviewViewing | null = null;
 
 /** The overview open without following (null: not open, or open while following). */
+/**
+ * The overview without following was opened only for windows of its sections (spec 161): the main window does not
+ * draw it (its ⤢ shows it again). Gone with the viewing.
+ */
+let viewingForWindows = false;
+
+export function setOverviewViewingForWindows(on: boolean): void {
+    viewingForWindows = on;
+}
+
+export function overviewViewingForWindows(): boolean {
+    return viewingForWindows && viewing !== null;
+}
+
 export function overviewViewing(): OverviewViewing | null {
     return windowDrawn ? windowDrawn.viewing : viewing;
 }
@@ -2253,6 +2416,7 @@ export const researchUiMethods = uiModule({
             watchSectionPrefsStorage();
             // The Fan view's toolbar moved (the card stands below it).
             window.addEventListener('strom:fan-toolbar-moved', () => this.placeLivePanel());
+            this.initLiveHiddenPark();
             this.initLaunchQueue(startSearch);
             this.initResearchVersionChannel(importUrl !== null || liveUrl !== null || adoptUrl !== null);
             const reveal = (): void => document.documentElement.classList.remove('external-opening');
@@ -3819,6 +3983,7 @@ export const researchUiMethods = uiModule({
 
     /** Close the overview opened without following (its record goes; nothing else changes). */
     closeOverviewViewing(): void {
+        viewingForWindows = false;
         if (!viewing) return;
         viewing = null;
         resetQueueLists();
@@ -4101,19 +4266,27 @@ export const researchUiMethods = uiModule({
                 currentTreeId: () => DataManager.getCurrentTreeId(),
                 write: (id, fills) => {
                     const link = TreeManager.getTreeMetadata(id as TreeId)?.research;
-                    const before = contentFingerprint(DataManager.getData());
-                    const inStep = !!link?.fingerprint && fingerprintLike(DataManager.getData(), link.fingerprint) === link.fingerprint;
+                    const linkFp = link?.fingerprint;
+                    // Only the fingerprints used, each once (a tree's fingerprint per batch of photos was most of
+                    // what the page made while they came, spec 159): the link's in the current format is the content's.
+                    const current = !linkFp || isCurrentFingerprint(linkFp);
+                    const backupFp = researchAutoState(id).loadBackup?.fingerprint;
+                    const before = backupFp || (linkFp && current) ? contentFingerprint(DataManager.getData()) : null;
+                    const inStep = !!linkFp && (current ? before : fingerprintLike(DataManager.getData(), linkFp)) === linkFp;
                     const written = DataManager.writeArrivedImages(id as TreeId, fills) ?? [];
                     if (!written.length) return written;
-                    const after = contentFingerprint(DataManager.getData());
-                    // Images coming are no change: the tree in step with the research stays so, and the load stays undoable.
-                    if (inStep && link?.fingerprint) TreeManager.patchResearchLink(id as TreeId, { fingerprint: fingerprintLike(DataManager.getData(), link.fingerprint) });
                     const backup = researchAutoState(id).loadBackup;
-                    if (backup?.fingerprint === before) patchResearchAutoState(id, { loadBackup: { ...backup, fingerprint: after } });
+                    const followBackup = !!before && backup?.fingerprint === before;
+                    const after = followBackup || (inStep && current) ? contentFingerprint(DataManager.getData()) : null;
+                    // Images coming are no change: the tree in step with the research stays so, and the load stays undoable.
+                    if (inStep && linkFp) TreeManager.patchResearchLink(id as TreeId, { fingerprint: current ? after! : fingerprintLike(DataManager.getData(), linkFp) });
+                    if (followBackup && backup) patchResearchAutoState(id, { loadBackup: { ...backup, fingerprint: after! } });
                     // No redraw: the cards take the images in place (strom:images-arrived, TreeRenderer.updateCardImages).
                     return written;
                 },
                 store: id => DataManager.storeArrivedImages(id as TreeId),
+                // Into the pool as they come: the tree holds their references, never their text (spec 159).
+                pool: images => poolArrivedImages(images, SettingsManager.isEncryptionEnabled()),
                 emit: windowEmit,
                 // The images held for the research's next file grow by them (a reload asks no more for them).
                 arrived: images => { if (researchId) addHeldImages(researchId, images); },
@@ -4569,6 +4742,8 @@ export const researchUiMethods = uiModule({
             this.listenLiveEvents(s, showcase as unknown as EventSource);
             return;
         }
+        // The app's windows hidden long: the stream waits until one is seen again (liveHiddenBack).
+        if (liveParked) return;
         if (typeof EventSource !== 'function') {
             this.scheduleLive(s, () => this.probeLive(s), POLL_MS);
             return;
@@ -4661,6 +4836,8 @@ export const researchUiMethods = uiModule({
     /** Ask the bridge for its status: alive → reconnect; gone → ended. */
     async probeLive(s: LiveSession): Promise<void> {
         if (s.ended || live !== s) return;
+        // A tab hidden long asks nothing; seen again, the stream opens at once.
+        if (liveParked && parksWhenHidden(s)) return;
         try {
             const asked = s.workingEvents ?? 0;
             const status = await fetchStatus(s.bridge.status);
@@ -4766,6 +4943,81 @@ export const researchUiMethods = uiModule({
         if (s.lostSince === null) return;
         s.lostSince = null;
         this.renderLivePanel();
+    },
+
+    /** The tab's visibility watched for the bridge's event stream (K063): once, at the start. */
+    initLiveHiddenPark(): void {
+        if (typeof document === 'undefined') return;
+        const read = (): void => {
+            const hidden = document.visibilityState === 'hidden';
+            if (!hidden) mainHiddenAt = null;
+            else if (mainHiddenAt === null) mainHiddenAt = Date.now();
+        };
+        document.addEventListener('visibilitychange', () => {
+            read();
+            this.liveSeenCheck();
+        });
+        read();
+        if (mainHiddenAt !== null) this.liveSeenCheck();
+    },
+
+    /**
+     * The main window's satellites told (K063): their word that they are seen or hidden, and their list (a closed
+     * one counts no more), check the stream again.
+     */
+    watchSatellitesSeen(source: { lastSeenAt(): number | null; onSeenChange(cb: () => void): () => void; onChange(cb: () => void): () => void }): void {
+        satellitesSeenAt = () => source.lastSeenAt();
+        source.onSeenChange(() => this.liveSeenCheck());
+        source.onChange(() => this.liveSeenCheck());
+    },
+
+    /**
+     * This tab seen: the stream as ever. Hidden: the stream rests HIDDEN_PARK_MS after the last moment a window
+     * of the app was seen (this tab's hiding, a satellite's last word); a satellite seen meanwhile opens it again.
+     */
+    liveSeenCheck(): void {
+        if (hiddenParkTimer) clearTimeout(hiddenParkTimer);
+        hiddenParkTimer = null;
+        if (mainHiddenAt === null) {
+            this.liveHiddenBack();
+            return;
+        }
+        const sat = satellitesSeenAt();
+        const last = sat !== null && sat > mainHiddenAt ? sat : mainHiddenAt;
+        const due = last + HIDDEN_PARK_MS - Date.now();
+        if (due <= 0) {
+            if (!liveParked) this.parkLive();
+            return;
+        }
+        this.liveHiddenBack();
+        hiddenParkTimer = setTimeout(() => {
+            hiddenParkTimer = null;
+            this.liveSeenCheck();
+        }, due);
+    },
+
+    /** Hidden long: the stream closed and its reconnect dropped; following goes on (nothing said in the panel). */
+    parkLive(): void {
+        liveParked = true;
+        const s = live;
+        if (!s || s.ended || !parksWhenHidden(s)) return;
+        if (s.timer) clearTimeout(s.timer);
+        s.timer = null;
+        try {
+            s.es?.close();
+        } catch { /* already closed */ }
+        s.es = null;
+    },
+
+    /** A window seen again: a short hiding changes nothing; after a long one the stream opens now (its hello says what changed). */
+    liveHiddenBack(): void {
+        if (!liveParked) return;
+        liveParked = false;
+        const s = live;
+        if (!s || s.ended || s.es || !parksWhenHidden(s)) return;
+        if (s.timer) clearTimeout(s.timer);
+        s.timer = null;
+        this.connectLiveEvents(s);
     },
 
     scheduleLive(s: LiveSession, run: () => void, ms: number): void {
@@ -4955,15 +5207,10 @@ export const researchUiMethods = uiModule({
         }
         // Followed, or the overview open without following (spec 057 §7.2).
         if (!entries || s.ended || (live !== s && viewing?.session !== s)) return;
-        const data = DataManager.getCurrentTreeId() === s.treeId ? DataManager.getData() : null;
-        const nameOf = (ref: string): string | null => {
-            const [id] = data ? personsByRefs(data, [ref]) : [];
-            const p = id && data ? data.persons[id] : undefined;
-            return p ? shownNameOrEmpty(p) || null : null;
-        };
-        const items = entries.flatMap(e => entryItems(e, data, nameOf));
+        const items = logItems(s, entries);
         const fresh = items.length - s.changes.length;
         s.changes = items.slice(0, MAX_CHANGES);
+        s.logWhole = entries.length < MAX_LOG_ENTRIES && items.length <= MAX_CHANGES;
         s.adds = entries.map(entryAdds);
         // Nothing new to announce on the first load: the history is not news.
         if (!s.logged) {
@@ -5178,6 +5425,8 @@ export const researchUiMethods = uiModule({
     stopLiveFollow(silent = false): void {
         const s = live;
         if (!s) return;
+        // The diary's "Since last followed" starts here (spec 142 §19).
+        if (!s.ended) noteLastFollowed(s.treeId);
         // "Stop following" asked with the overview open: it stays (an end the app makes closes it).
         const keepOverview = !silent && !s.ended && s.overview
             && DataManager.getCurrentTreeId() === s.treeId && this.isResearchOverviewOpen();
@@ -5519,7 +5768,7 @@ export const researchUiMethods = uiModule({
         this.renderLivePanel();
     },
 
-    /** Restore defaults: every choice goes (no question), with Undo for a while. Nothing chosen: nothing happens. */
+    /** Reset to default: every choice goes (no question), with Undo for a while. Nothing chosen: nothing happens. */
     resetLiveSections(withFollow = false): void {
         const follow = withFollow && hasFollowPrefs();
         if (!hasSectionPrefs() && !follow) return;
@@ -5925,7 +6174,7 @@ export const researchUiMethods = uiModule({
             }
         };
 
-        // What changed: the last few here, all of them in the overview; a selected line: only its own.
+        // The Diary (spec 142 §17): the last few changes here, the whole diary in the overview; a selected line: only its own.
         const drawChanges = (): void => {
             const changesHidden = panelSectionHidden('changes');
             const changesFold = fold('changes');
@@ -5934,17 +6183,18 @@ export const researchUiMethods = uiModule({
             const shownChanges = sel ? s.changes.filter(c => c.research === sel.id) : s.changes;
             if (!changesHidden) {
                 const changesHost = liveSection(body, {
-                    ...changesFold, title: r.changes,
+                    ...changesFold, title: L.diary.title,
                     ...(sel ? { summary: strings.otherResearch.lineOnly(directionGlyph(sel), sel.name) }
                         : { summary: freshInSection > 0 ? L.newChanges(freshInSection) : undefined, summaryCls: 'live-section__sum--new' }),
                 });
                 const changes = el('ul', 'live-panel-list live-changes');
                 changesHost.appendChild(changes);
                 this.appendChangeRows(changes, shownChanges.slice(0, PANEL_CHANGES), multi ? (c) => lineGlyphFor(s, c.research) : undefined);
-                if (shownChanges.length > PANEL_CHANGES && this.canExpandLivePanel()) {
-                    const all = el('button', 'link-button live-all-changes', L.allInOverview);
+                // Always (not only past the few shown): views, periods and filters are the overview's.
+                if (this.canExpandLivePanel()) {
+                    const all = el('button', 'link-button live-all-changes dv-all', L.diary.allDiary);
                     all.type = 'button';
-                    all.onclick = () => this.openResearchOverview();
+                    all.onclick = () => this.showOverviewDiary();
                     changesHost.appendChild(all);
                 }
             }
@@ -6156,7 +6406,9 @@ export const researchUiMethods = uiModule({
             });
             return;
         }
-        const canTask = this.researchLinkAvailable('task');
+        // Set aside / drop / wake through the bridge where the research can (`queue.state`): no mark, a device too.
+        const stateOn = taskStateOffered(s);
+        const canTask = stateOn || this.researchLinkAvailable('task');
         // A task's own place (Do next / To the end) is set through the bridge, no mark.
         const canOrder = taskOrderOffered(s);
         // Narrowed to a branch: each task keeps its place in the whole queue,
@@ -6223,9 +6475,12 @@ export const researchUiMethods = uiModule({
             if (kind) text.append(' ', kind);
             this.appendHouseTaskLink(text, house);
             appendQueueNote(text, q, s);
+            const problem = this.taskOrderProblem(q.id);
+            if (problem) text.appendChild(taskProblemBox(problem, this.taskOrderRetry(q.id)));
+            if (this.taskOrderBusy(q.id)) li.setAttribute('aria-busy', 'true');
             li.appendChild(text);
             if (canTask) {
-                const wake = setResearchActionLabel(el('button', 'link-button live-queue-wake'), r.wake, researchLinkMark('task', { taskDo: 'wake' }));
+                const wake = setResearchActionLabel(el('button', 'link-button live-queue-wake'), r.wake, stateOn ? 'none' : researchLinkMark('task', { taskDo: 'wake' }));
                 wake.type = 'button';
                 wake.onclick = () => this.runLiveTask(q.id, 'wake');
                 li.appendChild(wake);
@@ -6485,7 +6740,9 @@ export const researchUiMethods = uiModule({
     appendQueueSearchRows(ul: HTMLElement, s: LiveSession, list: QueueList, multi: boolean): void {
         const r = strings.research;
         const L = strings.live;
-        const canTask = this.researchLinkAvailable('task');
+        // Set aside / drop / wake through the bridge where the research can (`queue.state`): no mark, a device too.
+        const stateOn = taskStateOffered(s);
+        const canTask = stateOn || this.researchLinkAvailable('task');
         const canOrder = taskOrderOffered(s);
         // Set-aside ones last (the research's order), without a place.
         const items = [...list.items.filter(q => q.state === 'next'), ...list.items.filter(q => q.state === 'parked')];
@@ -6539,7 +6796,7 @@ export const researchUiMethods = uiModule({
                 }
                 li.appendChild(more);
             } else if (parked && canTask) {
-                const wake = setResearchActionLabel(el('button', 'link-button live-queue-wake'), r.wake, researchLinkMark('task', { taskDo: 'wake' }));
+                const wake = setResearchActionLabel(el('button', 'link-button live-queue-wake'), r.wake, stateOn ? 'none' : researchLinkMark('task', { taskDo: 'wake' }));
                 wake.type = 'button';
                 wake.onclick = () => this.runLiveTask(q.id, 'wake');
                 li.appendChild(wake);
@@ -6612,6 +6869,8 @@ export const researchUiMethods = uiModule({
     /** Park / drop / wake a queued task in the research. */
     runLiveTask(task: string, what: 'park' | 'drop' | 'wake'): void {
         this.closeLiveTaskMenu();
+        // Through the bridge where the research can (`queue.state`, spec 157 K1.4): no terminal, a device too.
+        if (taskStateOffered(researchSession())) { void this.changeTaskState(task, what); return; }
         const url = this.activeResearchLink('task', { task, taskDo: what });
         if (url) this.launchResearchLink(url);
     },
@@ -6670,14 +6929,15 @@ export const researchUiMethods = uiModule({
                 };
                 menu.appendChild(item);
             }
-            if (own.length && this.researchLinkAvailable('task')) {
+            if (own.length && (taskStateOffered(s) || this.researchLinkAvailable('task'))) {
                 const sep = el('div', 'context-menu-divider');
                 sep.setAttribute('role', 'separator');
                 menu.appendChild(sep);
             }
         }
-        for (const [what, label] of (this.researchLinkAvailable('task') ? [['park', r.park], ['drop', r.drop]] as const : [])) {
-            const item = setResearchActionLabel(el('div', 'context-menu-item'), label, researchLinkMark('task', { taskDo: what }));
+        const viaBridge = taskStateOffered(s);
+        for (const [what, label] of (viaBridge || this.researchLinkAvailable('task') ? [['park', r.park], ['drop', r.drop]] as const : [])) {
+            const item = setResearchActionLabel(el('div', 'context-menu-item'), label, viaBridge ? 'none' : researchLinkMark('task', { taskDo: what }));
             item.setAttribute('role', 'menuitem');
             item.tabIndex = -1;
             item.dataset.action = what;

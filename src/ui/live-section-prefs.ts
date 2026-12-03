@@ -13,8 +13,11 @@
  * The same record keeps the sections' order (one order for both places;
  * the panel skips the two the overview alone has) and what the top shows
  * (the parts of the summary tiles, "Follow in"; the cost is hidden until
- * switched on). Record v2: `{ v: 2, s, o?, t? }`; a v1 record (`{ v: 1, s }`)
- * reads as the same choices with the default order and top.
+ * switched on). Record v3: `{ v: 3, s, o?, t?, d? }` (`d`: the research diary's
+ * default view, spec 142 §22, the same for all trees); a v1 or v2 record is taken
+ * over once when read (`migratedRecord`: the research diary of spec 142 became
+ * part of Progress, one section "Diary" under the key `changes`) and written
+ * as v3; a v1 record (`{ v: 1, s }`) has the default order and top.
  *
  * Also here: which items of "Awaiting action" were seen expanded, per tree
  * (for "N new" in the heading of a collapsed or hidden section), and which
@@ -22,12 +25,17 @@
  */
 
 import type { LiveWaiting } from '../research-link.js';
+import { DIARY_KINDS, DIARY_VIEWS, type DiaryKind, type DiaryView } from '../research-diary-found.js';
+import { DIARY_RANGE_MAX } from '../research-diary.js';
 
 export type SectionPref = 'expanded' | 'collapsed' | 'hidden';
 export type PrefKey = 'working' | 'waiting' | 'changes' | 'queue' | 'directions' | 'knows';
 export type SectionPrefs = Partial<Record<PrefKey, SectionPref>>;
 
-/** In the panel's order, then the two the overview alone has. */
+/**
+ * In the panel's order, then the two the overview alone has (Directions, What the research knows). `changes` is
+ * the Diary (the overview's whole diary with its view Changes; the panel's latest changes, spec 142 §17).
+ */
 export const PREF_KEYS: readonly PrefKey[] = ['working', 'waiting', 'changes', 'queue', 'directions', 'knows'];
 /** The sections the small panel has. */
 export type PanelPrefKey = 'working' | 'waiting' | 'changes' | 'queue';
@@ -47,8 +55,9 @@ const OVERVIEW_KEYS: Record<PrefKey, string> = {
     working: 'now', waiting: 'waiting', changes: 'timeline', queue: 'queue', directions: 'directions', knows: 'knows',
 };
 
-/** The choice an overview section follows ('now' → working, 'timeline' → changes); null: none. */
+/** The choice an overview section follows ('now' → working, 'timeline' and the old 'diary' → changes); null: none. */
 export function prefKeyOfOverview(key: string): PrefKey | null {
+    if (key === 'diary') return 'changes';
     return PREF_KEYS.find(k => OVERVIEW_KEYS[k] === key) ?? null;
 }
 
@@ -105,7 +114,7 @@ export function migratedSectionPrefs(panel: Record<string, boolean>, overview: R
 
 // ==================== Order and the top ====================
 
-/** The default order: Now, Awaiting action, Directions, Progress, Queue, What the research knows (the panel filters it). */
+/** The default order: Now, Awaiting action, Directions, Diary, Queue, What the research knows (the panel filters it). */
 export const DEFAULT_ORDER: readonly PrefKey[] = ['working', 'waiting', 'directions', 'changes', 'queue', 'knows'];
 
 /** The parts of the top: the 24 h tile's people and sources, this month's sessions and cost, "Follow in". */
@@ -122,8 +131,16 @@ const TILE_PARTS: Record<TopTile, readonly [TopKey, TopKey]> = {
     month: ['month.sessions', 'month.price'],
 };
 
-/** Everything kept in the record: the choices, the order (none: the default), the top's choices. */
-export interface SectionPrefsSnapshot { s: SectionPrefs; o?: PrefKey[]; t?: TopPrefs }
+/**
+ * The research diary's default period (spec 142 §22): a kind ending today, or From–to kept as the last N days
+ * (never fixed dates).
+ */
+export type DiaryDefaultPeriod = 'day' | 'since' | 'week' | 'month' | { days: number };
+/** The diary's default view kept for all trees: the view, the period, the kinds (the tree's filters are in Settings). */
+export interface DiaryDefaultRecord { view: DiaryView; period: DiaryDefaultPeriod; kinds?: DiaryKind[] }
+
+/** Everything kept in the record: the choices, the order (none: the default), the top's choices, the diary's default view. */
+export interface SectionPrefsSnapshot { s: SectionPrefs; o?: PrefKey[]; t?: TopPrefs; d?: DiaryDefaultRecord }
 
 /** Known keys, no repeats (the stored order as it was written). */
 function cleanOrder(raw: unknown): PrefKey[] | undefined {
@@ -143,13 +160,32 @@ function cleanTop(raw: unknown): TopPrefs | undefined {
     return Object.keys(out).length > 0 ? out : undefined;
 }
 
+/** A known view and period, the known kinds (none: no kinds kept); anything else: no default. */
+export function cleanDiaryDefault(raw: unknown): DiaryDefaultRecord | undefined {
+    if (!raw || typeof raw !== 'object') return undefined;
+    const r = raw as { view?: unknown; period?: unknown; kinds?: unknown };
+    if (typeof r.view !== 'string' || !(DIARY_VIEWS as readonly string[]).includes(r.view)) return undefined;
+    let period: DiaryDefaultPeriod;
+    if (r.period === 'day' || r.period === 'since' || r.period === 'week' || r.period === 'month') period = r.period;
+    else if (r.period && typeof r.period === 'object' && Number.isInteger((r.period as { days?: unknown }).days)
+        && (r.period as { days: number }).days >= 1 && (r.period as { days: number }).days <= DIARY_RANGE_MAX) {
+        period = { days: (r.period as { days: number }).days };
+    } else return undefined;
+    const out: DiaryDefaultRecord = { view: r.view as DiaryView, period };
+    const kinds = Array.isArray(r.kinds) ? DIARY_KINDS.filter(k => (r.kinds as unknown[]).includes(k)) : [];
+    if (kinds.length > 0) out.kinds = kinds;
+    return out;
+}
+
 function cleanSnapshot(raw: unknown): SectionPrefsSnapshot {
-    const r = (raw && typeof raw === 'object' ? raw : {}) as { s?: unknown; o?: unknown; t?: unknown };
+    const r = (raw && typeof raw === 'object' ? raw : {}) as { s?: unknown; o?: unknown; t?: unknown; d?: unknown };
     const out: SectionPrefsSnapshot = { s: clean(r.s) };
     const o = cleanOrder(r.o);
     if (o) out.o = o;
     const t = cleanTop(r.t);
     if (t) out.t = t;
+    const d = cleanDiaryDefault(r.d);
+    if (d) out.d = d;
     return out;
 }
 
@@ -162,10 +198,11 @@ function pruneTop(t: TopPrefs | undefined): TopPrefs | undefined {
 }
 
 function writeRecord(rec: SectionPrefsSnapshot): void {
-    const out: { v: 2; s: SectionPrefs; o?: PrefKey[]; t?: TopPrefs } = { v: 2, s: rec.s };
+    const out: { v: 3; s: SectionPrefs; o?: PrefKey[]; t?: TopPrefs; d?: DiaryDefaultRecord } = { v: 3, s: rec.s };
     if (rec.o && rec.o.length > 0) out.o = rec.o;
     const t = pruneTop(rec.t);
     if (t) out.t = t;
+    if (rec.d) out.d = rec.d;
     try {
         localStorage.setItem(SECTION_PREFS_KEY, JSON.stringify(out));
     } catch { /* not kept */ }
@@ -184,11 +221,35 @@ export function sectionPrefsSnapshot(): SectionPrefsSnapshot {
         writeRecord({ s: prefs });
         return { s: prefs };
     }
+    let parsed: unknown;
     try {
-        return cleanSnapshot(JSON.parse(raw));
+        parsed = JSON.parse(raw);
     } catch {
         return { s: {} };
     }
+    const v = parsed && typeof parsed === 'object' ? (parsed as { v?: unknown }).v : undefined;
+    if (v === 1 || v === 2) {
+        // Once: an older record is taken over and written as v3.
+        const rec = migratedRecord(parsed);
+        writeRecord(rec);
+        return rec;
+    }
+    return cleanSnapshot(parsed);
+}
+
+/**
+ * A v1 or v2 record as v3 (pure; exported for the tests): Progress (`changes`) and the research diary (`diary`)
+ * are one section, Diary, under `changes` (spec 142 §17). It is hidden only when both were; Progress hidden
+ * and the diary not: no choice (expanded by default); otherwise Progress's choice stays (collapsed when it
+ * was, whatever the diary was). The order loses `diary` (the default order left is no order); the top stays.
+ */
+export function migratedRecord(raw: unknown): SectionPrefsSnapshot {
+    const r = (raw && typeof raw === 'object' ? raw : {}) as { s?: unknown; o?: unknown; t?: unknown };
+    const old = (r.s && typeof r.s === 'object' ? r.s : {}) as Record<string, unknown>;
+    const rec = cleanSnapshot(r);
+    if (rec.s.changes === 'hidden' && old.diary !== 'hidden') delete rec.s.changes;
+    if (rec.o && sameOrder(completeOrder(rec.o), DEFAULT_ORDER)) delete rec.o;
+    return rec;
 }
 
 /** Read, change, write: the fields a change does not touch stay as they were. */
@@ -336,10 +397,30 @@ export function sectionPrefs(): SectionPrefs {
     return sectionPrefsSnapshot().s;
 }
 
-/** Whether any choice is made, of a section, the order or the top (Restore defaults has something to do; Settings shows its group). */
+/**
+ * Whether any choice is made, of a section, the order, the top or the diary's default view (Reset to default
+ * has something to do; Settings shows its group).
+ */
 export function hasSectionPrefs(): boolean {
     const rec = sectionPrefsSnapshot();
-    return Object.keys(rec.s).length > 0 || !!rec.o || !!rec.t;
+    return Object.keys(rec.s).length > 0 || !!rec.o || !!rec.t || !!rec.d;
+}
+
+/** The research diary's default view kept (spec 142 §22); none: the app's (What happened, the day, no filters). */
+export function diaryDefaultRecord(): DiaryDefaultRecord | undefined {
+    return sectionPrefsSnapshot().d;
+}
+
+/** Keep the diary's default view (none: forgotten); the rest of the record stays. */
+export function setDiaryDefaultRecord(d: DiaryDefaultRecord | undefined): void {
+    const next = cleanDiaryDefault(d);
+    update(rec => {
+        const out = { ...rec };
+        if (next) out.d = next;
+        else delete out.d;
+        return out;
+    });
+    announce();
 }
 
 /** Choose how a section shows (both places). */
@@ -352,8 +433,8 @@ export function setSectionPref(key: PrefKey, value: SectionPref): void {
 
 /**
  * Back to the defaults (the sections' states, the order, the top: the cost
- * hidden again); returns the record before, for Undo. Leaves the seen items
- * of "Awaiting action" alone.
+ * hidden again, the diary's default view); returns the record before, for
+ * Undo. Leaves the seen items of "Awaiting action" alone.
  */
 export function resetSectionPrefs(): SectionPrefsSnapshot {
     const before = sectionPrefsSnapshot();

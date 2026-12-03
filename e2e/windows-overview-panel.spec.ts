@@ -5,7 +5,7 @@ import { test, expect, Page } from '@playwright/test';
  * while the Research overview is in a window of its own, the main window's
  * panel on a computer keeps its head and "Working" only (expanded, whatever
  * Customize panel says; nobody at work: "Nothing is being worked on now");
- * Awaiting action, Latest changes and Up next are in that window. Closed,
+ * Awaiting action, Diary and Up next are in that window. Closed,
  * the panel is whole again. ⤢ brings the window forward, no other window
  * opens. At a tablet's width the panel stays whole. Invented data only.
  */
@@ -67,7 +67,7 @@ async function follow(page: Page, o: { working: boolean; prefs?: Record<string, 
 /** The overview's window from ⧉ in the overview's head (⤢ opens the overview here first). */
 async function openOverviewWindow(page: Page): Promise<Page> {
     await expand(page).click();
-    const winBtn = page.locator('#research-overview .research-overview__window');
+    const winBtn = page.locator('#research-overview .research-overview__head .research-overview__window');
     const [popup] = await Promise.all([page.waitForEvent('popup'), winBtn.click()]);
     await popup.waitForLoadState('domcontentloaded');
     await expect(popup.locator('#research-overview.research-overview--window')).toBeVisible();

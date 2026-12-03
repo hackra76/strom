@@ -53,8 +53,14 @@ určuje oddíl, skupinu a možné akce: **snímky**, **ověřit web**, **svolen�
   --url <adresa>`, dodatečně `strom task edit T… --kind --to --request`.
 - **Od výzkumu 1.26.0:** `--kind images` u `--images` a `--kind check` u `--check` se bere jako opakování, ne chyba.
 - **Platí od:** výzkum 1.0.0. Druhy, `--to` a `--request` od 1.14.0.
+- **Od výzkumu 1.39.0 (prohlížeč agenta napřed):** agent nezapíše čekání u adresy nebo knihy archivu, kam jeho
+  prohlížeč smí (svolení **přes prohlížeč**) a je připravený, dokud tam jeho prohlížeč v tomto sezení neotevřel
+  žádnou stránku. Příkaz se odmítne, nic se nezapíše a agent slyší cestu přes svůj prohlížeč: uložit nebo přečíst
+  snímky, najít svazek a jeho odkaz. Čekání se zapíše, když tam prohlížeč byl a nešlo to (kontrola, zda je u počítače
+  člověk, přihlášení, archiv ho zastavil), nebo když prohlížeč připravený není. Dopisu a rodiny se to netýká, ani
+  čekání na prohlížeč (`--browser`, [R6.2.3](#R6.2.3)).
 
-<!-- zdroj: research:src/commands/tasks.ts:975-1050 task wait, :497-520 waitOptions, :392-417 stateChange · src/core/model.ts:540 WAIT_KINDS · src/core/waitkind.ts:150 waitKindOf (ASK_USER, firstClause) · assets/method/waiting.md -->
+<!-- zdroj: research:src/commands/tasks.ts:975-1050 task wait, :497-520 waitOptions, :392-417 stateChange · src/core/model.ts:540 WAIT_KINDS · src/core/waitkind.ts:150 waitKindOf (ASK_USER, firstClause) · assets/method/waiting.md · 1.39.0: research:165dd211 src/commands/tasks.ts refuseOwnBrowserWait (isAgent; ne letter/family; bookBrowserArchive permitted; browserState ready; currentSession; siteAskedSince, lastTabOn; task.wait-own-browser), src/core/metrics.ts siteAskedSince · CHANGELOG.cs.md 1.39.0 (agent už takové snímky či stránky nenechá na člověku dřív, než tam zkusí svůj prohlížeč) -->
 
 <a id="R6.2.1"></a>
 ### R6.2.1 Snímky uložené ručně
@@ -78,9 +84,17 @@ určuje oddíl, skupinu a možné akce: **snímky**, **ověřit web**, **svolen�
   přes prohlížeč agenta zastaveno na snímku 12 knihy B0003 …: sezení agenta skončilo – pokračuje v něm příští sezení;
   nebo snímky 12-15 uložit ručně z … do složky úkolu“). Platí to i pro čekání zapsaná starším výzkumem. Když
   překážka pominula, vrátí člověk úkol agentovi ([R6.7.3](#R6.7.3)).
+- **Od výzkumu 1.39.0:** ukládání zastavené koncem sezení se vrátí agentovi samo na začátku jeho příštího sezení
+  ([R6.7.3](#R6.7.3)); v **Co čeká** zůstane, až když se úkol za 24 hodin vrátil už 3×. Snímek, z jehož uložení nic
+  nebylo, uloží znovu agent; na povolení stahování se nečeká ([R9.5](R9-archives.md#R9.5)).
+- **Od výzkumu 1.40.0:** když by snímky z archivu jen přes prohlížeč uložil agent sám po jednom kroku (rozšíření
+  Claude in Chrome, svolení „přes prohlížeč“, nebo Claude Code místo agenta, jehož prohlížeč strom nehlídá), řekne
+  ten krok **Co čeká**, `strom status` i `strom doctor` ([R9.4.3](R9-archives.md#R9.4.3)). U Codexu jen to, že se
+  snímky ukládají ručně.
 - **Platí od:** výzkum 1.0.0. Probuzení po uložení od 1.15.0.
 
-<!-- zdroj: research:62e335eb, 6fee0f71 src/core/inboxwait.ts (000.jpg jednou, pořadí složky po 20 min, částečný příchod) · 81de7cdb src/core/waiting.ts waitOnNow, ownSaveSaid (browser.wait.held, browser.wait.stopped) · src/commands/tasks.ts:1000-1025 (--images, inbox) · src/commands/media.ts:135-170 wakeWaiting · assets/method/waiting.md · app:src/research-waiting.ts:251 waitingActions (folder) · src/ui/research-overview-ui.ts:1023, src/ui/waiting-task-ui.ts:231 · src/strings.ts waitingTask.openFolder -->
+<!-- zdroj: research:fd3172b6 src/core/browserfix.ts browserFix, browserFixWords · src/commands/tasks.ts fixOf · src/cli/menu-waiting.ts browserFixHere · dirigent:spec/156 -->
+<!-- zdroj: research:62e335eb, 6fee0f71 src/core/inboxwait.ts (000.jpg jednou, pořadí složky po 20 min, částečný příchod) · 81de7cdb src/core/waiting.ts waitOnNow, ownSaveSaid (browser.wait.held, browser.wait.stopped) · 1.39.0: research:9cdc7b7e src/core/retry.ts resumeStoppedSaves (retryLimit), src/commands/session.ts resumeStopped · 48d079a1, 476f065d src/commands/media.ts heldSaves (savedNothing), src/core/waiting.ts ownWaitNow · src/commands/tasks.ts:1000-1025 (--images, inbox) · src/commands/media.ts:135-170 wakeWaiting · assets/method/waiting.md · app:src/research-waiting.ts:251 waitingActions (folder) · src/ui/research-overview-ui.ts:1023, src/ui/waiting-task-ui.ts:231 · src/strings.ts waitingTask.openFolder -->
 
 <a id="R6.2.2"></a>
 ### R6.2.2 Ověřit web
@@ -95,6 +109,37 @@ vidět**, **Jen prohlížet** nebo **Nejde to**, s nepovinnou poznámkou.
 - **Platí od:** výzkum 1.14.0
 
 <!-- zdroj: research:src/commands/tasks.ts:439-470 checkUrl (task.check-search) · src/core/model.ts:510 CHECK_ANSWERS · src/core/waiting.ts:51-65 SECTION · src/cli/menu-waiting.ts:637 checkSite -->
+
+<a id="R6.2.3"></a>
+### R6.2.3 Čeká na prohlížeč agenta
+
+Úkol potřebuje prohlížeč agenta k archivu jen přes prohlížeč člověka ([R9.5](R9-archives.md#R9.5)), ale žádný
+prohlížeč není připojený, nebo je jich připojeno víc a žádný není na tomto počítači. Úkol pak čeká na prohlížeč, ne
+na ruční uložení snímků.
+
+- **Hlídá kód:**
+  - `strom task wait T… --browser none` (žádný připojený): text čekání napíše strom sám, „prohlížeč agenta – teď žádný
+    připojený; úkol se vrátí sám, jakmile prohlížeč v tomto výzkumu otevře stránku“. Úkol se vrátí do fronty sám po
+    první stránce, kterou prohlížeč agenta (Claude in Chrome) v tomto výzkumu otevře, v kterémkoli sezení; nebo ho
+    vrátí člověk z Co čeká (**Vrátit agentovi**, [R6.7.3](#R6.7.3)). Od člověka nic potřeba není;
+  - `strom task wait T… --browser "A|B"` (víc připojených, žádný na tomto počítači): úkol čeká na odpověď člověka,
+    „Který prohlížeč má agent používat: A / B? (žádný z nich není na tomto počítači; odpověď se pro tento počítač
+    zapamatuje)“. Názvy jsou ty, které uvádí seznam připojených prohlížečů, nejméně dva, každý nejvýš 200 znaků;
+  - odpověď musí jmenovat jeden z nabízených prohlížečů: stejný název bez ohledu na velikost písmen a diakritiku,
+    nebo jednoznačnou část názvu. Jinak se odmítne a nic se nezapíše. Volba se uloží jako nastavení tohoto počítače
+    `browser.name` a vrátí do fronty i ostatní úkoly výzkumu, které na volbu čekaly. Brief agenta pak tento prohlížeč
+    vybere, když je připojený;
+  - `--browser` nejde spolu s `--images` ani `--check` a nepotřebuje `--on`. Druh čekání je **jiné**. Nové čekání
+    úkolu čekání na prohlížeč smaže.
+- **Jen metodika:** prohlížeč jiného počítače agent sám nevybere, může u něj někdo pracovat. V automatickém sezení:
+  víc připojených, vybere `browser.name`, jinak prohlížeč na tomto počítači, jinak místní; žádný z nich, čeká
+  `--browser "A|B"`; žádný připojený, čeká `--browser none`; pak sezení skončí. V chatu se agent zeptá člověka.
+- **Ovládání:** terminál: `strom task wait T… --browser none|"<název>|<název>"`, odpověď v **Co čeká** nebo
+  `strom task wake T… --answer "<název>"`; `strom config set browser.name "<název>"` a `strom config unset
+  browser.name` (agent se zeptá znovu), obojí jen člověk. Aplikace: odpověď u položky v Čeká na vyřízení.
+- **Platí od:** výzkum 1.39.0
+
+<!-- zdroj: research:e8050986 src/commands/tasks.ts task wait --browser (awaitsBrowser, none|"A|B", ≥ 2 názvy, ≤ 200 znaků, ne s --images/--check, wait.kind other, browserWaitSaid), task wake --answer (chosenBrowser, task.browser-name, saveUserConfig browserName, ostatní waitsForBrowser(true) zpět), stateChange (awaitsBrowser smazáno) · src/core/browserwait.ts waitsForBrowser, chosenBrowser (foldText, jednoznačná část), wakeBrowserWaits · src/core/chromehook.ts answerChromeEvent (post, ne app ani codex → wakeBrowserWaits) · src/core/retry.ts retryOf (awaitsBrowser bez názvů → retry.browser; s názvy ne) · src/core/config.ts browser.name (kind text) · src/commands/setup.ts requireHuman browser.name · src/brief/brief.ts browserRules (chosen, --browser) · assets/lang/cs.json browser.none, browser.which, retry.browser · test/cli/browser-wait.test.ts -->
 
 <a id="R6.3"></a>
 ## R6.3 Rozhodnutí
@@ -364,7 +409,10 @@ fronty a agent ji zpracuje při další práci.
 - Odložený úkol není v seznamu ani ve frontě. S datem `--until` se vrátí sám, otevřený je už v ten den. Bez data
   čeká, až ho někdo probudí. Odložení vyžaduje důvod.
 - **Ovládání:** terminál: `strom task park T… --reason "<proč>" --until RRRR-MM-DD`, zpět `strom task wake T…`.
-  Aplikace: oddíl **Fronta**, **Odložit** (odkaz do terminálu, bez data).
+  Aplikace: oddíl **Fronta**, **Odložit** (odkaz do terminálu, bez data); od aplikace 3.35.0 s výzkumem 1.40.0
+  **Odložit**, **Vzdát** a **Vrátit** přímo, bez terminálu, i ze zařízení ([S4.2](S4-research-from-the-app.md#S4.2)).
+  Bez důvodu ho výzkum napíše sám, v jazyce výzkumu. Úkol odložený kvůli rozhodnutí o archivu vrátí jen to
+  rozhodnutí na počítači.
 - **Platí od:** výzkum 1.0.0. Návrat po snímcích od 1.15.0, po rozhodnutí archivu od 1.14.0.
 - **Od výzkumu 1.26.0:**
   - snímky vrátí jen úkol, který čeká na snímky právě té knihy. Úkol čekající na ověření webu člověkem nevrátí
@@ -392,12 +440,26 @@ fronty a agent ji zpracuje při další práci.
   - snímky k uložení ručně z knihy, kam prohlížeč agenta smí: archiv jen přes prohlížeč se svolením **přes
     prohlížeč** ([R9.2](R9-archives.md#R9.2)), nebo konektor, jehož snímky jdou přes prohlížeč;
   - stránka v prohlížeči archivu, který `strom media save` neumí (dnes ARON Moravského zemského archivu,
-    `www.mza.cz/aron/…`), jen se svolením **přes prohlížeč**: agent snímky jen přečte z obrazovky, žádný se neuloží.
-- **Nikdy:** dopis, dotaz na rodinu, ověření webu, svolení archivu, odeslaný dotaz, návrh přepisu, archiv jen ručně,
-  snímky knihy, kam prohlížeč agenta nesmí, a nic ve výzkumu, který slouží jako archiv.
+    `www.mza.cz/aron/…`), jen se svolením **přes prohlížeč**: agent snímky jen přečte z obrazovky, žádný se neuloží;
+  - od výzkumu 1.39.0 úkol, který čeká na prohlížeč agenta, protože žádný nebyl připojený (`--browser none`,
+    [R6.2.3](#R6.2.3)); důvod „prohlížeč agenta – po připojení se pokračuje“. Úkol, který čeká na volbu prohlížeče,
+    vrátí jen odpověď člověka;
+  - od výzkumu 1.39.0 web k prohlédnutí, ověření webu (`--check`) a čekání **jiné** u archivu, kam prohlížeč agenta
+    smí (svolení **přes prohlížeč**), i zapsané dřív: co by tam dělal člověk, udělá prohlížeč agenta (uloží nebo
+    přečte snímky, najde svazek a jeho odkaz). Čekání **jiné** jen podle adresy, kterou samo uvádí, ne podle archivu
+    své knihy. Vrácené ověření webu nezapíše odpověď člověka;
+  - od výzkumu 1.39.0 čekání **jiné** u knihy s odloženými soubory jiného skenu: o nich rozhodne agent sám
+    ([R9.5.1](R9-archives.md#R9.5.1)).
+- **Nikdy:** dopis, dotaz na rodinu, svolení archivu, odeslaný dotaz, návrh přepisu, archiv jen ručně, snímky či
+  stránky, kam prohlížeč agenta nesmí (přihlášení, archiv bez svolení **přes prohlížeč**, cesta, kam seznam stromu
+  nepouští žádné automatické nástroje), a nic ve výzkumu, který slouží jako archiv. Ověření webu patřilo sem do
+  výzkumu 1.38.0.
 - **Proč čeká teď:** u takového úkolu výzkum říká důvod současného čekání, ne text zapsaný dřív: zadržené stahování
   (s webem archivu), zastavené ukládání, prohlížeč agenta teď k archivu dosáhne, rozšíření Claude in Chrome není
-  připojené v žádném prohlížeči, nebo agent výzkumu je jiný než Claude Code s rozšířením Claude in Chrome. Úkol už
+  připojené v žádném prohlížeči, od výzkumu 1.39.0 „prohlížeč agenta k … teď dosáhne – podívá se tam sám“ (web,
+  ověření webu, jiné) a „odložené soubory knihy B… (n) – který je snímkem, teď rozhodne agent sám“, nebo prohlížeč
+  agenta výzkumu strom nehlídá (jiný agent než Claude Code, Codex bez
+  potvrzeného hooku stromu nebo bez skillu pluginu prohlížeče; [R9.4.3](R9-archives.md#R9.4.3)). Úkol už
   jednou vrácený, který čeká znovu, má na konci „zkoušeno znovu 18:40, zase zadrženo“ (nebo „zase čeká“); starší
   čas než dnešní je s dnem. Výzkum řekne i počet snímků, které úkolu chybí, když ho zná.
 - **Co vrácení udělá:**
@@ -409,7 +471,11 @@ fronty a agent ji zpracuje při další práci.
     Strom; …“), aby agent věděl, co chybělo. Odpověď člověka se nezapíše;
   - co měl prohlížeč agenta pro úkol uložit a neuložil, se zahodí; příští sezení to uloží znovu;
   - nic se nespouští ani neplatí: úkol si vezme běžící výzkum (`strom run`), jinak čeká první ve frontě na příští
-    spuštění.
+    spuštění;
+  - od výzkumu 1.39.0 vrátí úkol, jehož ukládání přes prohlížeč agenta se zastavilo koncem sezení, výzkum sám, bez
+    člověka: na začátku příštího sezení agenta (`strom session start`, `strom run`), když nic není zadržené a úkol
+    nedrží žádné otevřené sezení. Úkol jde na řadu hned, s poznámkou „zpět k agentovi: sezení, které ukládalo jeho
+    snímky přes prohlížeč, skončilo uprostřed – uloží je další“, a počítá se do limitu 3× za 24 hodin.
 - **Hranice:**
   - jeden úkol nejvýš 3× za 24 hodin. Pak výzkum řekne, od kdy to jde znovu; trvá-li příčina, úkol skončí znovu
     v **Co čeká** a necyklí;
@@ -425,7 +491,7 @@ fronty a agent ji zpracuje při další práci.
   ([S4.4.14](S4-research-from-the-app.md#S4.4.14)).
 - **Platí od:** výzkum 1.37.0 (aplikace 3.32.0)
 
-<!-- zdroj: research:9d626062 src/core/retry.ts retryOf (held, stopped, screen jen se svolením permitted, ruční awaits jen bookBrowserArchive permitted nebo viaConnector; ne letter/family/check/permission, proposal, awaitsCheck, waitPhaseOf ≠ todo, actsAsArchive), RETRY_MAX 3, RETRY_WINDOW_MS 24 h, when (HH:MM dnes, jinak humanWhen) · src/commands/tasks.ts retryWake (task.retry-answer, task.retry-person: isAgent nebo STROM_SESSION bez STROM_FOR_APP, task.not-waiting, task.changed --expect, task.retry-not, task.retry-limit; vše nebo nic pod zámkem; stateChange open, queueAt {do: next, at} stejný čas, retried {at, by, givenIn app, times}, poznámka retry.note/retry.note.app, saves bez taken zahozené) · src/core/queue.ts rankTasks (tried jen sezení po retried.at; returned → ne lacksImages/blocked) · src/cli/menu-waiting.ts (ui.wait.d.retry, ui.wait.a.retry, ui.wait.retry.until, ui.wait.retry.done, skupina back.length ≥ 2 ui.wait.group.retry) · assets/lang/cs.json retry.* · assets/archives.json mza.cz screenOnly /aron/ · src/core/live.ts POST /waiting/<T…> a /group/<key> {"do":"retry"}, feature waiting.retry · strom help task wake · CHANGELOG.cs.md 1.37.0 · dirigent:spec/089 K1.1–K1.5, K1.2b, K2.1, K3.1 -->
+<!-- zdroj: research:9d626062 src/core/retry.ts retryOf (held, stopped, screen jen se svolením permitted, ruční awaits jen bookBrowserArchive permitted nebo viaConnector; ne letter/family/check/permission, proposal, awaitsCheck, waitPhaseOf ≠ todo, actsAsArchive), RETRY_MAX 3, RETRY_WINDOW_MS 24 h, when (HH:MM dnes, jinak humanWhen) · src/commands/tasks.ts retryWake (task.retry-answer, task.retry-person: isAgent nebo STROM_SESSION bez STROM_FOR_APP, task.not-waiting, task.changed --expect, task.retry-not, task.retry-limit; vše nebo nic pod zámkem; stateChange open, queueAt {do: next, at} stejný čas, retried {at, by, givenIn app, times}, poznámka retry.note/retry.note.app, saves bez taken zahozené) · src/core/queue.ts rankTasks (tried jen sezení po retried.at; returned → ne lacksImages/blocked) · src/cli/menu-waiting.ts (ui.wait.d.retry, ui.wait.a.retry, ui.wait.retry.until, ui.wait.retry.done, skupina back.length ≥ 2 ui.wait.group.retry) · assets/lang/cs.json retry.* · assets/archives.json mza.cz screenOnly /aron/ · src/core/live.ts POST /waiting/<T…> a /group/<key> {"do":"retry"}, feature waiting.retry · strom help task wake · CHANGELOG.cs.md 1.37.0 · dirigent:spec/089 K1.1–K1.5, K1.2b, K2.1, K3.1 · 1.39.0: research:c696ed2e src/core/retry.ts retryOf (kind letter/family/permission → nic; web/check/other bez awaits u bookBrowserArchive permitted → retry.web, jinak stav prohlížeče; other jen ownUrlOf; aside → retry.aside), resumeStoppedSaves (stopped bez held, heldTasks, retryLimit; open, queueAt next, retried, retry.note.resumed; neuložené SaveRecord zahozeny) · src/commands/session.ts resumeStopped (session start, strom run) · src/core/browserhelp.ts bookBrowserArchive (cesta z knownDisallow) · src/commands/tasks.ts retryWake (task.retry-not: „a letter, the family, an archive's permission, a request sent, a site or images its browser may not go to“), help task wake --retry · assets/lang/cs.json retry.web, retry.aside, retry.note.resumed · commits 165dd211, 9cdc7b7e · CHANGELOG.cs.md 1.39.0 (Zpět agentovi i víc z „Co čeká“) · dirigent:spec/089 K1.6–K1.9 -->
 
 <a id="R6.8"></a>
 ## R6.8 Knihy s nejvíc úkoly
@@ -491,11 +557,20 @@ Co výzkum z knihy nabídne, říkají podmínky archivu. Seznam archivů, kter�
   (doslovná citace chybí): nabízejí se potřebné snímky ([R9.10.1](R9-archives.md#R9.10.1)).
 - **Hranice:** podmínky archivu mají přednost před nabídkou. Celou knihu aplikace i terminál nabídnou, jen když to
   podmínky říkají.
+- **Od výzkumu 1.40.0** řekne kniha i to, jak ji získat ručně (pole `get`): **celá kniha najednou**, u archivu, který
+  ji tak dává, „jako jeden soubor ZIP po přihlášení do archivu“ (eBadatelna SOA Praha), jinak **po snímcích**.
+  Celou knihu najednou dá archiv jen účtu, který schválil; zda ji člověk má, říká jeho přepínač
+  ([R6.8.5](#R6.8.5)). Bez něj: „stažení: po snímcích – celá kniha najednou s tímto účtem není k dispozici
+  (strom task books whole {archiv} yes, až bude)“. Stejně mluví položka **Co čeká** úkolu, který čeká na snímky
+  knihy: „Stáhnout celou knihu … najednou jako jeden soubor ZIP, po přihlášení do archivu do složky … ve schránce
+  – obsahuje snímky …, které úkol potřebuje.“, nebo „Ukládat po snímcích (knihu najednou teď z tohoto archivu
+  stáhnout nejde): …“.
 - **Ovládání:** terminál: `strom task books --json` (pole `download`: `whole`, `range`, `selected`, `none`, a citace
-  `downloadTerms`). Aplikace: „Ke stažení celá kniha“, „Ke stažení snímky …“, „Ke stažení vybrané snímky …“
+  `downloadTerms`; od výzkumu 1.40.0 `get`: `whole` nebo `images`). Aplikace: „Ke stažení celá kniha“, „Ke stažení snímky …“, „Ke stažení vybrané snímky …“
   ([S4.4.4](S4-research-from-the-app.md#S4.4.4)).
-- **Platí od:** výzkum 1.35.0
+- **Platí od:** výzkum 1.35.0; jak knihu získat výzkum 1.40.0
 
+<!-- zdroj: research:fd3172b6 assets/archives.json (ebadatelna.soapraha.cz wholeBook zip, login) · src/core/books.ts get (whole | images podle přepínače) · src/core/wholestate.ts · assets/lang/cs.json ui.books.get.*, wait.get.whole*, wait.get.images · strom help task books (97f24e5a) -->
 <!-- zdroj: research:b1749433 assets/archives.json wholeBook {how offered|allowed|selected|never, says, from terms|termsPage|reply} (ebadatelna.soapraha.cz offered termsPage; digi.ceskearchivy.cz, www.ceskearchivy.cz selected reply; aron./imgx.vychodoceskearchivy.cz, vychodoceskearchivy.cz, www.landesarchiv-nrw.de, apertus.rlp.de allowed terms; agad.gov.pl, agadd*.home.net.pl allowed reply; familysearch.org, www.archion.de never; mza.cz bez wholeBook) · src/core/terms.ts wholeBookFor · src/core/books.ts downloadOf (b.url, jinak repo.url; bez údaje range), offerable · karta prace/1116-vyzkum-105-knihy-a (V4: čísla snímků znají jen čekající úkoly), -b (MZA bez citace, range) · spec 105 rozhodnutí U1 -->
 
 <a id="R6.8.2"></a>
@@ -519,12 +594,21 @@ nečeká. Patří knize a všechny její úkoly je pak čtou z disku.
   - kopie od správce souborů („33 2.jpg“, „33 kopie.jpg“) je snímek 33 a soubor, který je tentýž sken jako snímek
     pod jiným číslem, se odloží vedle jako `<soubor>.same-as-M…` a ohlásí, nikdy se potichu nesmaže; stejně jako
     ve složce čekajícího úkolu ([R9.6](R9-archives.md#R9.6)).
+  - **od výzkumu 1.40.0** se soubor ZIP celé knihy, uložený do složky knihy nebo čekajícího úkolu, napřed rozbalí
+    do téže složky a jeho snímky se pak vezmou podle čísel ve svých jménech jako ostatní (jméno, jehož číslo strom
+    nezná, zůstane ležet a řekne se). Rozbalí se jen bezpečně, jinak vůbec: jméno mimo složku, víc než 20 000
+    souborů, snímek nad 512 MB nebo všechny nad 32 GB, soubor stlačený daleko víc, než jde u skenu (ZIP bomba),
+    dvě stejná jména, soubor téhož jména už ve složce, málo místa na disku nebo ZIP, který strom nepřečte (ZIP64,
+    poškozený), nechá celý ZIP ležet a řekne proč. Z rozbaleného jen snímky (složky ZIPu zploštělé, ostatní
+    vynechané), nic se nepřepíše; ZIP pak jde do koše systému (jinak do skryté složky `.strom-unpacked/` vedle),
+    nikdy se nesmaže natrvalo. ZIP, který se ještě zapisuje, počká.
 - **Hranice:** složky čekajících úkolů se řídí [R9.6](R9-archives.md#R9.6) (tam se jinak pojmenované soubory
   očíslují i podle pořadí).
 - **Ovládání:** terminál: `strom media add --inbox --waiting`, složka v `strom task books`. Aplikace: **Otevřít
   složku** u knihy ([S4.4.4](S4-research-from-the-app.md#S4.4.4)).
-- **Platí od:** výzkum 1.35.0
+- **Platí od:** výzkum 1.35.0; ZIP celé knihy výzkum 1.40.0
 
+<!-- zdroj: research:fd3172b6 src/core/inboxzip.ts (ZIP_IN_MAX_FILES 20 000, ZIP_IN_MAX_FILE 512 MB, ZIP_IN_MAX_TOTAL 32 GB, ZIP_IN_MAX_RATIO 50, ZIP_IN_SPARE, UNPACKED_DIR .strom-unpacked, ZIP_REFUSED, moveToTrash, unsettled) · src/commands/media.ts unpackZips (složky čekajících úkolů i knih), zipLines · src/core/inboxwatch.ts -->
 <!-- zdroj: research:b1749433 src/core/inboxwait.ts bookFolders (knihy, které úkoly potřebují, bez čekající složky; nic se nevytváří), imageFileTimesOf (assets/archives.json mza.cz imageFileTimes 10) · edfd2b88 numberBookFiles (jen čísla ze jmen, .jp2 ÷ times, nenásobek → bez čísla, left; žádné číslo → inbox.unnamed), src/commands/media.ts (po čekajících složky knih, book: true, „N file(s) left lying“), src/core/live.ts (live.log) · src/core/inboxwatch.ts (most hlídá i složky knih) · src/commands/links.ts book?tree=&id=&do=folder (mkdir, openForUser, bez terminálu) · src/core/live.ts booksStatus pending · CHANGELOG.cs.md 1.35.0 „Snímky uložené do složky knihy“ · karta prace/1116-vyzkum-105-knihy-c · research:dddeb8a6 numberBookFiles stem = copyless(f), takeFiles same-as (i u knih: asideLine(b, …)) · 18fd10ec -->
 
 <a id="R6.8.3"></a>
@@ -585,6 +669,36 @@ web.
 - **Platí od:** výzkum 1.35.0
 
 <!-- zdroj: research:8d19d4f6 src/core/books.ts waitTarget (jen waiting bez awaits: wait.book → jediné živé B… ve waitingOn mimo where (BOOK_ID_IN) → null pro web/check s jednou knihou ve where a volným textem (RECORD_ID) → undefined), bookOfTask (awaits → waitTarget → jediná kniha where), booksOfTask (+ wait.book u waiting) · src/core/inboxwait.ts webWaitBook, inboxWaitOf (web) · src/commands/media.ts wakeWaiting (web: named || webWaitBook) · src/core/waiting.ts:441 book · src/core/live.ts:2180 · src/commands/tasks.ts waitOptions --book (requireRecord recordset, liveBook → chyba vzatá zpět, s --images jen táž kniha), task edit (jen waiting, task.not-waiting), taskDetail řádek book, task wait řádek pro web/check bez knihy · src/core/model.ts wait.book · assets/method/core.md (locate, request) „The book to search, not the one the trail was found in: `--book B…`.“ · CHANGELOG.cs.md 1.35.0 „Čekající úkol pod knihou, kterou je třeba prohledat“ · dirigent:prace/1117-vyzkum-kniha-cile (Návrh A–F, „lepší žádná kniha než cizí“), 1117-research-kniha-cile -->
+
+<a id="R6.8.5"></a>
+### R6.8.5 Celá kniha ke stažení: přepínač člověka a oprava úkolů
+
+Archiv, jehož podmínky celou knihu najednou nabízejí nebo dovolují (jeden ZIP po přihlášení), ji dá jen účtu, který
+schválil. Zda ji člověk má, říká jeho přepínač pro archiv: platí pro všechny knihy archivu na tomto počítači.
+
+- **Hlídá kód:**
+  - `strom task books whole <archiv> yes|no|default`: `no` (není ke stažení) – knihy archivu po snímcích; `yes`
+    (je) – zase celá kniha najednou; `default` – podle podmínek archivu (je). Bez hodnoty vypíše, co je nastavené.
+    Archiv je kniha (`B…`), archiv výzkumu (`R…`), jeho adresa nebo host. Archiv, jehož podmínky celou knihu
+    nenabízejí, nemá co nastavit;
+  - přepínač je jen člověka (jeho terminál, menu stromu, aplikace Strom), nikdy agenta: agent ho jen přečte a řekne,
+    jak ho nastavit. Ukládá se ve složce nastavení uživatele vedle svolení archivu, kam agent nic nezapisuje;
+  - **oprava úkolů** po přepnutí, `strom task books fix <archiv>`: čekající úkoly knih archivu, jejichž slova říkají
+    opačný způsob stažení, než má člověk teď. Kniha je ke stažení: úkol, který čeká na snímky podle čísel, dostane
+    napřed způsob celé knihy (ZIP knihy je obsahuje; dál čeká na tytéž snímky). Kniha ke stažení není: úkol, jehož
+    slova říkají celou knihu (ZIP), dostane napřed způsob po snímcích. Úkol, který čeká na stránky knihy bez čísel
+    snímků, zůstane, jak je, a řekne se (které snímky to jsou, strom neví);
+  - bez `--apply` se oprava jen ukáže (zdarma, nic se nezapíše) i s razítkem; `--apply` ji zapíše jednou operací,
+    s `--expect <razítko>` jen tehdy, když se od náhledu nic nezměnilo. `--undo` vrátí každému opravenému úkolu
+    jeho vlastní slova, pokud je mezitím nikdo nezměnil. `--task` omezí opravu na vybrané úkoly. Zapsat i vrátit
+    smí jen člověk;
+  - z úkolu se nemění nic jiného: na co čeká, jeho kniha ani složka.
+- **Ovládání:** terminál: `strom task books whole ebadatelna.soapraha.cz no`, `strom task books fix
+  ebadatelna.soapraha.cz`, `--apply`, `--undo`. Aplikace: **Výzkum u tohoto stromu… › Knihy › Celá kniha ke
+  stažení** ([S4.4.6](S4-research-from-the-app.md#S4.4.6)).
+- **Platí od:** výzkum 1.40.0
+
+<!-- zdroj: research:fd3172b6 src/core/wholebook.ts (záhlaví: K6.1–K6.4, wholeOfArg B…/R…/adresa/host, WHOLE_WORDS), src/core/wholestate.ts setWhole (core/terms.ts ArchiveRecord.wholeBook, složka nastavení uživatele), src/commands/tasks.ts strom task books whole (yes|no|default, jen člověk) a fix (--apply, --undo, --task, --expect, --dry-run) · src/core/live.ts POST /books/whole, POST /books/fix · strom help task books whole, task books fix (97f24e5a) · CHANGELOG.cs.md výzkumu 1.40.0 „Celá kniha archivu“ · dirigent:spec/105 U7 -->
 
 <a id="R6.9"></a>
 ## R6.9 Kontrola zápisu čekání: `strom task audit`

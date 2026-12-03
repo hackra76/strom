@@ -10,20 +10,28 @@ import { DataManager } from '../data.js';
 import { storedResearchBridge } from '../research-device.js';
 import { TreeManager } from '../tree-manager.js';
 import type { PersonId, TreeId } from '../types.js';
-import { researchTaskRef, type ResearchLinkParams } from '../research-link.js';
+import { DIARY_SEARCH_FEATURE, LOG_SINCE_FEATURE, researchTaskRef, type ResearchLinkParams } from '../research-link.js';
+import { PEOPLE_SEARCH_FEATURE } from '../device/device-research-data.js';
+import { fetchWholeSearch, type WholeResult } from '../research-diary-search.js';
 import { waitingFileWritable } from '../research-waiting-write.js';
 import { pendingHypothesesOf } from '../research-hypothesis-wait.js';
 import { acceptBatch } from '../research-hypothesis-waiting.js';
 import { fetchQueuePage, type QueuePageResult } from '../research-queue-pages.js';
+import { diaryHandover, diaryOffered, fetchDiary, type DiaryResult } from '../research-diary.js';
+import { fetchLogPage, type LogPage } from '../research-period-log.js';
+import { diaryViewHandover } from './research-diary-ui.js';
 import { researchHypotheses } from '../view-links.js';
 import { uiModule } from './module.js';
-import { followStartOf, liveSession, overviewViewing, queuePaged, researchSession, type LiveSession } from './research-ui.js';
+import { followStartOf, liveSession, overviewViewing, overviewViewingForWindows, queuePaged, researchSession, setOverviewViewingForWindows, type LiveSession } from './research-ui.js';
 import { directionsWindowState, retryDirectionProblem } from './research-directions-ui.js';
 import { queueNextOffered, taskOrderWindowState } from './research-offline-ui.js';
 import { hoverCard } from './research-overview-ui.js';
+import { noteSectionMoved } from './live-section-edit-ui.js';
+import { prefKeyOfOverview } from './live-section-prefs.js';
 import { OVERVIEW_START_MS } from './research-live-ui.js';
 import {
-    OVERVIEW_STATE_VERSION, bridgeSecrets, cloneSafe, emptyOverviewExtras, overviewChanged, overviewSessionData, overviewStatusData,
+    OVERVIEW_STATE_VERSION, bridgeSecrets, cloneSafe, emptyOverviewExtras, focusSectionWindow, overviewChanged, overviewInWindow, overviewSessionData, overviewStatusData,
+    sectionWindowsOpen,
     type OverviewAction, type OverviewExtras, type OverviewResearchState, type OverviewSource, type OverviewViewingData,
 } from '../windows/overview-window.js';
 
@@ -33,6 +41,8 @@ const filesSending = new Set<string>();
 const notesReading = new Set<string>();
 /** Stop of the verification asked by the overview window and written here now. */
 let verifyStopping = false;
+/** The diary the overview here showed when it moved to its own window (spec 142 §7), sent with its snapshots. */
+let diaryHeld: { researchId: string; read: unknown; view: unknown } | null = null;
 
 /** What the overview window draws: the followed research of the open tree, else its research viewed without following. */
 function windowSession(): { s: LiveSession; source: OverviewSource } | null {
@@ -54,10 +64,15 @@ export const overviewWindowMethods = uiModule({
      */
     overviewWindowOpenChanged(open: boolean): void {
         if (open) {
+            // The diary shown here goes along to the window (its day, direction, unfolded sessions), before it is forgotten here.
+            const researchId = DataManager.getCurrentTreeId() ? this.activeResearchId() : null;
+            const read = researchId && windowSession() ? diaryHandover() : null;
+            diaryHeld = researchId && read ? { researchId, read, view: diaryViewHandover() } : null;
             this.closeResearchOverview();
             this.renderLivePanel();
             return;
         }
+        diaryHeld = null;
         const s = liveSession();
         if (s) {
             s.overview = false;
@@ -65,6 +80,31 @@ export const overviewWindowMethods = uiModule({
             s.waitingScope = null;
         }
         this.closeOverviewViewing();
+        this.renderLivePanel();
+    },
+
+    /**
+     * A section's window is about to open from here (spec 161 §4): the Diary shown here goes along (its day,
+     * direction and unfolded sessions), as to the overview's own window.
+     */
+    noteSectionWindowOpening(key: string): void {
+        if (key !== 'timeline') return;
+        const researchId = DataManager.getCurrentTreeId() ? this.activeResearchId() : null;
+        const read = researchId && windowSession() ? diaryHandover() : null;
+        if (researchId && read) diaryHeld = { researchId, read, view: diaryViewHandover() };
+    },
+
+    /**
+     * The overview's sections in windows of their own changed (spec 161 §3, §4): the overview here draws a row
+     * for each; a section whose window closed comes back in its place, lit for a while (as after a move).
+     */
+    sectionWindowsChanged(open: readonly string[], closed: readonly string[]): void {
+        // The last one closed and nothing else showed the overview: the viewing opened for them goes.
+        if (open.length === 0 && !overviewInWindow() && overviewViewingForWindows()) this.closeOverviewViewing();
+        for (const key of closed) {
+            const pk = prefKeyOfOverview(key);
+            if (pk) noteSectionMoved(pk);
+        }
         this.renderLivePanel();
     },
 
@@ -89,7 +129,10 @@ export const overviewWindowMethods = uiModule({
         const l = liveSession();
         // Following another tree's research ends a viewing at once (syncOverviewViewing): none is opened then.
         if (!w && researchId && !(l && !l.ended)) {
+            // Opened only for the windows (a section's, spec 161): the overview here stays closed.
+            const shownHere = this.isResearchOverviewOpen();
             this.openOverviewViewing();
+            if (!shownHere) setOverviewViewingForWindows(true);
             w = windowSession();
         }
         const v = overviewViewing();
@@ -127,6 +170,10 @@ export const overviewWindowMethods = uiModule({
         const followedRun = this.followedRun();
         extras.follow = { on: this.isLiveFollowOn(), view: this.liveFollowView(), ...(followedRun ? { run: followedRun } : {}) };
         extras.lines = directionsWindowState(researchSession());
+        if (diaryHeld && diaryHeld.researchId === researchId) extras.diary = diaryHeld;
+        // The sections in windows of their own (spec 161 §3): the overview's window draws a row for each.
+        const away = [...sectionWindowsOpen()];
+        if (away.length) extras.sectionWindows = away;
         extras.taskOrder = taskOrderWindowState();
         extras.waitingWrite = this.waitingRowsWindowState(w?.s ?? null);
         const meta = treeId ? TreeManager.getTreeMetadata(treeId as TreeId) : null;
@@ -161,6 +208,10 @@ export const overviewWindowMethods = uiModule({
         const line = (id: string) => researchSession()?.researches.find(d => d.id === id) ?? null;
         const treeId = DataManager.getCurrentTreeId();
         switch (a.action) {
+            case 'section-focus':
+                // A section's row in the overview's window (spec 161 §3): its own window to the front.
+                focusSectionWindow(a.args.section);
+                return true;
             case 'show-person':
                 this.overviewShowPerson(a.args.personId as PersonId, 'docked');
                 return true;
@@ -251,7 +302,7 @@ export const overviewWindowMethods = uiModule({
                 });
             case 'run-stop':
                 // Written here (its bridge); the outcome goes back to the window's Stop.
-                return this.writeRunStop(a.args.run);
+                return this.writeRunStop(a.args.run, a.args.finish === true);
             case 'highlight-end':
                 // Only the highlight the window saw: another one begun here since stays.
                 if (this.evidenceHighlightKind() !== a.args.kind) return false;
@@ -416,6 +467,22 @@ export const overviewWindowMethods = uiModule({
                 // A page of the queue or of its search, read from this window's bridge as the docked overview reads it.
                 if (!s || !queuePaged(s)) return Promise.resolve<QueuePageResult>({ ok: false, code: 'failed' });
                 return fetchQueuePage(s.bridge.base, a.args.filter, a.args.from, a.args.count, undefined, s.features);
+            }
+            case 'diary-read': {
+                // A read of the diary from this window's bridge, as the docked overview reads it.
+                if (!s || !diaryOffered(s, this.activeResearchAgentless())) return Promise.resolve<DiaryResult>({ ok: false, code: 'failed' });
+                return fetchDiary(s.bridge.base, a.args);
+            }
+            case 'log-read': {
+                // A page of a period's changes from this window's bridge (log.since), as the docked overview reads it.
+                if (!s || !s.features?.includes(LOG_SINCE_FEATURE)) return Promise.resolve<LogPage>({ ok: false, code: 'failed' });
+                return fetchLogPage(s.bridge.log, a.args.since, a.args.until);
+            }
+            case 'diary-search': {
+                // The Diary's search in the whole research from this window's bridge, as the docked overview asks it.
+                const feature = a.args.way === 'diary' ? DIARY_SEARCH_FEATURE : PEOPLE_SEARCH_FEATURE;
+                if (!s || !s.features?.includes(feature)) return Promise.resolve<WholeResult>({ ok: false, code: 'failed' });
+                return fetchWholeSearch(s.bridge.base, a.args.way, a.args.q, a.args.lang);
             }
         }
     },

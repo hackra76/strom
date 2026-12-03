@@ -195,6 +195,45 @@ function orientedBox(s: FanSectorShape, ppu: number, curved: boolean, anchor: nu
     };
 }
 
+/** The box along the radius over the ring's whole width, 1 px off each end (FitFanLabelOptions.wholeRing). */
+export function fanLabelBoxWholeRing(s: FanSectorShape, ppu: number): FanLabelBox {
+    const box = orientedBox(s, ppu, false, (s.lo + s.hi) / 2, s.hi - s.lo);
+    return { ...box, len: (s.r2 - s.r1) * ppu - 2 };
+}
+
+/** Up to this many ancestor rings the fan keeps the fixed zoom limit (FAN_ZOOM_MAX). */
+export const FAN_ZOOM_FIXED_GENERATIONS = 6;
+
+/**
+ * The scale (screen px per fan unit) at which every sector of a person, the
+ * outermost ring's narrowest too, holds one row of its name at the minimum
+ * font `min`: across its box a row (`min` × line height) and along it a short
+ * name ("Jan D.", six characters at the estimate). The fan's zoom limit grows
+ * to it where the fixed limit leaves the outer rings bare strips (8–10
+ * generations on a phone, 1129). 0 for at most FAN_ZOOM_FIXED_GENERATIONS
+ * rings (the limit stays as it was). A box's sizes are linear in the scale and
+ * its direction does not depend on it, so two scales give each sector's need.
+ */
+export function fanNameZoomPpu(sectors: ReadonlyArray<FanSectorShape & { person: unknown; generation: number }>, min: number): number {
+    if (!(min > 0)) return 0;
+    let deepest = 0;
+    for (const s of sectors) if (s.person && s.generation > deepest) deepest = s.generation;
+    if (deepest <= FAN_ZOOM_FIXED_GENERATIONS) return 0;
+    const needCross = min * LINE_HEIGHT + 0.5;
+    const needLen = Math.max(min * 2.2, estimateFanMeasure('Jan D.', min, true)) + 0.5;
+    const need = (a: number, b: number, want: number): number => {
+        const k = b - a, c = a - k;
+        return k > 0 ? (want - c) / k : 0;
+    };
+    let ppu = 0;
+    for (const s of sectors) {
+        if (!s.person || !(s.hi > s.lo) || !(s.r2 > s.r1)) continue;
+        const b1 = fanLabelBox(s, 1), b2 = fanLabelBox(s, 2);
+        ppu = Math.max(ppu, need(b1.cross, b2.cross, needCross), need(b1.len, b2.len, needLen));
+    }
+    return Number.isFinite(ppu) ? ppu : 0;
+}
+
 /**
  * The sector's box in the other direction than fanLabelBox chose (a sector
  * under 120°): a wide short sector whose radial box holds no text at all may
@@ -208,6 +247,21 @@ export function fanLabelBoxTurned(s: FanSectorShape, ppu: number): FanLabelBox |
     const m = normAngle(chosen.anchor);
     if (!chosen.curved && Math.min(Math.abs(m - 180), m, 360 - m) < 22) return null;
     return orientedBox(s, ppu, !chosen.curved, chosen.anchor, chosen.aspan);
+}
+
+/**
+ * The boxes a partner band of the two-way fan may write its one row in: along
+ * its arc first (whatever fanLabelBox chose: across a band of a few px no
+ * text goes), then along its radius (a sector under 120°). A narrow band, or
+ * one beside the horizontal, where fanLabelBox gives neither, still names the
+ * partner where a row fits: upright along the arc, or along the radius once
+ * zoomed in (1201: such a band beside a column of children stayed bare while
+ * the rings around it had their names).
+ */
+export function fanBandLabelBoxes(s: FanSectorShape, ppu: number): FanLabelBox[] {
+    const chosen = fanLabelBox(s, ppu);
+    const arc = chosen.curved ? chosen : orientedBox(s, ppu, true, chosen.anchor, chosen.aspan);
+    return s.hi - s.lo >= 120 ? [arc] : [arc, orientedBox(s, ppu, false, chosen.anchor, chosen.aspan)];
 }
 
 /** The rotation of a radial label: along the radius, never upside down — §4.3. */
@@ -339,6 +393,15 @@ export interface FitFanLabelOptions {
      * leave the sector without a name. Missing: `min` is the end (print, screen).
      */
     floor?: number;
+    /**
+     * A descendant's sector (the two-way fan): its ring is narrower than an
+     * ancestor ring (DESC_W against RING_W), so where neither of its boxes
+     * holds anything, the box along the radius over the ring's whole width
+     * (1 px off each end, not 4) still takes the short forms — the surname or
+     * the initials, as the ancestors' outer ring writes them at the same scale
+     * (157 P1: on a phone the outer descendants were colour only).
+     */
+    wholeRing?: boolean;
 }
 
 const LINE_HEIGHT = 1.18;
@@ -574,6 +637,11 @@ export function fitFanSectorLabel(
         }
     }
     if (label) return { label, box };
+    if (opts.wholeRing) {
+        const wbox = adjust(fanLabelBoxWholeRing(s, ppu));
+        const wlabel = fitFanLabel(p, wbox, opts);
+        if (wlabel) return { label: wlabel, box: wbox };
+    }
     return opts.floor != null && opts.floor < opts.min
         ? fitBelowMin(p, [box, ...(turned ? [adjust(turned)] : [])], opts, opts.floor)
         : null;

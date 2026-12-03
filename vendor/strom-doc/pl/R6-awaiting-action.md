@@ -57,8 +57,15 @@ Rodzaj oczekiwania wyznacza sekcję, grupę i możliwe akcje: **skany**, **witry
 - **Od badania 1.26.0:** `--kind images` przy `--images` i `--kind check` przy `--check` traktuje się jako powtórzenie,
   nie błąd.
 - **Obowiązuje od:** badanie 1.0.0. Rodzaje, `--to` i `--request` od 1.14.0.
+- **Od badania 1.39.0 (najpierw przeglądarka agenta):** agent nie zapisze oczekiwania przy adresie lub księdze
+  archiwum, do którego jego przeglądarka ma dostęp (zgoda **przez przeglądarkę**) i jest gotowa, dopóki jego
+  przeglądarka nie otworzyła tam w tej sesji żadnej strony. Polecenie zostaje odrzucone, nic się nie zapisuje, a agent
+  słyszy drogę przez swoją przeglądarkę: zapisać lub odczytać skany, znaleźć wolumin i jego odnośnik. Oczekiwanie się
+  zapisuje, gdy przeglądarka tam była i się nie udało (sprawdzenie, czy przy komputerze jest człowiek, logowanie,
+  archiwum ją zatrzymało), albo gdy przeglądarka nie jest gotowa. Nie dotyczy to listu i rodziny ani oczekiwania na
+  przeglądarkę (`--browser`, [R6.2.3](#R6.2.3)).
 
-<!-- zdroj: research:src/commands/tasks.ts:975-1050 task wait, :497-520 waitOptions, :392-417 stateChange · src/core/model.ts:540 WAIT_KINDS · src/core/waitkind.ts:150 waitKindOf (ASK_USER, firstClause) · assets/method/waiting.md -->
+<!-- zdroj: research:src/commands/tasks.ts:975-1050 task wait, :497-520 waitOptions, :392-417 stateChange · src/core/model.ts:540 WAIT_KINDS · src/core/waitkind.ts:150 waitKindOf (ASK_USER, firstClause) · assets/method/waiting.md · 1.39.0: research:165dd211 src/commands/tasks.ts refuseOwnBrowserWait (isAgent; ne letter/family; bookBrowserArchive permitted; browserState ready; currentSession; siteAskedSince, lastTabOn; task.wait-own-browser), src/core/metrics.ts siteAskedSince · CHANGELOG.cs.md 1.39.0 (agent už takové snímky či stránky nenechá na člověku dřív, než tam zkusí svůj prohlížeč) -->
 
 <a id="R6.2.1"></a>
 ### R6.2.1 Skany zapisane ręcznie
@@ -84,9 +91,18 @@ Rodzaj oczekiwania wyznacza sekcję, grupę i możliwe akcje: **skany**, **witry
   B0003 …: sesja agenta się zakończyła – kontynuuje ją następna sesja; albo skany 12-15 zapisać ręcznie z … do
   folderu zadania”). Dotyczy to także oczekiwań zapisanych przez starsze badanie.
   Gdy przeszkoda minęła, człowiek zwraca zadanie agentowi ([R6.7.3](#R6.7.3)).
+- **Od badania 1.39.0:** zapisywanie zatrzymane końcem sesji wraca do agenta samo na początku jego następnej sesji
+  ([R6.7.3](#R6.7.3)); w **Co czeka** zostaje dopiero wtedy, gdy zadanie w ciągu 24 godzin wróciło już 3×. Skan,
+  z którego zapisu nic nie było, zapisuje ponownie agent; na zgodę na pobieranie się nie czeka
+  ([R9.5](R9-archives.md#R9.5)).
+- **Od badania 1.40.0:** gdy skany z archiwum tylko przez przeglądarkę agent zapisałby sam po jednym kroku
+  (rozszerzenie Claude in Chrome, zgoda „przez przeglądarkę” albo Claude Code zamiast agenta, którego przeglądarki
+  strom nie pilnuje), ten krok podaje **Co czeka**, `strom status` i `strom doctor` ([R9.4.3](R9-archives.md#R9.4.3)).
+  Przy Codexie tylko to, że skany zapisuje się ręcznie.
 - **Obowiązuje od:** badanie 1.0.0. Budzenie po zapisaniu od 1.15.0.
 
-<!-- zdroj: research:62e335eb, 6fee0f71 src/core/inboxwait.ts (000.jpg jednou, pořadí složky po 20 min, částečný příchod) · 81de7cdb src/core/waiting.ts waitOnNow, ownSaveSaid (browser.wait.held, browser.wait.stopped) · src/commands/tasks.ts:1000-1025 (--images, inbox) · src/commands/media.ts:135-170 wakeWaiting · assets/method/waiting.md · app:src/research-waiting.ts:251 waitingActions (folder) · src/ui/research-overview-ui.ts:1023, src/ui/waiting-task-ui.ts:231 · src/strings.ts waitingTask.openFolder -->
+<!-- zdroj: research:fd3172b6 src/core/browserfix.ts browserFix, browserFixWords · src/commands/tasks.ts fixOf · src/cli/menu-waiting.ts browserFixHere · dirigent:spec/156 -->
+<!-- zdroj: research:62e335eb, 6fee0f71 src/core/inboxwait.ts (000.jpg jednou, pořadí složky po 20 min, částečný příchod) · 81de7cdb src/core/waiting.ts waitOnNow, ownSaveSaid (browser.wait.held, browser.wait.stopped) · 1.39.0: research:9cdc7b7e src/core/retry.ts resumeStoppedSaves (retryLimit), src/commands/session.ts resumeStopped · 48d079a1, 476f065d src/commands/media.ts heldSaves (savedNothing), src/core/waiting.ts ownWaitNow · src/commands/tasks.ts:1000-1025 (--images, inbox) · src/commands/media.ts:135-170 wakeWaiting · assets/method/waiting.md · app:src/research-waiting.ts:251 waitingActions (folder) · src/ui/research-overview-ui.ts:1023, src/ui/waiting-task-ui.ts:231 · src/strings.ts waitingTask.openFolder -->
 
 <a id="R6.2.2"></a>
 ### R6.2.2 Witryna do sprawdzenia
@@ -101,6 +117,40 @@ i skany**, **Tylko do przeglądania** lub **Nie działa**, z opcjonalną notatk�
 - **Obowiązuje od:** badanie 1.14.0
 
 <!-- zdroj: research:src/commands/tasks.ts:439-470 checkUrl (task.check-search) · src/core/model.ts:510 CHECK_ANSWERS · src/core/waiting.ts:51-65 SECTION · src/cli/menu-waiting.ts:637 checkSite -->
+
+<a id="R6.2.3"></a>
+### R6.2.3 Czeka na przeglądarkę agenta
+
+Zadanie potrzebuje przeglądarki agenta do archiwum dostępnego tylko przez przeglądarkę człowieka
+([R9.5](R9-archives.md#R9.5)), ale żadna przeglądarka nie jest połączona albo połączonych jest kilka i żadna nie jest
+na tym komputerze. Zadanie czeka wtedy na przeglądarkę, nie na ręcznie zapisane skany.
+
+- **Pilnuje kod:**
+  - `strom task wait T… --browser none` (żadna połączona): tekst oczekiwania pisze sam strom, „przeglądarka agenta –
+    teraz żadna nie jest połączona; zadanie wróci samo, gdy przeglądarka otworzy stronę w tym badaniu”. Zadanie wraca
+    do kolejki samo po pierwszej stronie, którą przeglądarka agenta (Claude in Chrome) otworzy w tym badaniu, w
+    dowolnej sesji; albo człowiek zwróci je z Co czeka (**Zwrócić agentowi**, [R6.7.3](#R6.7.3)). Od człowieka nic
+    nie jest potrzebne;
+  - `strom task wait T… --browser "A|B"` (kilka połączonych, żadna na tym komputerze): zadanie czeka na odpowiedź
+    człowieka, „Której przeglądarki ma używać agent: A / B? (żadna z nich nie jest na tym komputerze; odpowiedź
+    zostanie zapamiętana dla tego komputera)”. Nazwy są te, które podaje lista połączonych przeglądarek, co najmniej
+    dwie, każda najwyżej 200 znaków;
+  - odpowiedź musi wskazać jedną z oferowanych przeglądarek: tę samą nazwę bez względu na wielkość liter i znaki
+    diakrytyczne albo jednoznaczną część nazwy. Inaczej zostaje odrzucona i nic się nie zapisuje. Wybór zapisuje się
+    jako ustawienie tego komputera `browser.name` i przywraca do kolejki także inne zadania badania, które czekały na
+    wybór. Brief agenta wybiera potem tę przeglądarkę, gdy jest połączona;
+  - `--browser` nie idzie razem z `--images` ani `--check` i nie potrzebuje `--on`. Rodzaj oczekiwania to **inne**.
+    Nowe oczekiwanie zadania usuwa oczekiwanie na przeglądarkę.
+- **Tylko metodyka:** przeglądarki innego komputera agent nigdy sam nie wybiera; ktoś może przy nim pracować. W sesji
+  automatycznej: kilka połączonych, wybiera `browser.name`, inaczej przeglądarkę na tym komputerze, inaczej lokalną;
+  żadna z nich, czeka z `--browser "A|B"`; żadna połączona, czeka z `--browser none`; potem sesja się kończy. W
+  czacie agent pyta człowieka.
+- **Obsługa:** terminal: `strom task wait T… --browser none|"<nazwa>|<nazwa>"`, odpowiedź w **Co czeka** albo
+  `strom task wake T… --answer "<nazwa>"`; `strom config set browser.name "<nazwa>"` i `strom config unset
+  browser.name` (agent zapyta znowu), oba tylko człowiek. Aplikacja: odpowiedź przy pozycji w Czeka na załatwienie.
+- **Obowiązuje od:** badanie 1.39.0
+
+<!-- zdroj: research:e8050986 src/commands/tasks.ts task wait --browser (awaitsBrowser, none|"A|B", ≥ 2 názvy, ≤ 200 znaků, ne s --images/--check, wait.kind other, browserWaitSaid), task wake --answer (chosenBrowser, task.browser-name, saveUserConfig browserName, ostatní waitsForBrowser(true) zpět), stateChange (awaitsBrowser smazáno) · src/core/browserwait.ts waitsForBrowser, chosenBrowser (foldText, jednoznačná část), wakeBrowserWaits · src/core/chromehook.ts answerChromeEvent (post, ne app ani codex → wakeBrowserWaits) · src/core/retry.ts retryOf (awaitsBrowser bez názvů → retry.browser; s názvy ne) · src/core/config.ts browser.name (kind text) · src/commands/setup.ts requireHuman browser.name · src/brief/brief.ts browserRules (chosen, --browser) · assets/lang/cs.json browser.none, browser.which, retry.browser · test/cli/browser-wait.test.ts -->
 
 <a id="R6.3"></a>
 ## R6.3 Decyzje
@@ -392,7 +442,10 @@ zadanie do kolejki, a agent przetwarza ją przy następnej pracy.
 - Zadania odłożonego nie ma na liście ani w kolejce. Z datą `--until` wraca samo, otwarte jest już w tym dniu. Bez daty
   czeka, aż ktoś je obudzi. Odłożenie wymaga powodu.
 - **Obsługa:** terminal: `strom task park T… --reason "<dlaczego>" --until RRRR-MM-DD`, cofnięcie `strom task wake T…`.
-  Aplikacja: sekcja **Kolejka**, **Odłóż** (odnośnik do terminala, bez daty).
+  Aplikacja: sekcja **Kolejka**, **Odłóż** (odnośnik do terminala, bez daty); od aplikacji 3.35.0 z badaniem 1.40.0
+  **Odłóż**, **Porzuć** i **Przywróć** bezpośrednio, bez terminala, także z urządzenia
+  ([S4.2](S4-research-from-the-app.md#S4.2)). Bez powodu badanie napisze go samo, w języku badania. Zadanie odłożone
+  z powodu decyzji o archiwum przywróci tylko ta decyzja na komputerze.
 - **Obowiązuje od:** badanie 1.0.0. Powrót po skanach od 1.15.0, po decyzji archiwum od 1.14.0.
 - **Od badania 1.26.0:**
   - skany przywracają tylko zadanie, które czeka na skany właśnie tej księgi. Zadania czekającego na sprawdzenie
@@ -425,14 +478,27 @@ odpowiedź człowieka, a zadanie trafia od razu na początek kolejki.
     przeglądarkę;
   - strona w przeglądarce archiwum, której `strom media save` nie zna (dziś ARON Morawskiego Archiwum Krajowego,
     `www.mza.cz/aron/…`), tylko ze zgodą **przez przeglądarkę**: agent tylko odczytuje skany z ekranu, żaden się nie
-    zapisuje.
-- **Nigdy:** list, zapytanie do rodziny, sprawdzenie strony, zgoda archiwum, wysłane zapytanie, propozycja
-  transkrypcji, archiwum tylko ręcznie, skany księgi, do której przeglądarka agenta nie ma dostępu, i nic w badaniu,
-  które służy jako archiwum.
+    zapisuje;
+  - od badania 1.39.0 zadanie, które czeka na przeglądarkę agenta, bo żadna nie była połączona (`--browser none`,
+    [R6.2.3](#R6.2.3)); powód „przeglądarka agenta – po połączeniu praca idzie dalej”. Zadanie, które czeka na wybór
+    przeglądarki, przywraca tylko odpowiedź człowieka;
+  - od badania 1.39.0 witryna do obejrzenia, sprawdzenie strony (`--check`) i oczekiwanie **inne** przy archiwum, do
+    którego przeglądarka agenta ma dostęp (zgoda **przez przeglądarkę**), także zapisane wcześniej: to, co robiłby
+    tam człowiek, robi przeglądarka agenta (zapisuje lub odczytuje skany, znajduje wolumin i jego odnośnik).
+    Oczekiwanie **inne** tylko według adresu, który samo podaje, nie według archiwum swojej księgi. Zwrócone
+    sprawdzenie strony nie zapisuje odpowiedzi człowieka;
+  - od badania 1.39.0 oczekiwanie **inne** przy księdze z odłożonymi plikami innego skanu: o nich rozstrzyga agent sam
+    ([R9.5.1](R9-archives.md#R9.5.1)).
+- **Nigdy:** list, zapytanie do rodziny, zgoda archiwum, wysłane zapytanie, propozycja transkrypcji, archiwum tylko
+  ręcznie, skany lub strony, do których przeglądarka agenta nie ma dostępu (logowanie, archiwum bez zgody **przez
+  przeglądarkę**, ścieżka, od której lista stroma trzyma z dala wszystkie automatyczne narzędzia), i nic w badaniu,
+  które służy jako archiwum. Sprawdzenie strony należało tu do badania 1.38.0.
 - **Dlaczego czeka teraz:** przy takim zadaniu badanie podaje powód obecnego czekania, nie tekst zapisany wcześniej:
   wstrzymane pobieranie (ze stroną archiwum), zatrzymane zapisywanie, przeglądarka agenta sięga teraz do archiwum,
-  rozszerzenie Claude in Chrome nie jest podłączone w żadnej przeglądarce albo agent badania jest inny niż Claude
-  Code z rozszerzeniem Claude in Chrome. Zadanie już raz zwrócone, które znów czeka, kończy się „ponowiono 18:40,
+  rozszerzenie Claude in Chrome nie jest podłączone w żadnej przeglądarce, od badania 1.39.0 „przeglądarka agenta
+  sięga teraz do … – sama tam zajrzy” (internet, sprawdzenie strony, inne) i „odłożone pliki księgi B… (n) – który
+  jest skanem, rozstrzyga teraz sam agent”, albo strom nie pilnuje przeglądarki agenta
+  badania (inny agent niż Claude Code, Codex bez potwierdzonego hooka stroma lub bez skilla wtyczki przeglądarki; [R9.4.3](R9-archives.md#R9.4.3)). Zadanie już raz zwrócone, które znów czeka, kończy się „ponowiono 18:40,
   znów wstrzymane” (albo „znów czeka”); czas starszy niż dzisiejszy jest z dniem. Badanie podaje też liczbę skanów,
   których zadaniu brakuje, gdy ją zna.
 - **Co robi zwrot:**
@@ -445,7 +511,12 @@ odpowiedź człowieka, a zadanie trafia od razu na początek kolejki.
   - to, co przeglądarka agenta miała dla zadania zapisać i nie zapisała, zostaje odrzucone; następna sesja zapisze to
     od nowa;
   - nic się nie uruchamia ani nie płaci: zadanie weźmie trwające badanie (`strom run`), w przeciwnym razie czeka
-    pierwsze w kolejce na następne uruchomienie.
+    pierwsze w kolejce na następne uruchomienie;
+  - od badania 1.39.0 zadanie, którego zapisywanie przez przeglądarkę agenta zatrzymał koniec sesji, zwraca samo
+    badanie, bez człowieka: na początku następnej sesji agenta (`strom session start`, `strom run`), gdy nic nie jest
+    wstrzymane i zadania nie trzyma żadna otwarta sesja. Zadanie trafia od razu na początek kolejki z notatką
+    „z powrotem do agenta: sesja, która zapisywała jego skany przez przeglądarkę, skończyła się w połowie – zapisze
+    je następna” i liczy się do limitu 3× w ciągu 24 godzin.
 - **Granice:**
   - jedno zadanie najwyżej 3× w ciągu 24 godzin. Potem badanie mówi, od kiedy znów można; gdy przyczyna trwa,
     zadanie znów trafia do **Co czeka** i nie krąży;
@@ -462,7 +533,7 @@ odpowiedź człowieka, a zadanie trafia od razu na początek kolejki.
   ([S4.4.14](S4-research-from-the-app.md#S4.4.14)).
 - **Obowiązuje od:** badanie 1.37.0 (aplikacja 3.32.0)
 
-<!-- zdroj: research:9d626062 src/core/retry.ts retryOf (held, stopped, screen jen se svolením permitted, ruční awaits jen bookBrowserArchive permitted nebo viaConnector; ne letter/family/check/permission, proposal, awaitsCheck, waitPhaseOf ≠ todo, actsAsArchive), RETRY_MAX 3, RETRY_WINDOW_MS 24 h, when (HH:MM dnes, jinak humanWhen) · src/commands/tasks.ts retryWake (task.retry-answer, task.retry-person: isAgent nebo STROM_SESSION bez STROM_FOR_APP, task.not-waiting, task.changed --expect, task.retry-not, task.retry-limit; vše nebo nic pod zámkem; stateChange open, queueAt {do: next, at} stejný čas, retried {at, by, givenIn app, times}, poznámka retry.note/retry.note.app, saves bez taken zahozené) · src/core/queue.ts rankTasks (tried jen sezení po retried.at; returned → ne lacksImages/blocked) · src/cli/menu-waiting.ts (ui.wait.d.retry, ui.wait.a.retry, ui.wait.retry.until, ui.wait.retry.done, skupina back.length ≥ 2 ui.wait.group.retry) · assets/lang/cs.json retry.* · assets/archives.json mza.cz screenOnly /aron/ · src/core/live.ts POST /waiting/<T…> a /group/<key> {"do":"retry"}, feature waiting.retry · strom help task wake · CHANGELOG.cs.md 1.37.0 · dirigent:spec/089 K1.1–K1.5, K1.2b, K2.1, K3.1 -->
+<!-- zdroj: research:9d626062 src/core/retry.ts retryOf (held, stopped, screen jen se svolením permitted, ruční awaits jen bookBrowserArchive permitted nebo viaConnector; ne letter/family/check/permission, proposal, awaitsCheck, waitPhaseOf ≠ todo, actsAsArchive), RETRY_MAX 3, RETRY_WINDOW_MS 24 h, when (HH:MM dnes, jinak humanWhen) · src/commands/tasks.ts retryWake (task.retry-answer, task.retry-person: isAgent nebo STROM_SESSION bez STROM_FOR_APP, task.not-waiting, task.changed --expect, task.retry-not, task.retry-limit; vše nebo nic pod zámkem; stateChange open, queueAt {do: next, at} stejný čas, retried {at, by, givenIn app, times}, poznámka retry.note/retry.note.app, saves bez taken zahozené) · src/core/queue.ts rankTasks (tried jen sezení po retried.at; returned → ne lacksImages/blocked) · src/cli/menu-waiting.ts (ui.wait.d.retry, ui.wait.a.retry, ui.wait.retry.until, ui.wait.retry.done, skupina back.length ≥ 2 ui.wait.group.retry) · assets/lang/cs.json retry.* · assets/archives.json mza.cz screenOnly /aron/ · src/core/live.ts POST /waiting/<T…> a /group/<key> {"do":"retry"}, feature waiting.retry · strom help task wake · CHANGELOG.cs.md 1.37.0 · dirigent:spec/089 K1.1–K1.5, K1.2b, K2.1, K3.1 · 1.39.0: research:c696ed2e src/core/retry.ts retryOf (kind letter/family/permission → nic; web/check/other bez awaits u bookBrowserArchive permitted → retry.web, jinak stav prohlížeče; other jen ownUrlOf; aside → retry.aside), resumeStoppedSaves (stopped bez held, heldTasks, retryLimit; open, queueAt next, retried, retry.note.resumed; neuložené SaveRecord zahozeny) · src/commands/session.ts resumeStopped (session start, strom run) · src/core/browserhelp.ts bookBrowserArchive (cesta z knownDisallow) · src/commands/tasks.ts retryWake (task.retry-not: „a letter, the family, an archive's permission, a request sent, a site or images its browser may not go to“), help task wake --retry · assets/lang/cs.json retry.web, retry.aside, retry.note.resumed · commits 165dd211, 9cdc7b7e · CHANGELOG.cs.md 1.39.0 (Zpět agentovi i víc z „Co čeká“) · dirigent:spec/089 K1.6–K1.9 -->
 
 <a id="R6.8"></a>
 ## R6.8 Księgi z największą liczbą zadań
@@ -531,11 +602,20 @@ archiwum.
   informacji (brak dosłownego cytatu): proponowane są potrzebne skany ([R9.10.1](R9-archives.md#R9.10.1)).
 - **Granice:** warunki archiwum mają pierwszeństwo przed propozycją. Całą księgę aplikacja i terminal zaproponują
   tylko wtedy, gdy mówią tak warunki.
+- **Od badania 1.40.0** księga mówi też, jak ją zdobyć ręcznie (pole `get`): **cała księga naraz**, przy archiwum,
+  które ją tak daje, „jako jeden plik ZIP po zalogowaniu w archiwum” (eBadatelna SOA Praha), w przeciwnym razie
+  **skan po skanie**. Całą księgę naraz archiwum daje tylko kontu, które zatwierdziło; czy człowiek je ma, mówi jego
+  przełącznik ([R6.8.5](#R6.8.5)). Bez niego: „pobieranie: skan po skanie – cała księga naraz z tym kontem
+  niedostępna (strom task books whole {archiwum} yes, gdy będzie)”. Tak samo mówi pozycja **Co czeka** zadania, które
+  czeka na skany księgi: „Pobrać całą księgę … naraz jako jeden plik ZIP, po zalogowaniu w archiwum do folderu …
+  w skrzynce – są w niej skany …, których potrzebuje zadanie.”, albo „Zapisywać skan po skanie (księgi naraz nie da
+  się teraz pobrać z tego archiwum): …”.
 - **Obsługa:** terminal: `strom task books --json` (pole `download`: `whole`, `range`, `selected`, `none`, oraz
-  cytat `downloadTerms`). Aplikacja: „Do pobrania cała księga”, „Do pobrania skany …”, „Do pobrania wybrane skany …”
-  ([S4.4.4](S4-research-from-the-app.md#S4.4.4)).
-- **Obowiązuje od:** badanie 1.35.0
+  cytat `downloadTerms`; od badania 1.40.0 `get`: `whole` lub `images`). Aplikacja: „Do pobrania cała księga”, „Do
+  pobrania skany …”, „Do pobrania wybrane skany …” ([S4.4.4](S4-research-from-the-app.md#S4.4.4)).
+- **Obowiązuje od:** badanie 1.35.0; jak zdobyć księgę badanie 1.40.0
 
+<!-- zdroj: research:fd3172b6 assets/archives.json (ebadatelna.soapraha.cz wholeBook zip, login) · src/core/books.ts get (whole | images podle přepínače) · src/core/wholestate.ts · assets/lang/cs.json ui.books.get.*, wait.get.whole*, wait.get.images · strom help task books (97f24e5a) -->
 <!-- zdroj: research:b1749433 assets/archives.json wholeBook {how offered|allowed|selected|never, says, from terms|termsPage|reply} (ebadatelna.soapraha.cz offered termsPage; digi.ceskearchivy.cz, www.ceskearchivy.cz selected reply; aron./imgx.vychodoceskearchivy.cz, vychodoceskearchivy.cz, www.landesarchiv-nrw.de, apertus.rlp.de allowed terms; agad.gov.pl, agadd*.home.net.pl allowed reply; familysearch.org, www.archion.de never; mza.cz bez wholeBook) · src/core/terms.ts wholeBookFor · src/core/books.ts downloadOf (b.url, jinak repo.url; bez údaje range), offerable · karta prace/1116-vyzkum-105-knihy-a (V4: čísla snímků znají jen čekající úkoly), -b (MZA bez citace, range) · spec 105 rozhodnutí U1 -->
 
 <a id="R6.8.2"></a>
@@ -560,12 +640,23 @@ czeka żadne zadanie. Należą do księgi i wszystkie jej zadania czytają je po
   - kopia od menedżera plików („33 2.jpg”, „33 kopie.jpg”) to skan 33, a plik, który jest tym samym skanem co skan
     pod innym numerem, odkłada się obok jako `<plik>.same-as-M…` i zgłasza, nigdy nie usuwa się go po cichu; tak samo
     jak w folderze czekającego zadania ([R9.6](R9-archives.md#R9.6)).
+  - **od badania 1.40.0** plik ZIP całej księgi, zapisany w folderze księgi lub czekającego zadania, zostaje
+    najpierw rozpakowany do tego samego folderu, a jego skany są potem brane według numerów w swoich nazwach jak
+    pozostałe (nazwa, której numeru strom nie zna, zostaje i zostaje zgłoszona). Rozpakowuje się tylko bezpiecznie,
+    w przeciwnym razie wcale: nazwa poza folderem, więcej niż 20 000 plików, skan powyżej 512 MB lub wszystkie
+    powyżej 32 GB, plik skompresowany o wiele bardziej, niż to możliwe przy skanie (bomba ZIP), dwie takie same
+    nazwy, plik o tej samej nazwie już w folderze, za mało miejsca na dysku albo ZIP, którego strom nie przeczyta
+    (ZIP64, uszkodzony), zostawiają cały ZIP i strom mówi dlaczego. Z rozpakowanego tylko skany (foldery ZIP-a
+    spłaszczone, reszta pominięta), nic nie zostaje nadpisane; ZIP trafia potem do kosza systemu (w przeciwnym razie
+    do ukrytego folderu `.strom-unpacked/` obok), nigdy nie jest usuwany na stałe. ZIP, który jeszcze się zapisuje,
+    czeka.
 - **Granice:** foldery czekających zadań rządzą się [R9.6](R9-archives.md#R9.6) (tam inaczej nazwane pliki numeruje
   się także według kolejności).
 - **Obsługa:** terminal: `strom media add --inbox --waiting`, folder w `strom task books`. Aplikacja: **Otwórz
   folder** przy księdze ([S4.4.4](S4-research-from-the-app.md#S4.4.4)).
-- **Obowiązuje od:** badanie 1.35.0
+- **Obowiązuje od:** badanie 1.35.0; ZIP całej księgi badanie 1.40.0
 
+<!-- zdroj: research:fd3172b6 src/core/inboxzip.ts (ZIP_IN_MAX_FILES 20 000, ZIP_IN_MAX_FILE 512 MB, ZIP_IN_MAX_TOTAL 32 GB, ZIP_IN_MAX_RATIO 50, ZIP_IN_SPARE, UNPACKED_DIR .strom-unpacked, ZIP_REFUSED, moveToTrash, unsettled) · src/commands/media.ts unpackZips (složky čekajících úkolů i knih), zipLines · src/core/inboxwatch.ts -->
 <!-- zdroj: research:b1749433 src/core/inboxwait.ts bookFolders (knihy, které úkoly potřebují, bez čekající složky; nic se nevytváří), imageFileTimesOf (assets/archives.json mza.cz imageFileTimes 10) · edfd2b88 numberBookFiles (jen čísla ze jmen, .jp2 ÷ times, nenásobek → bez čísla, left; žádné číslo → inbox.unnamed), src/commands/media.ts (po čekajících složky knih, book: true, „N file(s) left lying“), src/core/live.ts (live.log) · src/core/inboxwatch.ts (most hlídá i složky knih) · src/commands/links.ts book?tree=&id=&do=folder (mkdir, openForUser, bez terminálu) · src/core/live.ts booksStatus pending · CHANGELOG.cs.md 1.35.0 „Snímky uložené do složky knihy“ · karta prace/1116-vyzkum-105-knihy-c · research:dddeb8a6 numberBookFiles stem = copyless(f), takeFiles same-as (i u knih: asideLine(b, …)) · 18fd10ec -->
 
 <a id="R6.8.3"></a>
@@ -631,6 +722,39 @@ zadania czekającego na internet.
 - **Obowiązuje od:** badanie 1.35.0
 
 <!-- zdroj: research:8d19d4f6 src/core/books.ts waitTarget (jen waiting bez awaits: wait.book → jediné živé B… ve waitingOn mimo where (BOOK_ID_IN) → null pro web/check s jednou knihou ve where a volným textem (RECORD_ID) → undefined), bookOfTask (awaits → waitTarget → jediná kniha where), booksOfTask (+ wait.book u waiting) · src/core/inboxwait.ts webWaitBook, inboxWaitOf (web) · src/commands/media.ts wakeWaiting (web: named || webWaitBook) · src/core/waiting.ts:441 book · src/core/live.ts:2180 · src/commands/tasks.ts waitOptions --book (requireRecord recordset, liveBook → chyba vzatá zpět, s --images jen táž kniha), task edit (jen waiting, task.not-waiting), taskDetail řádek book, task wait řádek pro web/check bez knihy · src/core/model.ts wait.book · assets/method/core.md (locate, request) „The book to search, not the one the trail was found in: `--book B…`.“ · CHANGELOG.cs.md 1.35.0 „Čekající úkol pod knihou, kterou je třeba prohledat“ · dirigent:prace/1117-vyzkum-kniha-cile (Návrh A–F, „lepší žádná kniha než cizí“), 1117-research-kniha-cile -->
+
+<a id="R6.8.5"></a>
+### R6.8.5 Cała księga do pobrania: przełącznik osoby i poprawka zadań
+
+Archiwum, którego warunki oferują lub dopuszczają całą księgę naraz (jeden ZIP po zalogowaniu), daje ją tylko kontu,
+które zatwierdziło. Czy człowiek je ma, mówi jego przełącznik dla archiwum: dotyczy wszystkich ksiąg archiwum na tym
+komputerze.
+
+- **Pilnuje kod:**
+  - `strom task books whole <archiwum> yes|no|default`: `no` (nie jest do pobrania) – księgi archiwum skan po skanie;
+    `yes` (jest) – znowu cała księga naraz; `default` – według warunków archiwum (jest). Bez wartości wypisuje, co
+    jest ustawione. Archiwum to księga (`B…`), archiwum badania (`R…`), jego adres lub host. Archiwum, którego
+    warunki nie oferują całej księgi, nie ma czego ustawiać;
+  - przełącznik należy tylko do człowieka (jego terminal, menu drzewa, aplikacja Strom), nigdy do agenta: agent go
+    tylko czyta i mówi, jak go ustawić. Zapisuje się w folderze ustawień użytkownika obok zgód archiwów, gdzie agent
+    niczego nie zapisuje;
+  - **poprawka zadań** po przełączeniu, `strom task books fix <archiwum>`: czekające zadania ksiąg archiwum, których
+    słowa mówią odwrotny sposób pobierania niż ten, który człowiek ma teraz. Księga jest do pobrania: zadanie, które
+    czeka na skany według numerów, dostaje najpierw sposób całej księgi (ZIP księgi je zawiera; dalej czeka na te same
+    skany). Księga nie jest do pobrania: zadanie, którego słowa mówią całą księgę (ZIP), dostaje najpierw sposób skan
+    po skanie. Zadanie, które czeka na strony księgi bez numerów skanów, zostaje, jak jest, i zostaje to powiedziane
+    (których skanów to dotyczy, strom nie wie);
+  - bez `--apply` poprawka jest tylko pokazana (bezpłatnie, nic się nie zapisuje), także ze znacznikiem; `--apply`
+    zapisuje ją jedną operacją, z `--expect <znacznik>` tylko wtedy, gdy od podglądu nic się nie zmieniło. `--undo`
+    zwraca każdemu poprawionemu zadaniu jego własne słowa, jeśli nikt ich w międzyczasie nie zmienił. `--task`
+    ogranicza poprawkę do wybranych zadań. Zapisać i cofnąć może tylko człowiek;
+  - w zadaniu nie zmienia się nic innego: na co czeka, jego księga ani folder.
+- **Obsługa:** terminal: `strom task books whole ebadatelna.soapraha.cz no`, `strom task books fix
+  ebadatelna.soapraha.cz`, `--apply`, `--undo`. Aplikacja: **Badanie dla tego drzewa… › Księgi › Cała księga do
+  pobrania** ([S4.4.6](S4-research-from-the-app.md#S4.4.6)).
+- **Obowiązuje od:** badanie 1.40.0
+
+<!-- zdroj: research:fd3172b6 src/core/wholebook.ts (záhlaví: K6.1–K6.4, wholeOfArg B…/R…/adresa/host, WHOLE_WORDS), src/core/wholestate.ts setWhole (core/terms.ts ArchiveRecord.wholeBook, složka nastavení uživatele), src/commands/tasks.ts strom task books whole (yes|no|default, jen člověk) a fix (--apply, --undo, --task, --expect, --dry-run) · src/core/live.ts POST /books/whole, POST /books/fix · strom help task books whole, task books fix (97f24e5a) · CHANGELOG.cs.md výzkumu 1.40.0 „Celá kniha archivu“ · dirigent:spec/105 U7 -->
 
 <a id="R6.9"></a>
 ## R6.9 Kontrola zapisu czekania: `strom task audit`

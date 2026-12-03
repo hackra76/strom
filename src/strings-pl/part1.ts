@@ -73,7 +73,8 @@ export const plPart1: Pick<StringsType, 'toolbar' | 'treeSwitcher' | 'menu' | 'm
         importFromFile: 'Dane są gdzie indziej (GEDCOM z MyHeritage, Ancestry…)',
         youCard: 'ja?',
         lockedTitle: 'Dane są zablokowane – aby kontynuować, trzeba je odblokować',
-        lockedSubtitle: 'Drzewo jest zaszyfrowane. Przeglądanie i edycja są możliwe po podaniu hasła.'
+        lockedSubtitle: 'Drzewo jest zaszyfrowane. Przeglądanie i edycja są możliwe po podaniu hasła.',
+        learn: 'Podstawy genealogii: od czego zacząć',
     },
 
     demo: {
@@ -266,6 +267,10 @@ export const plPart1: Pick<StringsType, 'toolbar' | 'treeSwitcher' | 'menu' | 'm
         titleAncestors: (name: string) => `Przodkowie: ${name}`,
         titleGift: (name: string) => `Rodowód: ${name}`,
         titleDescendants: (name: string) => `Potomkowie: ${name}`,
+        titleAncestorsOnly: 'Przodkowie',
+        titleDescendantsOnly: 'Potomkowie',
+        titleGiftOnly: 'Rodowód',
+        omitNothing: 'W tym wyborze są tylko osoby żyjące, a opcja „Pomiń żyjących” je pomija: nie zostaje nic do pokazania.',
         outlineRod: (label: string, range: string) => `Ród ${label} · rozdz. ${range}`,
         outlineFamilies: (range: string) => `Rodziny · rozdz. ${range}`,
         estimate: (pages: number, persons: number, chapters: number) =>
@@ -363,6 +368,7 @@ export const plPart1: Pick<StringsType, 'toolbar' | 'treeSwitcher' | 'menu' | 'm
             titleEdited: 'Zmieniono',
             titleRevert: 'według wyboru',
             coverProtected: 'Dane osób żyjących są skrócone.',
+            coverOmitted: 'Osoby żyjące są pominięte.',
             openHint: 'Księga otwiera się w nowym oknie. Stamtąd można ją wydrukować lub zapisać.',
             partsCount: (k: number, n: number) => `${k} z ${n}`,
             notesRow: 'Notatki i dane dla badaczy',
@@ -674,6 +680,7 @@ export const plPart1: Pick<StringsType, 'toolbar' | 'treeSwitcher' | 'menu' | 'm
                 : gender === 'male' ? 'mąż w rodzie {rod}' : 'przez małżeństwo w rodzie {rod}',
             bornInto: '· ród z urodzenia {rod}',
             menu: 'Akcje rodu',
+            menuPerson: 'Akcje osoby',
             showInTree: 'Pokaż ród w drzewie',
             edit: 'Edytuj ród…',
             split: 'Załóż ród od tej osoby…',
@@ -1076,6 +1083,12 @@ export const plPart1: Pick<StringsType, 'toolbar' | 'treeSwitcher' | 'menu' | 'm
         } as Record<string, string>,
         kindOther: 'Inna dana',
         nameAtPerson: 'Imię w karcie osoby ›',
+        provenAgain: 'już udokumentowane · przeczytać ponownie',
+        seenAt: (d: string, kept: boolean) => (kept ? `sprawdzono ${d}: pozostaje` : `sprawdzono ${d}: udokumentowane`),
+        readAgain: 'przeczytać ponownie',
+        nameRow: 'Imię: zweryfikować przy imieniu ›',
+        allDone: 'Wszystko jest już sprawdzone; zaznaczony wiersz zostanie przeczytany ponownie.',
+        allDoneToast: 'Wszystko jest już sprawdzone, nic nie dodano do kolejki.',
     },
 
     origin: {

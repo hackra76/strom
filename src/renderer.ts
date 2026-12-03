@@ -5,7 +5,9 @@
 
 import { DataManager } from './data.js';
 import { IMAGES_ARRIVED_EVENT, IMAGES_STATE_EVENT, imageLoads, personsByNearness } from './image-loads.js';
-import { cardAvatarHtml, cardImageRowHtml, cardImageView, cardTooltipPhotoHtml, imgPhaseDelay, imgStateOf, setImgState, withImgAria, type CardImageView } from './ui/image-slot.js';
+import { cardAvatarHtml, cardImageRowHtml, cardImageView, cardTooltipPhotoHtml, imgPhaseDelay, imgStateOf, setImgState, smallPhoto, withImgAria, type CardImageView } from './ui/image-slot.js';
+import { setPreviewsFull } from './image-src.js';
+import { PREVIEW_PX } from './image-ref.js';
 import { sameImgSource, showsImage } from './image-src.js';
 import { getUI } from './ui-ref.js';
 import { cardStatusAria, cardStatusWords, statusMarkHtml } from './ui/fact-status.js';
@@ -62,9 +64,9 @@ import {
 import { renderDebugOverlay, clearDebugOverlay } from './debug-overlay.js';
 import { debugPanel } from './debug-panel.js';
 import { yearOf, displayYear, formatFlexDate, shortYearRanges } from './dates.js';
-import { computeTimelineModel } from './timeline.js';
-import { buildTimelineSvg, timelineRowsTop, TimelineBranchSigns, TimelineSvgOptions } from './timeline-chart.js';
-import type { TimelineModel } from './timeline.js';
+import { computeTimelineModel, clampTimelineView, isWholeTimelineView, zoomTimelineView, panTimelineView, lifeTimelineView } from './timeline.js';
+import { buildTimelineSvg, buildTimelineOverlaySvg, timelinePinnedIds, TIMELINE_RULER_H, timelineRowsTop, timelineRowTops, timelineRowAt, TimelineBranchSigns, TimelineSvgOptions } from './timeline-chart.js';
+import type { TimelineModel, TimelineAxis } from './timeline.js';
 import { HISTORY_CHANGED_EVENT } from './ui/history-ui.js';
 import { TIMELINE_HISTORY_OPTIONS_EVENT } from './ui/timeline-history-ui.js';
 import { sortLifeEvents } from './events.js';
@@ -113,6 +115,7 @@ import { pillUnderFinger } from './card-tap.js';
 import { showFocusToast, hideFocusToast } from './focus-toast.js';
 import { VIEW_STEP_EVENT } from './windows/window-focus.js';
 import { getWindowRole } from './windows/window-role.js';
+import { PERSON_CHOSEN_EVENT } from './windows/window-selection.js';
 import { openCardMenuFromKeyboard } from './ui/keyboard-access.js';
 import { syncDepthStepper } from './ui/depth-stepper.js';
 import { rememberOpenedFocus, updateDefaultFocusButtons } from './ui/default-focus.js';
@@ -279,6 +282,16 @@ interface LiveRender {
 }
 
 /** What a live load tells the rest of the app (src/ui/live-follow-ui.ts sets it). */
+/** The Timeline as it stands (spec 128 §3): the open detail, the rows' and the panel's scroll. */
+export interface TimelineState {
+    detail: { personId: PersonId; ev?: { year: number; type?: string }; big?: boolean } | null;
+    /** The years shown (spec 128 §7); null: the whole axis. */
+    view?: { from: number; to: number } | null;
+    scrollTop: number;
+    scrollLeft: number;
+    panelScroll: number;
+}
+
 export interface LiveRenderHooks {
     /** The colour (a CSS value) of the session a person's change belongs to. */
     colorOf?: (id: PersonId) => string;
@@ -331,8 +344,14 @@ const IMAGE_VIEW_REDRAW_MS = 600;
 const TIMELINE_WINDOW_MIN_ROWS = 150;
 const TIMELINE_WINDOW_MARGIN = 20;
 const TIMELINE_WINDOW_SLACK = 5;
+/** A zoom or pan gesture settles this long after its last step: then the labels are drawn (spec 128 §7). */
+const TIMELINE_SETTLE_MS = 120;
 /** How often a pan or a zoom orders the queue of images anew (ms). */
 const IMAGE_PRIORITY_MS = 250;
+/** The cards this far around the view (px) get their portraits' state too (updateCardImages), as the hydrator reads ahead. */
+const CARD_IMAGES_MARGIN_PX = 300;
+/** The card tooltip's photo (index.html .card-tooltip .tt-photo, px). */
+const TOOLTIP_PHOTO_PX = 56;
 
 /**
  * The cards (world rectangles) that stand in the view of `view` (the
@@ -745,6 +764,7 @@ class TreeRendererClass {
     private renderSeq = 0;
     /** Signature of the last places datalist, to skip rebuilding it unchanged. */
     private placesDatalistSig: string | null = null;
+    private placesDatalistOf: { data: StromData; revision: number; count: number } | null = null;
 
     /** Fan chart: how many ancestor rings to draw (3–10, persisted on the device; older 4–8 values stay). */
     private fanGenerations = readFanSetting(FAN_STORAGE_KEYS.generations, v => {
@@ -1067,6 +1087,13 @@ class TreeRendererClass {
         if (this.viewMode !== 'fan') this.fanView?.deactivate();
         // The Timeline's history popover (spec 121 §2) belongs to that view only.
         if (this.viewMode !== 'timeline') getUI().closeTimelinePopover?.();
+        // The zoom stays (spec 128 §7); its floating column and the wheel's hint do not.
+        if (this.viewMode !== 'timeline') { this.timelineCursor = null; getUI().resetTimelineZoomVisit?.(); getUI().syncTimelineZoom?.(); }
+        // So does the person's detail on the axis (spec 128 §1).
+        if (this.viewMode !== 'timeline' && this.timelineDetail) {
+            this.timelineDetail = null;
+            getUI().syncTimelineDetail?.();
+        }
         // Chrome that belongs to some views only (the evidence pill) reads it here.
         // A followed research's card stood below the Fan's, the Timeline's or the Table view's bar: back at the top it is placed again.
         const was = document.body.dataset.viewMode;
@@ -2055,6 +2082,8 @@ class TreeRendererClass {
         if (!personId) {
             personId = this.findDefaultFocusPerson();
         }
+        // A focus is shown on the Timeline again (its chip's × hid it, spec 128 §6).
+        this.timelineFocusShown = true;
         // A new focus ends the confirmation of the previous one (§2)
         hideFocusToast();
 
@@ -4695,7 +4724,15 @@ class TreeRendererClass {
     updatePlacesDatalist(): void {
         const list = document.getElementById('places-datalist');
         if (!list) return;
-        const places = placeList(DataManager.getData());
+        // The tree's places only once per state of the data: every render
+        // walked the whole tree for them (spec 160 U2b).
+        const data = DataManager.getData();
+        const revision = DataManager.getRevision();
+        const seen = this.placesDatalistOf;
+        if (seen && seen.data === data && seen.revision === revision
+            && list.childElementCount === seen.count) return;
+        const places = placeList(data);
+        this.placesDatalistOf = { data, revision, count: places.length };
         // Rebuilding the datalist on every render is wasted DOM work; only
         // refresh it when the place list actually changed.
         const sig = places.map(p => p.display).join('\u0001');
@@ -4797,18 +4834,23 @@ class TreeRendererClass {
      * the sticky bar); a long timeline's row not drawn yet is found by its
      * place among the rows and drawn by the scroll.
      */
-    private scrollTimelineToPerson(id: PersonId): void {
+    private scrollTimelineToPerson(id: PersonId, behavior: ScrollBehavior = 'smooth'): void {
         const d = this.timelineDraw;
         const g = this.timelineGeometry();
         if (!d || !g || !d.container.isConnected) return;
         const i = d.model.rows.findIndex(r => r.personId === id);
         if (i < 0) return;
         const box = d.container;
-        const rowTop = g.rowsTop + i * g.rowH;
-        const viewTop = box.scrollTop + g.bar;
-        const viewBottom = box.scrollTop + box.clientHeight;
-        if (rowTop < viewTop) box.scrollBy({ top: rowTop - viewTop - 8, behavior: 'smooth' });
-        else if (rowTop + g.rowH > viewBottom) box.scrollBy({ top: rowTop + g.rowH - viewBottom + 8, behavior: 'smooth' });
+        const rowTop = g.rowsTop + g.tops[i];
+        // The whole row (an open one is taller), as far as it fits under the bar.
+        // Under the bar the pinned row may stand (spec 128 §6); over the bottom a phone's sheet (§11).
+        const over = this.timelineStickyHeight();
+        const under = getUI().timelineSheetInset();
+        const rowH = Math.min(g.tops[i + 1] - g.tops[i], box.clientHeight - g.bar - over - under - 16);
+        const viewTop = box.scrollTop + g.bar + over;
+        const viewBottom = box.scrollTop + box.clientHeight - under;
+        if (rowTop < viewTop) box.scrollBy({ top: rowTop - viewTop - 8, behavior });
+        else if (rowTop + rowH > viewBottom) box.scrollBy({ top: rowTop + rowH - viewBottom + 8, behavior });
     }
 
     getWindowSelected(): PersonId | null {
@@ -5361,6 +5403,8 @@ class TreeRendererClass {
         canvas.style.setProperty('--img-phase', imgPhase);
         this.wireImageLoads();
         this.scheduleImagePriority();
+        // The previews whole or small for the cards just drawn (their avatar's size may have changed).
+        this.scheduleCardImagesInView();
         const renderedAt = Date.now();
         this.observeTreeOnScreen();
         // The lines of details the card type draws (Detailed, Register, Custom), null for Compact and Normal.
@@ -6832,6 +6876,9 @@ class TreeRendererClass {
 
     private imageLoadsWired = false;
     private cardImagesQueued = false;
+    private inViewQueued = false;
+    /** Cards off screen missed an update of their portraits (updateCardImages): a pan or a zoom brings it. */
+    private cardImagesStale = false;
     private imageRenderTimer: ReturnType<typeof setTimeout> | null = null;
     private imagePriorityTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -6857,7 +6904,41 @@ class TreeRendererClass {
         };
         window.addEventListener(IMAGES_ARRIVED_EVENT, () => onImages(true));
         window.addEventListener(IMAGES_STATE_EVENT, () => onImages(false));
-        ZoomPan.onChange(() => this.scheduleImagePriority());
+        ZoomPan.onChange(() => {
+            this.scheduleImagePriority();
+            this.scheduleCardImagesInView();
+        });
+    }
+
+    /**
+     * After a pan or a zoom (one per frame): the cards that came into view get
+     * the portraits' state they missed off screen (updateCardImages), and the
+     * cards' previews are shown whole once a portrait is larger on the screen
+     * than its preview (spec 159 U4), small again below that.
+     */
+    private scheduleCardImagesInView(): void {
+        if (this.inViewQueued) return;
+        this.inViewQueued = true;
+        requestAnimationFrame(() => {
+            this.inViewQueued = false;
+            if (this.cardImagesStale) this.updateCardImages();
+            this.updatePreviewsFull();
+        });
+    }
+
+    /**
+     * Whether the cards show their portraits whole: the avatar (or the
+     * tooltip's photo, 56 px) at the zoom and the screen's pixel ratio is
+     * larger than PREVIEW_PX by a quarter; it goes back below a tenth more
+     * (no switching to and fro at the edge).
+     */
+    private updatePreviewsFull(): void {
+        const canvas = document.getElementById('tree-canvas');
+        if (!canvas || STANDALONE_VIEWS.includes(this.viewMode)) return;
+        const avatar = canvas.querySelector<HTMLElement>(':scope > .person-card .card-avatar');
+        const px = Math.max(TOOLTIP_PHOTO_PX, avatar?.offsetWidth ?? 0) * ZoomPan.getTransform().scale * (window.devicePixelRatio || 1);
+        const full = canvas.hasAttribute('data-preview-full') ? px > PREVIEW_PX * 1.1 : px > PREVIEW_PX * 1.25;
+        setPreviewsFull(canvas, full);
     }
 
     private scheduleCardImages(): void {
@@ -6888,15 +6969,21 @@ class TreeRendererClass {
     updateCardImages(): void {
         const canvas = document.getElementById('tree-canvas');
         if (!canvas || STANDALONE_VIEWS.includes(this.viewMode)) return;
+        // Only the cards in view and near it (spec 159 U4): a portrait set off screen would be read and decoded for
+        // nothing; those cards get theirs when a pan or a zoom brings them in (scheduleCardImagesInView).
+        const near = new Set<string>(this.onScreenPersonIds(CARD_IMAGES_MARGIN_PX));
+        this.cardImagesStale = near.size < this.positions.size;
         canvas.querySelectorAll<HTMLElement>(':scope > .person-card[data-id]').forEach(card => {
             const id = card.dataset.id as PersonId;
+            if (!near.has(id)) return;
             const person = DataManager.getPerson(id);
             if (!person || person.isPlaceholder) return;
             const entry = imageLoads.entryOf(`person:${id}:photo`);
             const avatar = card.querySelector<HTMLElement>('.card-avatar');
             const tooltip = card.querySelector<HTMLElement>('.card-tooltip');
             if (!entry && !avatar?.hasAttribute('data-img-sha') && !tooltip?.hasAttribute('data-img-sha')) return;
-            const photo = person.photo || undefined;
+            // A pooled photo is shown from its preview (spec 159 U4), as the card was built.
+            const photo = smallPhoto(person.photo || undefined);
             const view = cardImageView(imgStateOf(`person:${id}:photo`, !!photo), !!photo);
             const initials = () => personInitials(person.firstName, shownNameParts(person, '', false).surname) || '?';
             if (entry) {
@@ -6962,14 +7049,16 @@ class TreeRendererClass {
         return personsByNearness(DataManager.getData(), this.focusPersonId, [...this.onScreenPersonIds(), ...this.positions.keys()]);
     }
 
-    /** The drawn cards on screen now (the tree's container), nearest the middle of the view first. */
-    onScreenPersonIds(): PersonId[] {
+    /** The drawn cards on screen now (the tree's container; `margin` px around it too), nearest the middle of the view first. */
+    onScreenPersonIds(margin = 0): PersonId[] {
         const container = document.getElementById('tree-container');
         if (!container || STANDALONE_VIEWS.includes(this.viewMode)) return [];
         const view = { width: container.clientWidth, height: container.clientHeight };
+        if (view.width <= 0 || view.height <= 0) return [];
         const w = this.config.cardWidth;
+        const t = ZoomPan.getTransform();
         return cardsOnScreen([...this.positions].map(([id, p]) => ({ id, x: p.x, y: p.y, w, h: this.cardHeightOf(id) })),
-            ZoomPan.getTransform(), view);
+            { scale: t.scale, tx: t.tx + margin, ty: t.ty + margin }, { width: view.width + 2 * margin, height: view.height + 2 * margin });
     }
 
     /** After a pan or a zoom (at most every IMAGE_PRIORITY_MS): the queue of a load running takes the cards on screen first. */
@@ -7738,7 +7827,7 @@ class TreeRendererClass {
         if (this.fanLookState.saveAsDefault()) this.fanLookChanged();
     }
 
-    /** "Back to default" of the panel. */
+    /** "Reset to default" of the panel. */
     resetFanLookToDefault(): void {
         if (this.fanLookState.resetToDefault()) this.fanLookChanged();
     }
@@ -7842,6 +7931,17 @@ class TreeRendererClass {
     private timelineHtml = '';
     private timelineMeasureCtx: CanvasRenderingContext2D | null | undefined;
 
+    private timelineEventCtx: CanvasRenderingContext2D | null | undefined;
+
+    /** An event label's width in the timeline's font (10.5 px, spec 128 §7), for laying the labels of a row. */
+    private timelineEventMeasure(container: HTMLElement): ((text: string) => number) | undefined {
+        if (this.timelineEventCtx === undefined) this.timelineEventCtx = document.createElement('canvas').getContext('2d');
+        const ctx = this.timelineEventCtx;
+        if (!ctx) return undefined;
+        ctx.font = `400 10.5px ${getComputedStyle(container).fontFamily || 'sans-serif'}`;
+        return (text) => Math.ceil(ctx.measureText(text).width) + 1;
+    }
+
     /** A shared mark's label width in the timeline's own font (semibold 11.5 px), for placing it beside other marks. */
     private timelineLabelMeasure(container: HTMLElement): ((text: string) => number) | undefined {
         if (this.timelineMeasureCtx === undefined) this.timelineMeasureCtx = document.createElement('canvas').getContext('2d');
@@ -7880,9 +7980,18 @@ class TreeRendererClass {
                 getUI().openTimelineHistoryRow(ids, this.focusPersonId, c);
                 return true;
             };
+            // Zoom and pan (spec 128 §7, §11): the wheel, a drag, two fingers, a double tap.
+            getUI().wireTimelineZoom(container);
             container.addEventListener('click', (e) => {
                 // The view's bar and the choice of a selection under it handle their own clicks.
                 if ((e.target as Element).closest('#timeline-toolbar, .scope-pick')) return;
+                // The click that ends a drag of the years is no click on the axis.
+                if (getUI().timelineClickSwallowed()) return;
+                // The line of time (spec 128 §8): a pinned year's ×, a pinned year off the years shown.
+                const pinTag = (e.target as Element).closest<SVGGElement>('.tl-pin-tag[data-pin]');
+                if (pinTag) { this.unpinTimelineYear(Number(pinTag.dataset.pin)); return; }
+                const pinOff = (e.target as Element).closest<SVGGElement>('.tl-pin-off[data-pin-off]');
+                if (pinOff) { this.showTimelineYear(Number(pinOff.dataset.pinOff)); return; }
                 if (histCluster(e)) return;
                 // The row's label opens its options (spec 121 §5); "Clear filter" of an empty filter (§10).
                 const histBtn = (e.target as Element).closest<HTMLElement>('.tl-hist-btn');
@@ -7897,8 +8006,48 @@ class TreeRendererClass {
                     getUI().openTimelineHistory(locRow.dataset.personId, ids);
                     return;
                 }
-                const g = (e.target as Element).closest('[data-person-id]') as HTMLElement | null;
-                if (g?.dataset.personId) this.setFocus(g.dataset.personId as PersonId);
+                // The open row's chart (spec 128 §1): its links do not leave the page; "N children ›" opens more.
+                const target = e.target as Element;
+                if (target.closest('.tl-chart')) {
+                    if (target.closest('.tl-kids-more')) { e.preventDefault(); getUI().timelineKidsMore(); return; }
+                    if (target.closest('a')) e.preventDefault();
+                    return;
+                }
+                // The line, the name or a dot opens the person's detail on the axis (spec 128 §1); the focus,
+                // the selection and the span stay. The rest of the row, after the line's end, is no click.
+                const g = target.closest<SVGGElement>('.timeline-bar[data-person-id]');
+                const id = g?.dataset.personId as PersonId | undefined;
+                const dot = target.closest<SVGElement>('.tl-dot[data-ev]');
+                const onLine = !!dot || !!target.closest('.tl-bar-hit, .tl-bar-rect, .tl-name, .tl-arrow');
+                if (id && onLine) lastLineClick = { id, t: performance.now() };
+                if (id && dot) {
+                    // A dot: the detail at its event, and its year pinned (spec 128 §8).
+                    this.openTimelineDetail(id, { ev: { year: Number(dot.dataset.ev), type: dot.dataset.evType } });
+                    this.pinTimelineYear(Number(dot.dataset.ev));
+                } else if (id && onLine) {
+                    this.openTimelineDetail(id);
+                } else {
+                    // The ruler, or the empty plot past a line's end (a mouse; a finger only on the ruler): the year pinned.
+                    const p = this.getTimelinePlot();
+                    const year = this.timelineYearAt(e.clientX);
+                    if (!p || year === null || e.clientY < p.svgTop) return;
+                    const onRuler = e.clientY < p.svgTop + TIMELINE_RULER_H;
+                    const touch = (e as PointerEvent).pointerType === 'touch' || (e as PointerEvent).pointerType === 'pen';
+                    if (onRuler || !touch) this.pinTimelineYear(year);
+                    // A tap beside the lines with the phone's sheet open closes it (spec 128 §11).
+                    else if (this.timelineDetail && getUI().timelineSheetOpen()) this.closeTimelineDetail();
+                }
+            });
+            // A double click on a line: zoom to that life (spec 128 §7).
+            // The first click opened the detail and drew the rows anew: the second may land on the new drawing
+            // (the open row's chart), so the line of the first click counts.
+            let lastLineClick: { id: PersonId; t: number } | null = null;
+            container.addEventListener('dblclick', (e) => {
+                const target = e.target as Element;
+                const id = target.closest<SVGGElement>('.timeline-bar[data-person-id]')?.dataset.personId as PersonId | undefined;
+                if (id && target.closest('.tl-bar-hit, .tl-bar-rect, .tl-dot, .tl-name')) this.zoomTimelineToLife(id);
+                else if (lastLineClick && performance.now() - lastLineClick.t < 800) this.zoomTimelineToLife(lastLineClick.id);
+                lastLineClick = null;
             });
             container.addEventListener('keydown', (e) => {
                 if (e.key !== 'Enter' && e.key !== ' ') return;
@@ -7914,30 +8063,73 @@ class TreeRendererClass {
             // The row's options changed (spec 121 §5): drawn from what was computed, nothing read anew.
             window.addEventListener(TIMELINE_HISTORY_OPTIONS_EVENT, redraw);
             // A long timeline draws the rows in view: scrolled, the rows coming into view are drawn.
+            // The pinned row under the bar follows (spec 128 §6); the hover card goes (§5).
             let scrollFrame = 0;
             container.addEventListener('scroll', () => {
-                if (scrollFrame || !this.timelineDraw?.windowed) return;
+                getUI().hideTimelineHover();
+                if (scrollFrame) return;
                 scrollFrame = requestAnimationFrame(() => {
                     scrollFrame = 0;
-                    if (this.viewMode === 'timeline' && this.timelineWindowStale()) this.drawTimelineRows();
+                    if (this.viewMode !== 'timeline') return;
+                    if (this.timelineDraw?.windowed && this.timelineWindowStale()) this.drawTimelineRows();
+                    this.syncTimelineSticky();
                 });
             }, { passive: true });
+            // The rows by the keyboard (spec 128 §10): ↑ / ↓ the row before / after, Enter / Space its detail.
+            container.addEventListener('focusin', (e) => {
+                const g = (e.target as Element).closest?.<SVGGElement>('.timeline-bar:not(.is-pinned)[data-person-id]');
+                if (g?.dataset.personId) this.noteTimelineKbdRow(g.dataset.personId as PersonId);
+            });
+            container.addEventListener('keydown', (e) => {
+                if (e.altKey || e.ctrlKey || e.metaKey || e.defaultPrevented) return;
+                const g = (e.target as Element).closest?.<SVGGElement>('.timeline-bar:not(.is-pinned)[data-person-id]');
+                const id = g?.dataset.personId as PersonId | undefined;
+                if (!g || !id || e.target !== g) return;
+                if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    this.openTimelineDetail(id);
+                    getUI().focusTimelineDetailName();
+                    return;
+                }
+                if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+                e.preventDefault();
+                const delta = e.key === 'ArrowDown' ? 1 : -1;
+                if (this.timelineDetail && !this.timelineDetail.big) {
+                    // With a detail open the arrows switch it; the keyboard goes with the row.
+                    this.stepTimelineDetail(delta);
+                    const now = this.timelineDetail?.personId;
+                    if (now) this.timelineDraw?.container.querySelector<SVGGElement>(`.timeline-bar:not(.is-pinned)[data-person-id="${CSS.escape(now)}"]`)?.focus({ preventScroll: true });
+                    return;
+                }
+                this.focusTimelineRowStep(id, delta);
+            });
             // Paper gets every row (index.html prints the whole timeline), the screen its window again after.
+            // The browser's print is the whole axis (spec 128 §9): no zoom, no open row; drawn as it was afterwards.
+            const printRedraw = (): void => {
+                if (this.viewMode !== 'timeline') return;
+                if (this.timelineViewState || this.timelineDetail) this.redrawTimeline();
+                else if (this.timelineDraw?.windowed) this.drawTimelineRows();
+            };
             window.addEventListener('beforeprint', () => {
                 this.timelinePrinting = true;
-                if (this.viewMode === 'timeline' && this.timelineDraw?.windowed) this.drawTimelineRows();
+                printRedraw();
             });
             window.addEventListener('afterprint', () => {
                 this.timelinePrinting = false;
-                if (this.viewMode === 'timeline' && this.timelineDraw?.windowed) this.drawTimelineRows();
+                printRedraw();
             });
         }
 
         // The rows of the Timeline's scope (spec 098 §11a): This view, the selection or the whole tree.
         const ids = getUI().timelineScopePersons() as unknown as string[];
         const todayYear = new Date().getFullYear();
+        const data = DataManager.getData();
+        // A detail of a person no longer in the tree is closed (a tree switched, the person deleted).
+        if (this.timelineDetail && !data.persons[this.timelineDetail.personId]) this.timelineDetail = null;
+        // The history row's life line (spec 128 §6): the person whose detail is open, else the focused one while shown.
+        const lifeId = this.timelineDetail?.personId ?? (this.timelineFocusShown ? this.focusPersonId : null);
         // The history row of the whole timeline (spec 121 §1): kept while the rows and the data stay, the focus only its line.
-        const history = getUI().timelineHistoryAll(ids, this.focusPersonId);
+        const history = getUI().timelineHistoryAll(ids, lifeId);
         // The events' houses in their tooltips (spec 030 §12).
         const model = computeTimelineModel(DataManager.getData(), ids, todayYear, { houses: true, ...(history ? { history } : {}) });
         getUI().setTimelineHistoryDrawn(model.history?.events ?? [], model.rows.map(r => r.personId), model.history);
@@ -7948,7 +8140,23 @@ class TreeRendererClass {
         const isMobile = isMobileViewport();
         const ROW_H = isMobile ? 28 : 30;
         const LABEL_W = isMobile ? 96 : 160;
+        // The detail's panel takes its width on the right before the axis is measured (spec 128 §1).
+        // The browser's print (spec 128 §9): the whole axis without the detail (its panel hidden by @media print).
+        const printing = this.timelinePrinting;
+        getUI().applyTimelineDetailWidth(!!this.timelineDetail && !printing);
         const W = Math.max(320, container.clientWidth || 800);
+        // The open row (its life chart in the axis' scale) and the focused person's row pinned on top (spec 128 §1, §6).
+        const openId = printing ? undefined : this.timelineDetail?.personId;
+        const openIndex = openId ? model.rows.findIndex(r => r.personId === openId) : -1;
+        // The years shown (spec 128 §7): the zoom kept across view switches, clamped to this model's axis.
+        const view = printing ? null : this.timelineViewFor(model.axis);
+        const shown = view ?? model.axis;
+        const openRow = openIndex >= 0
+            ? getUI().timelineOpenRow(model.rows[openIndex], {
+                plotW: Math.max(40, W - LABEL_W - 16), axis: { from: shown.minYear, to: shown.maxYear }, rowH: ROW_H, narrow: isMobile,
+            })
+            : null;
+        const pinnedIds = this.timelineFocusShown ? timelinePinnedIds(model.rows, this.focusPersonId, openId) : [];
 
         // The on-screen SVG is built by the shared pure builder (screen mode:
         // CSS classes + foreignObject labels). The poster reuses the same
@@ -7969,13 +8177,492 @@ class TreeRendererClass {
             measureLabel: this.timelineLabelMeasure(container),
             branches: this.timelineBranchSigns(),
             selection,
+            openRow,
+            pinnedIds,
+            view,
+            ...(this.timelineGesture ? { detail: 'dots' as const } : {}),
+            measureEvent: this.timelineEventMeasure(container),
+            // The keyboard's row (spec 128 §10): the open detail's, else the one last focused.
+            kbdId: openId ?? this.timelineKbdId,
+            detailPanelId: 'tl-detail',
+            // The pinned row stays under the bar while the rows scroll (spec 128 §6): a wide screen.
+            sticky: !isMobile && pinnedIds.length > 0,
         };
         this.timelineDraw = {
             model, opts, container, body,
             windowed: model.rows.length > TIMELINE_WINDOW_MIN_ROWS,
             drawn: null,
+            tops: timelineRowTops(model.rows.length, ROW_H, openRow ? { index: openIndex, height: openRow.height } : null, pinnedIds.length),
         };
         this.drawTimelineRows();
+        // The panel and the chips on the bar follow the state just drawn; the zoom's controls the years.
+        getUI().syncTimelineDetail();
+        getUI().syncTimelineZoom();
+    }
+
+    // ── The person's detail on the axis (spec 128 §1–§3, §6) ──
+
+    /** The open detail: its person, the point a dot opened, the panel's scroll, the larger detail (spec 128 §4). */
+    private timelineDetail: { personId: PersonId; ev?: { year: number; type?: string }; panelScroll: number; big?: boolean } | null = null;
+    /** The row the keyboard was last on (spec 128 §10): its tab stop while no detail is open. */
+    private timelineKbdId: PersonId | null = null;
+    /** The focused person shown on the Timeline (the chip, the pinned row, the history row's line); its chip's × hides it. */
+    private timelineFocusShown = true;
+
+    /** The Timeline's model as last drawn (its rows, the history row); null: not drawn. */
+    getTimelineModel(): TimelineModel | null {
+        return this.timelineDraw?.model ?? null;
+    }
+
+    /** The person whose detail is open on the Timeline, the point a dot opened (null: none). */
+    getTimelineDetail(): { personId: PersonId; ev?: { year: number; type?: string }; big?: boolean } | null {
+        return this.timelineDetail;
+    }
+
+    /**
+     * The larger detail on and off (spec 128 §4): the axis stays as it is under
+     * it (its scroll, its years), only the detail is drawn anew.
+     */
+    setTimelineDetailBig(big: boolean): void {
+        if (!this.timelineDetail || !!this.timelineDetail.big === big) return;
+        this.timelineDetail = { ...this.timelineDetail, big };
+        getUI().syncTimelineDetail();
+    }
+
+    /** The lineage signs of the rows as last drawn (the detail's head shows the person's, spec 112). */
+    getTimelineBranchSigns(): TimelineBranchSigns | null {
+        return this.timelineDraw?.opts.branches ?? null;
+    }
+
+    /** The row the keyboard is on now (spec 128 §10): kept as its tab stop. */
+    noteTimelineKbdRow(id: PersonId): void {
+        this.timelineKbdId = id;
+        const d = this.timelineDraw;
+        if (d) d.opts = { ...d.opts, kbdId: this.timelineDetail?.personId ?? id };
+    }
+
+    /**
+     * The keyboard on the row `delta` away from `fromId` (↑ / ↓, spec 128 §10):
+     * a row out of the drawn window is scrolled to and drawn first.
+     */
+    focusTimelineRowStep(fromId: PersonId, delta: 1 | -1): void {
+        const d = this.timelineDraw;
+        if (!d) return;
+        const i = d.model.rows.findIndex(r => r.personId === fromId);
+        const next = d.model.rows[i + delta];
+        if (i < 0 || !next) return;
+        const id = next.personId as PersonId;
+        this.noteTimelineKbdRow(id);
+        const sel = `.timeline-bar:not(.is-pinned)[data-person-id="${CSS.escape(id)}"]`;
+        this.scrollTimelineToPerson(id, 'auto');
+        if (d.windowed && (!d.container.querySelector(sel) || this.timelineWindowStale())) this.drawTimelineRows();
+        // The tab stop moves with the keyboard (no redraw for it).
+        d.container.querySelectorAll<SVGGElement>('.timeline-bar[tabindex="0"]').forEach(g => g.setAttribute('tabindex', '-1'));
+        const row = d.container.querySelector<SVGGElement>(sel);
+        if (!row) return;
+        row.setAttribute('tabindex', '0');
+        row.focus({ preventScroll: true });
+    }
+
+    /**
+     * Open a person's detail on the axis (spec 128 §1): their row opens with
+     * the life chart, the panel on the right (a sheet on a phone) tells the
+     * life. The focus, the window's selection and the span do not change;
+     * another row switches the detail.
+     */
+    openTimelineDetail(id: PersonId, opts: { ev?: { year: number; type?: string } } = {}): void {
+        if (this.viewMode !== 'timeline') return;
+        const same = this.timelineDetail?.personId === id;
+        // Another person from the larger detail stays in it (spec 128 §4).
+        const big = !!this.timelineDetail?.big;
+        this.timelineDetail = { personId: id, ...(opts.ev ? { ev: opts.ev } : {}), panelScroll: same ? this.timelineDetail!.panelScroll : 0, ...(big ? { big } : {}) };
+        this.redrawTimeline();
+        this.scrollTimelineToPerson(id);
+        // A person chosen here: a satellite shares the choice with the other windows (spec 079 §2), the focus stays.
+        if (!same) window.dispatchEvent(new CustomEvent(PERSON_CHOSEN_EVENT, { detail: { personId: id } }));
+    }
+
+    /** Close the detail; `restoreFocus`: the keyboard back on the row it was of. */
+    closeTimelineDetail(opts: { restoreFocus?: boolean } = {}): void {
+        const id = this.timelineDetail?.personId;
+        if (!id) return;
+        this.timelineDetail = null;
+        // The row stays the keyboard's stop (spec 128 §10).
+        this.timelineKbdId = id;
+        this.redrawTimeline();
+        if (!opts.restoreFocus) return;
+        const row = this.timelineDraw?.container.querySelector<SVGGElement>(`.timeline-bar:not(.is-pinned)[data-person-id="${CSS.escape(id)}"]`);
+        row?.focus({ preventScroll: true });
+    }
+
+    /** A row brought into view (above the phone's sheet, under the pinned row). */
+    revealTimelineRow(id: PersonId): void {
+        this.scrollTimelineToPerson(id);
+    }
+
+    /** The detail of the previous / next row (↑ / ↓ while a detail is open). */
+    stepTimelineDetail(delta: 1 | -1): void {
+        const d = this.timelineDraw;
+        const id = this.timelineDetail?.personId;
+        if (!d || !id) return;
+        const i = d.model.rows.findIndex(r => r.personId === id);
+        const next = d.model.rows[i + delta];
+        if (i < 0 || !next) return;
+        this.openTimelineDetail(next.personId as PersonId);
+    }
+
+    /** The chip's × (spec 128 §6): the focused person no longer shown on the axis; the focus stays. */
+    hideTimelineFocus(): void {
+        this.timelineFocusShown = false;
+        this.redrawTimeline();
+    }
+
+    isTimelineFocusShown(): boolean {
+        return this.timelineFocusShown;
+    }
+
+    /** The Timeline drawn anew from the data (its scope, the detail, the chips). */
+    redrawTimeline(): void {
+        if (this.viewMode !== 'timeline') return;
+        const container = this.timelineDraw?.container ?? document.getElementById('timeline-container');
+        if (container?.isConnected) this.renderTimeline(container);
+    }
+
+    // ── The axis' zoom and pan (spec 128 §7) ──
+
+    /** The years shown (null: the whole axis) and the tree they belong to; kept across view switches, not across trees. */
+    private timelineViewState: { view: TimelineAxis; treeId: string | null } | null = null;
+    /** A gesture is on (a pinch, Ctrl + wheel, a drag): the rows drawn without their labels until it settles. */
+    private timelineGesture = false;
+    private timelineSettleTimer: ReturnType<typeof setTimeout> | null = null;
+    private timelineFrame = 0;
+
+    /** The view as it stands for the model's axis: clamped into it, null when it shows it all or belongs to another tree. */
+    private timelineViewFor(axis: TimelineAxis): TimelineAxis | null {
+        const st = this.timelineViewState;
+        if (!st) return null;
+        if (st.treeId !== (DataManager.getCurrentTreeId() ?? null)) { this.timelineViewState = null; return null; }
+        const v = clampTimelineView(st.view, axis);
+        return isWholeTimelineView(v, axis) ? null : v;
+    }
+
+    /** The years the Timeline shows now (spec 128 §7): null for the whole axis. */
+    getTimelineView(): { from: number; to: number } | null {
+        const axis = this.timelineDraw?.model.axis;
+        const v = axis ? this.timelineViewFor(axis) : this.timelineViewState?.view ?? null;
+        return v ? { from: v.minYear, to: v.maxYear } : null;
+    }
+
+    /** The years of the model's whole axis (null: not drawn). */
+    getTimelineAxis(): { from: number; to: number } | null {
+        const a = this.timelineDraw?.model.axis;
+        return a ? { from: a.minYear, to: a.maxYear } : null;
+    }
+
+    /**
+     * Show the years `view` (spec 128 §7): clamped to the axis (at least 10
+     * years), null or the whole axis is no zoom. `gesture`: drawn in the next
+     * frame without labels, the whole 120 ms after the last call.
+     */
+    setTimelineView(view: { from: number; to: number } | null, o: { gesture?: boolean; announce?: boolean } = {}): void {
+        const axis = this.timelineDraw?.model.axis;
+        let next: TimelineAxis | null = null;
+        if (view && axis) {
+            const v = clampTimelineView({ minYear: view.from, maxYear: view.to }, axis);
+            next = isWholeTimelineView(v, axis) ? null : v;
+        }
+        const before = this.getTimelineView();
+        this.timelineViewState = next ? { view: next, treeId: DataManager.getCurrentTreeId() ?? null } : null;
+        const after = this.getTimelineView();
+        const same = (!before && !after) || (!!before && !!after
+            && Math.abs(before.from - after.from) < 1e-6 && Math.abs(before.to - after.to) < 1e-6);
+        if (o.gesture) {
+            this.timelineGesture = true;
+            if (this.timelineSettleTimer) clearTimeout(this.timelineSettleTimer);
+            this.timelineSettleTimer = setTimeout(() => this.settleTimelineGesture(), TIMELINE_SETTLE_MS);
+            if (!same && !this.timelineFrame) {
+                this.timelineFrame = requestAnimationFrame(() => {
+                    this.timelineFrame = 0;
+                    this.drawTimelineGestureFrame();
+                });
+            }
+            return;
+        }
+        if (same && !this.timelineGesture) return;
+        this.timelineGesture = false;
+        if (this.timelineSettleTimer) { clearTimeout(this.timelineSettleTimer); this.timelineSettleTimer = null; }
+        this.redrawTimeline();
+        if (o.announce !== false) getUI().announceTimelineView();
+    }
+
+    /** A gesture's frame: the rows in view drawn anew from the last computation, the new years, no labels. */
+    private drawTimelineGestureFrame(): void {
+        const d = this.timelineDraw;
+        if (!d || this.viewMode !== 'timeline') return;
+        d.opts = { ...d.opts, view: this.timelineViewFor(d.model.axis), detail: 'dots' };
+        this.drawTimelineRows();
+        getUI().syncTimelineZoom();
+    }
+
+    /** The gesture settled: everything drawn again (labels, the open row's chart in the new years). */
+    private settleTimelineGesture(): void {
+        this.timelineSettleTimer = null;
+        if (!this.timelineGesture) return;
+        this.timelineGesture = false;
+        if (this.timelineFrame) { cancelAnimationFrame(this.timelineFrame); this.timelineFrame = 0; }
+        this.redrawTimeline();
+        getUI().announceTimelineView();
+    }
+
+    /** Whether a zoom or a pan gesture is on (its frames carry no labels). */
+    isTimelineGesture(): boolean {
+        return this.timelineGesture;
+    }
+
+    /** Zoom by `factor` (above 1 in) around `anchorYear` (default: the middle of the years shown). */
+    zoomTimeline(factor: number, anchorYear?: number, o: { gesture?: boolean } = {}): void {
+        const axis = this.timelineDraw?.model.axis;
+        if (!axis || !this.timelineDraw?.model.rows.length) return;
+        const cur = this.timelineViewFor(axis) ?? axis;
+        const anchor = anchorYear ?? (cur.minYear + cur.maxYear) / 2;
+        const v = zoomTimelineView(cur, factor, anchor, axis);
+        this.setTimelineView({ from: v.minYear, to: v.maxYear }, o);
+    }
+
+    /** Move the years shown by `years` (a drag, Shift + wheel, ← / →); nothing on the whole axis. */
+    panTimeline(years: number, o: { gesture?: boolean } = {}): void {
+        const axis = this.timelineDraw?.model.axis;
+        if (!axis) return;
+        const cur = this.timelineViewFor(axis);
+        if (!cur) return;
+        const v = panTimelineView(cur, years, axis);
+        this.setTimelineView({ from: v.minYear, to: v.maxYear }, o);
+    }
+
+    /** "Zoom to the life" (spec 128 §7): the person's years with 5 % on each side (a double click, the detail's action). */
+    zoomTimelineToLife(id: PersonId): void {
+        const d = this.timelineDraw;
+        const row = d?.model.rows.find(r => r.personId === id);
+        if (!d || !row) return;
+        const v = lifeTimelineView(row.startYear, row.endYear, d.model.axis);
+        this.setTimelineView({ from: v.minYear, to: v.maxYear });
+    }
+
+    /** The whole axis again (Whole axis, the key 0). */
+    resetTimelineView(): void {
+        this.setTimelineView(null);
+    }
+
+    // ── The line of time (spec 128 §8) ──
+
+    /** The years pinned (at most two, the older first) and the tree they belong to. */
+    private timelinePinState: { pins: number[]; treeId: string | null } = { pins: [], treeId: null };
+    /** The year under the mouse over the plot, null off it. */
+    private timelineCursor: number | null = null;
+    private timelineOverlayFrame = 0;
+
+    /** The years pinned now (another tree's are forgotten). */
+    getTimelinePins(): number[] {
+        const tree = DataManager.getCurrentTreeId() ?? null;
+        if (this.timelinePinState.treeId !== tree) this.timelinePinState = { pins: [], treeId: tree };
+        return [...this.timelinePinState.pins];
+    }
+
+    /** The year under the mouse (null: none). */
+    getTimelineCursor(): number | null {
+        return this.timelineCursor;
+    }
+
+    /** Pin a year (a click on the ruler, on the empty plot, on a dot): a third replaces the older of two. */
+    pinTimelineYear(year: number, o: { announce?: boolean } = {}): void {
+        const y = Math.round(year);
+        const pins = this.getTimelinePins();
+        if (pins.includes(y)) return;
+        const next = pins.length >= 2 ? [pins[1], y] : [...pins, y];
+        this.timelinePinState = { pins: next, treeId: DataManager.getCurrentTreeId() ?? null };
+        this.drawTimelineOverlay();
+        if (o.announce !== false) getUI().announceTimelinePin(y);
+    }
+
+    unpinTimelineYear(year: number): void {
+        const pins = this.getTimelinePins();
+        if (!pins.includes(year)) return;
+        this.timelinePinState = { pins: pins.filter(p => p !== year), treeId: DataManager.getCurrentTreeId() ?? null };
+        this.drawTimelineOverlay();
+    }
+
+    clearTimelinePins(): void {
+        if (!this.getTimelinePins().length) return;
+        this.timelinePinState = { pins: [], treeId: DataManager.getCurrentTreeId() ?? null };
+        this.drawTimelineOverlay();
+    }
+
+    /** The mouse's year over the plot (null when it left): the overlay in the next frame. */
+    setTimelineCursor(year: number | null): void {
+        const y = year === null ? null : Math.round(year);
+        if (y === this.timelineCursor) return;
+        this.timelineCursor = y;
+        if (this.timelineOverlayFrame) return;
+        this.timelineOverlayFrame = requestAnimationFrame(() => {
+            this.timelineOverlayFrame = 0;
+            this.drawTimelineOverlay();
+        });
+    }
+
+    /** A slice being dragged on the ruler (spec 128 §9): its whole years, null without. */
+    private timelineDrag: { from: number; to: number } | null = null;
+
+    /** The slice dragged on the ruler (null: none, or the drag ended): drawn in the next frame. */
+    setTimelineDrag(drag: { from: number; to: number } | null): void {
+        const next = drag ? { from: Math.round(Math.min(drag.from, drag.to)), to: Math.round(Math.max(drag.from, drag.to)) } : null;
+        const prev = this.timelineDrag;
+        if ((!prev && !next) || (prev && next && prev.from === next.from && prev.to === next.to)) return;
+        this.timelineDrag = next;
+        if (this.timelineOverlayFrame) return;
+        this.timelineOverlayFrame = requestAnimationFrame(() => {
+            this.timelineOverlayFrame = 0;
+            this.drawTimelineOverlay();
+        });
+    }
+
+    /** The slice being dragged (null: none). */
+    getTimelineDrag(): { from: number; to: number } | null {
+        return this.timelineDrag ? { ...this.timelineDrag } : null;
+    }
+
+    /** A year brought into the years shown (a pinned year off them was clicked): the same span around it. */
+    showTimelineYear(year: number): void {
+        const v = this.getTimelineView();
+        if (!v) return;
+        const half = (v.to - v.from) / 2;
+        this.setTimelineView({ from: year - half, to: year + half });
+    }
+
+    /**
+     * The line of time drawn over the axis (spec 128 §8): its own SVG in the
+     * body, the rows untouched; the bar's note follows. Not on paper.
+     */
+    private drawTimelineOverlay(): void {
+        const d = this.timelineDraw;
+        if (!d || this.viewMode !== 'timeline') return;
+        const svg = d.body.querySelector<SVGSVGElement>(':scope > svg.timeline-svg');
+        const pins = this.getTimelinePins();
+        const cursor = this.timelineCursor;
+        const drag = this.timelineDrag;
+        let over = '', under = '', top = 0;
+        if (svg && !this.timelinePrinting && (pins.length || cursor !== null || drag)) {
+            top = svg.getBoundingClientRect().top - d.body.getBoundingClientRect().top;
+            const H = Number(svg.getAttribute('height')) || svg.getBoundingClientRect().height;
+            const rowsTop = timelineRowsTop(d.model, d.opts);
+            // The ages at the rows drawn (a long timeline: its window), the pinned copies on top; not the open row.
+            const rows: { row: TimelineModel['rows'][number]; top: number }[] = [];
+            (d.opts.pinnedIds ?? []).forEach((id, k) => {
+                const row = d.model.rows.find(r => r.personId === id);
+                if (row) rows.push({ row, top: k * d.opts.rowH });
+            });
+            const openId = d.opts.openRow ? this.timelineDetail?.personId : undefined;
+            const from = d.drawn?.from ?? 0, to = d.drawn?.to ?? d.model.rows.length;
+            for (let i = from; i < to; i++) {
+                const row = d.model.rows[i];
+                if (row && row.personId !== openId) rows.push({ row, top: d.tops[i] });
+            }
+            const T = strings.timeline.time;
+            ({ over, under } = buildTimelineOverlaySvg({
+                esc: (t) => this.escapeHtml(t), width: d.opts.width, height: H, labelW: d.opts.labelW, rowH: d.opts.rowH,
+                rowsTop, view: d.opts.view ?? d.model.axis, rows, cursor, pins,
+                about: T.about, unpinLabel: T.unpin, showYearLabel: T.showYear, drag,
+            }));
+        }
+        // Over the rows: the lines, the tags, the ages; under them: the band between two years.
+        const layer = (cls: string, html: string): void => {
+            let el = d.body.querySelector<HTMLElement>(`:scope > .${cls}`);
+            if (!html) { el?.remove(); return; }
+            if (!el) {
+                el = document.createElement('div');
+                el.className = cls;
+                d.body.appendChild(el);
+            }
+            el.style.top = `${top}px`;
+            if (el.innerHTML !== html) el.innerHTML = html;
+        };
+        layer('tl-overlay-box', over);
+        layer('tl-underlay-box', under);
+        this.syncTimelineSticky();
+        // An age at a line covers no event label (spec 128 §8): the label under it waits while the age stands there.
+        d.body.querySelectorAll('.is-under-age').forEach(el => el.classList.remove('is-under-age'));
+        const ages = [...d.body.querySelectorAll<SVGTextElement>(':scope > .tl-overlay-box .tl-age')].map(a => a.getBoundingClientRect());
+        if (ages.length) {
+            const left = Math.min(...ages.map(a => a.left)) - 2, right = Math.max(...ages.map(a => a.right)) + 2;
+            d.body.querySelectorAll<SVGTextElement>(':scope > svg.timeline-svg .tl-dot-lbl, :scope > svg.timeline-svg .tl-shared-label').forEach(lbl => {
+                const b = lbl.getBoundingClientRect();
+                if (b.right < left || b.left > right) return;
+                if (ages.some(a => a.left < b.right + 2 && a.right > b.left - 2 && a.top < b.bottom && a.bottom > b.top)) lbl.classList.add('is-under-age');
+            });
+        }
+        getUI().syncTimelineTimeNote();
+    }
+
+    /**
+     * The plot of the drawn axis on the screen (spec 128 §7–§9): its left edge
+     * and width in client px, the years across it, where the rows start.
+     */
+    getTimelinePlot(): { left: number; width: number; from: number; to: number; svgTop: number; rowsTop: number } | null {
+        const d = this.timelineDraw;
+        const svg = d?.body.querySelector<SVGSVGElement>('svg.timeline-svg');
+        if (!d || !svg) return null;
+        const box = svg.getBoundingClientRect();
+        const view = d.opts.view ?? d.model.axis;
+        const plotW = Math.max(40, d.opts.width - d.opts.labelW - 16);
+        return {
+            left: box.left + d.opts.labelW, width: plotW, from: view.minYear, to: view.maxYear,
+            svgTop: box.top, rowsTop: box.top + timelineRowsTop(d.model, d.opts),
+        };
+    }
+
+    /** The year under a client x on the plot (fractional), null off it. */
+    timelineYearAt(clientX: number): number | null {
+        const p = this.getTimelinePlot();
+        if (!p) return null;
+        const f = (clientX - p.left) / p.width;
+        if (f < 0 || f > 1) return null;
+        return p.from + f * (p.to - p.from);
+    }
+
+    /**
+     * The axis as it stands (spec 128 §3): the open detail and the point it
+     * opened on, the scroll of the rows and of the panel — what a return from
+     * the person page brings back.
+     */
+    getTimelineState(): TimelineState {
+        const c = this.timelineDraw?.container;
+        return {
+            detail: this.timelineDetail ? {
+                personId: this.timelineDetail.personId, ...(this.timelineDetail.ev ? { ev: this.timelineDetail.ev } : {}),
+                ...(this.timelineDetail.big ? { big: true } : {}),
+            } : null,
+            view: this.getTimelineView(),
+            scrollTop: c?.scrollTop ?? 0,
+            scrollLeft: c?.scrollLeft ?? 0,
+            panelScroll: getUI().timelineDetailPanelScroll(),
+        };
+    }
+
+    setTimelineState(st: TimelineState): void {
+        if (this.viewMode !== 'timeline') return;
+        this.timelineDetail = st.detail && DataManager.getData().persons[st.detail.personId]
+            ? { personId: st.detail.personId, ...(st.detail.ev ? { ev: st.detail.ev } : {}), panelScroll: st.panelScroll, ...(st.detail.big ? { big: true } : {}) } : null;
+        if (st.view !== undefined) {
+            this.timelineViewState = st.view
+                ? { view: { minYear: st.view.from, maxYear: st.view.to }, treeId: DataManager.getCurrentTreeId() ?? null } : null;
+        }
+        this.redrawTimeline();
+        const c = this.timelineDraw?.container;
+        if (c) {
+            c.scrollTop = st.scrollTop;
+            c.scrollLeft = st.scrollLeft;
+            if (this.timelineDraw?.windowed) this.drawTimelineRows();
+        }
+        getUI().setTimelineDetailPanelScroll(st.panelScroll);
     }
 
     /** The Timeline as last computed (its rows, the chart's options): a scroll draws the rows in view from it. */
@@ -7988,19 +8675,21 @@ class TreeRendererClass {
         windowed: boolean;
         /** The rows drawn [from, to) (null: all). */
         drawn: { from: number; to: number } | null;
+        /** Where each row starts below the rows' top (the open row taller, the pinned ones on top). */
+        tops: number[];
     } | null = null;
     /** The browser prints: every row drawn. */
     private timelinePrinting = false;
 
     /** Where the Timeline's rows start in its scrolled content, the bar's height and the rows' height (px). */
-    private timelineGeometry(): { rowsTop: number; bar: number; rowH: number } | null {
+    private timelineGeometry(): { rowsTop: number; bar: number; rowH: number; tops: readonly number[] } | null {
         const d = this.timelineDraw;
         if (!d) return null;
         const box = d.container.getBoundingClientRect();
         const bodyTop = d.body.getBoundingClientRect().top - box.top + d.container.scrollTop
             + (parseFloat(getComputedStyle(d.body).paddingTop) || 0);
         const bar = d.container.querySelector<HTMLElement>(':scope > #timeline-toolbar')?.offsetHeight ?? 0;
-        return { rowsTop: bodyTop + timelineRowsTop(d.model, d.opts), bar, rowH: d.opts.rowH };
+        return { rowsTop: bodyTop + timelineRowsTop(d.model, d.opts), bar, rowH: d.opts.rowH, tops: d.tops };
     }
 
     /** The rows in view now [first, last] (behind the sticky bar is not in view). */
@@ -8011,9 +8700,10 @@ class TreeRendererClass {
         const top = d.container.scrollTop + g.bar - g.rowsTop;
         const bottom = d.container.scrollTop + d.container.clientHeight - g.rowsTop;
         const n = d.model.rows.length;
+        // The rows' heights differ (the open row is taller): found by binary search.
         return {
-            first: Math.max(0, Math.min(n - 1, Math.floor(top / g.rowH))),
-            last: Math.max(0, Math.min(n - 1, Math.ceil(bottom / g.rowH))),
+            first: Math.max(0, Math.min(n - 1, timelineRowAt(g.tops, top))),
+            last: Math.max(0, Math.min(n - 1, timelineRowAt(g.tops, bottom))),
         };
     }
 
@@ -8053,14 +8743,54 @@ class TreeRendererClass {
         this.timelineHtml = html;
         // A redraw keeps the keyboard on the history cluster it was on.
         const focusedCluster = (document.activeElement as Element | null)?.closest?.('#timeline-container .tl-hist')?.getAttribute('data-hist-ids');
+        // …and on the row it was on (spec 128 §10).
+        const focusedRow = (document.activeElement as Element | null)?.closest?.('#timeline-container .timeline-bar:not(.is-pinned)')?.getAttribute('data-person-id');
         body.innerHTML = html;
         container.dataset.rowsDrawn = win ? `${win.from}-${win.to}` : 'all';
+        // The line of time over the rows just drawn (spec 128 §8).
+        this.drawTimelineOverlay();
         this.markTimelineWindowSelected();
         // The row's label drawn anew: open while its options are.
         getUI().syncTimelineHistoryButton();
         if (focusedCluster) {
             container.querySelector<SVGGElement>(`.tl-hist[data-hist-ids="${CSS.escape(focusedCluster)}"]`)?.focus({ preventScroll: true });
         }
+        if (focusedRow) {
+            container.querySelector<SVGGElement>(`.timeline-bar:not(.is-pinned)[data-person-id="${CSS.escape(focusedRow)}"]`)?.focus({ preventScroll: true });
+        }
+        this.syncTimelineSticky();
+    }
+
+    /** The sticky layer's height (px): the ruler and the pinned rows (0: none, spec 128 §6). */
+    private timelineStickyHeight(): number {
+        const d = this.timelineDraw;
+        if (!d?.opts.sticky) return 0;
+        return TIMELINE_RULER_H - 4 + (d.opts.pinnedIds?.length ?? 0) * d.opts.rowH;
+    }
+
+    /**
+     * The ruler and the pinned row under the view's bar once the axis' top has
+     * scrolled under it (spec 128 §6): the layer `g.tl-sticky` moved down by
+     * what is hidden.
+     */
+    private syncTimelineSticky(): void {
+        const d = this.timelineDraw;
+        const layer = d?.body.querySelector<SVGGElement>('svg.timeline-svg > g.tl-sticky');
+        if (!d || !layer) return;
+        const svg = layer.ownerSVGElement!;
+        const bar = d.container.querySelector<HTMLElement>(':scope > #timeline-toolbar');
+        const barBottom = bar ? bar.getBoundingClientRect().bottom : d.container.getBoundingClientRect().top;
+        // Stuck once the pinned rows' own place went under the bar.
+        const g = this.timelineGeometry();
+        const pinnedTop = g ? g.rowsTop - d.container.scrollTop + d.container.getBoundingClientRect().top : svg.getBoundingClientRect().top;
+        const dy = barBottom - svg.getBoundingClientRect().top;
+        const stuck = pinnedTop < barBottom + TIMELINE_RULER_H - 4 && dy > 0;
+        layer.setAttribute('visibility', stuck ? 'visible' : 'hidden');
+        layer.setAttribute('transform', stuck ? `translate(0 ${dy.toFixed(1)})` : '');
+        d.container.classList.toggle('tl-stuck', stuck);
+        // The line of time's layer (its ages of the rows scrolled under it) stops at the stuck layer's edge.
+        const over = d.body.querySelector<HTMLElement>(':scope > .tl-overlay-box');
+        if (over) over.style.clipPath = stuck ? `inset(${(dy + this.timelineStickyHeight() + 2).toFixed(1)}px 0 0 0)` : '';
     }
 
     /**

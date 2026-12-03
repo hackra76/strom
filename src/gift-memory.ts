@@ -43,7 +43,7 @@ function defaultStorage(): StorageLike | null {
 }
 
 const LANGS: readonly GiftLang[] = ['cs', 'en', 'de', 'pl'];
-const MODES: readonly PrivacyMode[] = ['full', 'initials', 'anonymous', 'minimal'];
+const MODES: readonly PrivacyMode[] = ['full', 'initials', 'anonymous', 'minimal', 'omit'];
 
 const isObj = (x: unknown): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x);
 const str = (x: unknown, fallback: string): string => typeof x === 'string' ? x : fallback;
@@ -123,6 +123,7 @@ export function parseGiftMemory(raw: unknown, recipients: readonly PersonId[]): 
         letter: parseLetter(s.letter),
         ...(typeof s.fileName === 'string' && s.fileName ? { fileName: s.fileName } : {}),
         ...(typeof s.houseLocations === 'boolean' ? { houseLocations: s.houseLocations } : {}),
+        ...(typeof s.houseStoriesLiving === 'boolean' ? { houseStoriesLiving: s.houseStoriesLiving } : {}),
     };
     const cutSize = typeof raw.cutSize === 'number' && Number.isFinite(raw.cutSize) ? raw.cutSize : 0;
     return { lastAt: raw.lastAt, ...(typeof raw.madeAt === 'string' && raw.madeAt ? { madeAt: raw.madeAt } : {}), settings, cutSize };

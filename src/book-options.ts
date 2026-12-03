@@ -7,12 +7,12 @@
 
 import { HouseId, PersonId, StromData } from './types.js';
 import { personSourceIds, partnershipSourceIds } from './model-values.js';
-import { PrivacyMode } from './privacy.js';
+import { PrivacyMode, countLivingAmong, omitLivingForText, protectedPersonIds } from './privacy.js';
 import { getStringsForLang } from './strings.js';
 import { yearOf } from './dates.js';
 import { shownNameOrEmpty } from './person-name.js';
 import { LineageIndex, buildLineages, otherFamilyRods, rodLabels, selection } from './lineage.js';
-import { BookSelectionSpec, buildBookModel, chapterRods, lineageSpec } from './book-model.js';
+import { BookSelectionSpec, BookTextTree, buildBookModel, chapterRods, lineageSpec } from './book-model.js';
 import { collectHouses, findHouse, houseNamedTitle, type TreeHouse } from './houses.js';
 import type { HouseResearch } from './house-bridge.js';
 import { houseOutputFilter, housePrivacyContext, houseStoryNamesLiving, type HousePrivacyContext } from './house-privacy.js';
@@ -341,6 +341,8 @@ export interface BookEstimate {
     generations: number;
     /** The outline beside the estimate (§4.7): "Rod Fíšek · kap. 1–19", then Other families, Sources, Index. */
     outline: string[];
+    /** The living among the people the book names, whatever its privacy (the block's count line, spec 151 P2.5). */
+    living: number;
 }
 
 /** Pages per described person by detail (calibrated, see estimateBook). */
@@ -356,13 +358,30 @@ const PERSON_PAGES: Record<BookDetail, number> = { brief: 0.12, normal: 0.62, al
  * sources list 28 and the index 90 entries a page. Pure; < 50 ms on a
  * thousand people with a prebuilt index.
  */
+/** The tree without the living a book under "Leave out the living" tells (spec 151 P2), kept per data and year. */
+const textTrees = new WeakMap<StromData, { year: number; text: BookTextTree }>();
+function bookTextTreeOf(data: StromData, year: number): BookTextTree {
+    const kept = textTrees.get(data);
+    if (kept && kept.year === year) return kept.text;
+    const tree = omitLivingForText(data, new Set(protectedPersonIds(data, year)));
+    const text = { data: tree, index: buildLineages(tree) };
+    textTrees.set(data, { year, text });
+    return text;
+}
+
 export function estimateBook(data: StromData, options: BookOptions, env: BookEnv = {}): BookEstimate {
     const B = getStringsForLang(options.lang).book;
     const index = indexOf(data, env);
     const parts = effectiveBookParts(data, options, { ...env, index });
-    const model = buildBookModel(data, options.selection, index);
+    // The living are counted on the book of the whole tree; under "Leave out the living" the estimate is of the
+    // book without them, as it is printed (its chapters, people and pages).
+    const whole = buildBookModel(data, options.selection, index);
+    const text = options.privacy === 'omit' ? bookTextTreeOf(data, (env.now ?? new Date()).getFullYear()) : null;
+    const model = text ? buildBookModel(data, options.selection, index, text) : whole;
     const chapters = model.chapters.length;
-    const persons = [...model.personIds].filter(id => !data.persons[id]?.isPlaceholder).length;
+    // The people the book describes (not the "?" put in the place of a partner left out).
+    const told = text ? text.data : data;
+    const persons = [...model.personIds].filter(id => !!told.persons[id] && !told.persons[id].isPlaceholder).length;
 
     let pages = 1; // the title page
     if (parts.toc) pages += 1 + (chapters + model.groups.length) / 38;
@@ -415,7 +434,11 @@ export function estimateBook(data: StromData, options: BookOptions, env: BookEnv
     if (parts.index) outline.push(B.parts.index);
     if (houses.length) outline.push(B.parts.houseIndex);
     const generations = model.chapters.reduce((m, ch) => Math.max(m, ch.gen), 0);
-    return { pages: Math.max(1, Math.round(pages)), persons, chapters, generations, outline };
+    // The living the book names: its people and, with the other families, their members (judged before any privacy).
+    const named: PersonId[] = [...whole.personIds];
+    if (parts.smallRods) for (const r of whole.smallRods) named.push(...r.memberIds);
+    const living = countLivingAmong(data, named);
+    return { pages: Math.max(1, Math.round(pages)), persons, chapters, generations, outline, living };
 }
 
 /**

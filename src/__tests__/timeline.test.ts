@@ -381,7 +381,7 @@ describe('axis labels fit the width', () => {
 
     it('labels sit on round years and never closer than 40 px', () => {
         const model = { axis, rows: [] } as unknown as Parameters<typeof buildTimelineSvg>[0];
-        const svg = buildTimelineSvg(model, { width: 460, rowH: 30, labelW: 190, mode: 'screen' } as Parameters<typeof buildTimelineSvg>[1]);
+        const svg = buildTimelineSvg(model, { esc: (t: string) => t, width: 460, rowH: 30, labelW: 190, mode: 'screen' } as Parameters<typeof buildTimelineSvg>[1]);
         const labels = [...svg.matchAll(/<text x="([\d.]+)"[^>]*class="tl-tick">(\d+)</g)].map(m => ({ x: +m[1], year: +m[2] }));
         expect(labels.length).toBeGreaterThan(2);
         expect(labels.every(l => l.year % 50 === 0 || l.year % 100 === 0)).toBe(true);
@@ -625,7 +625,7 @@ describe('timeline history row', () => {
         expect(svg).toContain('class="tl-hist is-place"');
         expect(svg).toContain('class="tl-hist-period is-place"');
         expect((svg.match(/class="hist-kind-svg"/g) ?? []).length).toBe(2);
-        expect((svg.match(/role="button" tabindex="0"/g) ?? []).length).toBe(2);
+        expect((svg.match(/class="tl-hist[^"]*" role="button" tabindex="0"/g) ?? []).length).toBe(2);
         // 44 × 44 touch target.
         expect(svg).toContain('width="44" height="44"');
         // No focused person: no line.
@@ -669,10 +669,16 @@ describe('a shared event on the family timeline (spec 085 §2e)', () => {
         expect(svg.match(/class="tl-shared-mark"/g)).toHaveLength(2);
         expect(svg.match(/class="tl-shared-link"/g)).toHaveLength(1);
         expect(svg.match(/class="tl-shared-label"/g)).toHaveLength(1);
-        expect(svg).toContain('<title>Census 1921: Sudivoj X, Radegunda X, Bohuchval X</title>');
+        // On screen the hover card names the mark (spec 128 §5); the poster keeps the system title.
+        expect(svg).not.toContain('<title>');
+        // A screen reader still hears the whole label and the persons.
+        expect(svg).toContain('<g class="tl-shared-tip" role="img" aria-label="Census 1921: Sudivoj X, Radegunda X, Bohuchval X">');
+        const poster = buildTimelineSvg(model, { esc, width: 1440, rowH: 30, labelW: 160, mode: 'poster' });
+        expect(poster).toContain('<title>Census 1921: Sudivoj X, Radegunda X, Bohuchval X</title>');
         expect(svg).toMatch(/class="tl-shared-label"[^>]*>Census 1921<\/text>/);
         // No dot of the census left in the rows; the military service keeps its dot.
-        expect(svg).not.toContain('<title>Census (1921)</title>');
+        expect(svg).not.toContain('data-ev="1921"');
+        expect(poster).not.toContain('<title>Census (1921)</title>');
         expect(svg.match(/class="tl-dot"/g)).toHaveLength(1);
         expect(svg).toMatch(/class="tl-shared-mark" x="[\d.]+" y="[\d.]+" width="14"/);
     });
@@ -682,7 +688,8 @@ describe('a shared event on the family timeline (spec 085 §2e)', () => {
         expect(model.shared).toEqual([]);
         const svg = buildTimelineSvg(model, { esc, width: 1440, rowH: 30, labelW: 160, mode: 'screen' });
         expect(svg).not.toContain('tl-shared');
-        expect(svg).toContain('<title>Census (1921)</title>');
+        expect(svg).toContain('data-ev="1921" data-ev-type="census"');
+        expect(buildTimelineSvg(model, { esc, width: 1440, rowH: 30, labelW: 160, mode: 'poster' })).toContain('<title>Census (1921)</title>');
     });
 
     it('with the history row (spec 121): a mark from the first row keeps its label below that row, never in the history row', () => {
@@ -820,5 +827,113 @@ describe('timeline history: where the popover goes', () => {
         const tall = { width: 380, height: 800 };
         expect(placeTimelinePop({ x: 600, top: 300, bottom: 328 }, tall, view)).toEqual({ left: 560, top: 334, above: false, maxHeight: 900 - 8 - 334 });
         expect(placeTimelinePop({ x: 600, top: 600, bottom: 628 }, tall, view)).toEqual({ left: 560, top: 8, above: true, maxHeight: 600 - 6 - 8 });
+    });
+});
+
+import {
+    viewFraction, clampTimelineView, isWholeTimelineView, zoomTimelineView, panTimelineView, lifeTimelineView,
+    timelineDetailLevel, placeTimelineLabels, axisLabelStep as labelStep,
+} from '../timeline.js';
+
+describe('the zoomed axis (spec 128 §7)', () => {
+    const axis = { minYear: 1800, maxYear: 2000 };
+
+    it('viewFraction is not clamped: years outside the view fall outside 0…1', () => {
+        const v = { minYear: 1900, maxYear: 1950 };
+        expect(viewFraction(1925, v)).toBeCloseTo(0.5);
+        expect(viewFraction(1850, v)).toBeCloseTo(-1);
+        expect(viewFraction(2000, v)).toBeCloseTo(2);
+    });
+
+    it('clampTimelineView: at least 10 years, never wider than the axis, shifted inside it', () => {
+        expect(clampTimelineView({ minYear: 1900, maxYear: 1902 }, axis)).toEqual({ minYear: 1896, maxYear: 1906 });
+        expect(clampTimelineView({ minYear: 1700, maxYear: 2100 }, axis)).toEqual(axis);
+        expect(clampTimelineView({ minYear: 1780, maxYear: 1830 }, axis)).toEqual({ minYear: 1800, maxYear: 1850 });
+        expect(clampTimelineView({ minYear: 1990, maxYear: 2020 }, axis)).toEqual({ minYear: 1970, maxYear: 2000 });
+        expect(isWholeTimelineView(clampTimelineView({ minYear: 1700, maxYear: 2100 }, axis), axis)).toBe(true);
+        // An axis under 10 years: the view is the axis.
+        expect(clampTimelineView({ minYear: 1901, maxYear: 1902 }, { minYear: 1900, maxYear: 1905 })).toEqual({ minYear: 1900, maxYear: 1905 });
+    });
+
+    it('zoom keeps the anchor year where it was; pan keeps the span inside the axis', () => {
+        const v = zoomTimelineView(axis, 2, 1850, axis);
+        expect(v.maxYear - v.minYear).toBeCloseTo(100);
+        expect(viewFraction(1850, v)).toBeCloseTo(viewFraction(1850, axis));
+        const out = zoomTimelineView(v, 0.25, 1850, axis);
+        expect(out).toEqual(axis);
+        expect(panTimelineView({ minYear: 1900, maxYear: 1950 }, 30, axis)).toEqual({ minYear: 1930, maxYear: 1980 });
+        expect(panTimelineView({ minYear: 1900, maxYear: 1950 }, 300, axis)).toEqual({ minYear: 1950, maxYear: 2000 });
+        expect(panTimelineView({ minYear: 1900, maxYear: 1950 }, -300, axis)).toEqual({ minYear: 1800, maxYear: 1850 });
+    });
+
+    it('lifeTimelineView: the life with 5 % each side; a short life at least 10 years', () => {
+        const v = lifeTimelineView(1850, 1930, axis);
+        expect(v.minYear).toBeCloseTo(1846);
+        expect(v.maxYear).toBeCloseTo(1934);
+        const child = lifeTimelineView(1900, 1901, axis);
+        expect(child.maxYear - child.minYear).toBeCloseTo(10);
+        expect(child.minYear).toBeLessThanOrEqual(1900);
+        expect(child.maxYear).toBeGreaterThanOrEqual(1901);
+    });
+
+    it('the detail level by px per year: dots under 3, short to 12, full above', () => {
+        expect(timelineDetailLevel(2)).toBe('dots');
+        expect(timelineDetailLevel(5)).toBe('short');
+        expect(timelineDetailLevel(13)).toBe('full');
+    });
+
+    it('axisLabelStep: steps of 1, 2 and 5 years only when zoomed in to whole labels; the whole axis keeps decades', () => {
+        const plot = 900;
+        expect(labelStep({ minYear: 1880, maxYear: 1890 }, plot)).toBe(1);   // 90 px / year
+        expect(labelStep({ minYear: 1880, maxYear: 1910 }, plot)).toBe(2);   // 30 px / year
+        expect(labelStep({ minYear: 1880, maxYear: 1940 }, plot)).toBe(5);   // 15 px / year
+        expect(labelStep({ minYear: 1880, maxYear: 1980 }, plot)).toBe(10);  // 9 px / year: short, decades
+        expect(labelStep({ minYear: 1800, maxYear: 2000 }, plot)).toBe(10);
+    });
+
+    it('placeTimelineLabels: a label that collides is placed left of its dot or left out whole, never overlapping', () => {
+        const items = [
+            { x1: 100, w: 60, alt: 30 },
+            { x1: 140, w: 60, alt: 70 },   // overlaps the first on the right, its left side too
+            { x1: 300, w: 60, alt: 230 },
+            { x1: 380, w: 60, alt: 290 },  // its right side runs past the plot: left of the dot instead
+        ];
+        const at = placeTimelineLabels(items, [{ x1: 290, x2: 296 }], { x0: 20, x1: 420 }, 2);
+        expect(at[0]).toBe(100);
+        expect(at[1]).toBeNull();
+        expect(at[2]).toBe(300);
+        expect(at[3]).toBeNull();
+        const placed = items.map((it, i) => (at[i] === null ? null : { x1: at[i]!, x2: at[i]! + it.w })).filter(Boolean) as { x1: number; x2: number }[];
+        placed.sort((p, q) => p.x1 - q.x1);
+        for (let i = 1; i < placed.length; i++) expect(placed[i].x1).toBeGreaterThanOrEqual(placed[i - 1].x2);
+        // Room on the left only: the alternative is taken.
+        expect(placeTimelineLabels([{ x1: 380, w: 60, alt: 200 }], [], { x0: 20, x1: 420 })).toEqual([200]);
+    });
+});
+
+import { timelineAliveAt } from '../timeline.js';
+
+describe('the people alive in a year (spec 128 §8)', () => {
+    const rows = [
+        { startYear: 1820, endYear: 1866 }, { startYear: 1840, endYear: 1900 }, { startYear: 1866, endYear: 1950 }, { startYear: 1870, endYear: 1950 },
+    ];
+    it('counts the rows whose life spans the year, both ends included', () => {
+        expect(timelineAliveAt(rows, 1866)).toBe(3);
+        expect(timelineAliveAt(rows, 1819)).toBe(0);
+        expect(timelineAliveAt(rows, 1900)).toBe(3);
+        expect(timelineAliveAt(rows, 1901)).toBe(2);
+    });
+    it('the note in Czech: žila / žily / žilo, z 1 osoby / ze N osob', () => {
+        setLanguage('cs');
+        try {
+            const T = strings.timeline.time;
+            expect(T.aliveAt(1866, 1, 1)).toBe('V roce 1866 žila 1 z 1 osoby');
+            expect(T.aliveAt(1866, 3, 14)).toBe('V roce 1866 žily 3 ze 14 osob');
+            expect(T.aliveAt(1866, 7, 14)).toBe('V roce 1866 žilo 7 ze 14 osob');
+            expect(T.pinned(1866, 7, 14)).toBe('1866 · žilo 7 ze 14 osob');
+            expect(T.span(1866, 1880)).toBe('1866 → 1880 · 14 let');
+        } finally {
+            setLanguage('en');
+        }
     });
 });

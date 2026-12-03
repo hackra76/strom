@@ -204,6 +204,9 @@ export function collectPlaces(
     // With the index (the map, spec 085 §2f): a copy of a shared event is gathered
     // by its share; the other facts are each person's own (`solo`).
     const shareRows = new Map<PlaceUsage, Map<string, PlaceShare>>();
+    // Who is already in an entry's personIds: a lookup, not includes() (that was
+    // quadratic in a village's people — 40 s of the first render at 100 000, spec 160).
+    const listed = new Map<PlaceUsage, Set<PersonId>>();
     const addKind = (to: Map<PersonId, Map<string, Set<MapKind>>>, id: PersonId, house: string, kind: MapKind): void => {
         const byHouse = to.get(id) ?? new Map<string, Set<MapKind>>();
         const hk = byHouse.get(house) ?? new Set<MapKind>();
@@ -229,8 +232,10 @@ export function collectPlaces(
         entry.variants.set(value, (entry.variants.get(value) ?? 0) + 1);
         entry.count++;
         const house = fact.house?.trim() ?? '';
+        let ids = listed.get(entry);
+        if (!ids) { ids = new Set(); listed.set(entry, ids); }
         for (const id of who) {
-            if (!entry.personIds.includes(id)) entry.personIds.push(id);
+            if (!ids.has(id)) { ids.add(id); entry.personIds.push(id); }
             const k = entry.kinds.get(id) ?? new Set<MapKind>();
             k.add(fact.kind);
             entry.kinds.set(id, k);
@@ -513,6 +518,18 @@ export function houseKey(text: string): string {
     const o = houseOrder(text);
     if (o.cls === 2) return o.text;
     return o.street ? `${o.street} ${o.rest}` : o.rest;
+}
+
+/**
+ * Two house texts naming the same number: the same `houseKey`, or one written without its street ("2", "čp. 2")
+ * and the other with it ("Jalovcová 2"), the number alike. Two streets ("Jalovcová 2", "Zvonková 2") differ.
+ */
+export function sameHouseNumber(a: string, b: string): boolean {
+    if (houseKey(a) === houseKey(b)) return true;
+    const x = houseOrder(a);
+    const y = houseOrder(b);
+    if (x.cls === 2 || y.cls === 2) return false;
+    return (x.cls === 0 || y.cls === 0) && x.rest === y.rest;
 }
 
 const houseCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });

@@ -35,7 +35,19 @@ import {
 } from './live-section-edit.js';
 
 type Surface = 'panel' | 'overview';
-type At = { x: number; y: number } | null;
+
+/** What a section's menu adds after Move up / Move down: a quiet head and its items (spec 142 §22, the Diary's default view). */
+export interface SectionMenuExtra {
+    head?: string;
+    items: { label: string; value: string; run: () => void }[];
+}
+let sectionMenuExtras: ((key: PrefKey, surface: Surface) => SectionMenuExtra | null) | null = null;
+
+/** The items a part adds to a section's menu (none: nothing added). */
+export function setSectionMenuExtras(fn: ((key: PrefKey, surface: Surface) => SectionMenuExtra | null) | null): void {
+    sectionMenuExtras = fn;
+}
+export type At = { x: number; y: number } | null;
 
 /** A press this long on a heading (touch, pen) opens its menu. */
 const LONG_PRESS_MS = 500;
@@ -265,7 +277,7 @@ let moved: { key: PrefKey; until: number } | null = null;
 let movedTimer = 0;
 
 /** A section was moved: lit where it is drawn for a while (the redraw that follows asks `sectionMovedNow`). */
-function noteSectionMoved(key: PrefKey): void {
+export function noteSectionMoved(key: PrefKey): void {
     moved = { key, until: Date.now() + MOVED_MS };
     if (movedTimer) clearTimeout(movedTimer);
     movedTimer = window.setTimeout(() => {
@@ -522,7 +534,7 @@ function topCard(surface: EditSurface, mode: EditMode): HTMLElement {
     return card;
 }
 
-/** The editor's body (popover and sheet): both cards, then Restore defaults and the way to Settings. */
+/** The editor's body (popover and sheet): both cards, then Reset to default and the way to Settings. */
 function fillEditorBody(body: HTMLElement, surface: Surface, sheet: boolean, foot: HTMLElement): void {
     if (dragging) return;
     const mark = focusMark(body);
@@ -531,7 +543,7 @@ function fillEditorBody(body: HTMLElement, surface: Surface, sheet: boolean, foo
     refocus(body, mark);
 }
 
-/** `withFollow`: Settings, whose Restore defaults also takes the choices of following (view, fan centre, trail). */
+/** `withFollow`: Settings, whose Reset to default also takes the choices of following (view, fan centre, trail). */
 function syncReset(reset: HTMLElement, withFollow = false): void {
     reset.setAttribute('aria-disabled', String(!(hasSectionPrefs() || (withFollow && hasFollowPrefs()))));
 }
@@ -586,7 +598,7 @@ function settingsLine(key: string, name: string, desc: string | null, control: H
 }
 
 /** A sheet's handle and title row (× or Done closes); dragging either down closes it. */
-function sheetHead(box: HTMLElement, title: string, close: () => void, done?: string): HTMLElement {
+export function sheetHead(box: HTMLElement, title: string, close: () => void, done?: string): HTMLElement {
     const handle = el('span', 'live-sec-sheet__handle');
     handle.setAttribute('aria-hidden', 'true');
     const head = el('div', 'live-sec-sheet__head');
@@ -638,7 +650,7 @@ function sheetHead(box: HTMLElement, title: string, close: () => void, done?: st
 }
 
 /** A backdrop holding a bottom sheet; a tap on it closes. */
-function sheetOverlay(box: HTMLElement, close: () => void): HTMLElement {
+export function sheetOverlay(box: HTMLElement, close: () => void): HTMLElement {
     const overlay = el('div', 'live-sec-sheet-overlay');
     overlay.appendChild(box);
     overlay.addEventListener('click', (e) => {
@@ -671,7 +683,7 @@ function placePopover(box: HTMLElement, anchor: HTMLElement): void {
 }
 
 /** A section menu at the pointer, or under its heading from the keyboard; kept inside the window. */
-function placeMenu(box: HTMLElement, head: HTMLElement, at: At): void {
+export function placeMenu(box: HTMLElement, head: HTMLElement, at: At): void {
     const vw = window.innerWidth;
     const vh = window.innerHeight;
     const w = box.offsetWidth;
@@ -811,7 +823,7 @@ export const liveSectionEditMethods = uiModule({
     },
 
     /**
-     * Customize panel: every section with its three states, Restore defaults
+     * Customize panel: every section with its three states, Reset to default
      * at the foot. A popover under ⋯; a bottom sheet on a phone.
      */
     openLiveSectionEditor(anchor: HTMLElement, surface: Surface): void {
@@ -987,7 +999,44 @@ export const liveSectionEditMethods = uiModule({
                 items.appendChild(item);
             }
         }
+        // What a part adds (the Diary: its default view), under a quiet head.
+        const extra = sectionMenuExtras?.(key, surface) ?? null;
+        if (extra && (extra.head || extra.items.length > 0)) {
+            separator();
+            if (extra.head) items.appendChild(el('div', 'live-sec-menu__sub live-sec-menu__extra-head', extra.head)).setAttribute('role', 'presentation');
+            for (const x of extra.items) {
+                const item = el('div', 'live-sec-menu__item live-sec-menu__extra');
+                item.setAttribute('role', 'menuitem');
+                item.tabIndex = -1;
+                item.dataset.extra = x.value;
+                const pad = el('span', 'live-sec-menu__check');
+                pad.setAttribute('aria-hidden', 'true');
+                item.append(pad, el('span', 'live-sec-menu__label', x.label));
+                item.onclick = () => {
+                    this.closeLiveSectionMenu(false);
+                    x.run();
+                    back();
+                };
+                items.appendChild(item);
+            }
+        }
         separator();
+        // "Open in a window" (spec 161 K1.1): where the heading has ⧉, the same in the menu (the click opens the window).
+        const winBtn = surface === 'overview'
+            ? head.closest('.live-section__headrow')?.querySelector<HTMLButtonElement>('.live-section__window') ?? null : null;
+        if (winBtn) {
+            const item = el('div', 'live-sec-menu__item live-sec-menu__window');
+            item.setAttribute('role', 'menuitem');
+            item.tabIndex = -1;
+            const padW = el('span', 'live-sec-menu__check');
+            padW.setAttribute('aria-hidden', 'true');
+            item.append(padW, el('span', 'live-sec-menu__label', strings.win.sectionOpen));
+            item.onclick = () => {
+                this.closeLiveSectionMenu(false);
+                winBtn.click();
+            };
+            items.appendChild(item);
+        }
         const edit = el('div', 'live-sec-menu__item live-sec-menu__edit');
         edit.setAttribute('role', 'menuitem');
         edit.tabIndex = -1;

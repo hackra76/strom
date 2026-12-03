@@ -24,11 +24,13 @@
 
 import type { WaitingScope } from '../research-waiting.js';
 import type { TreeId } from '../types.js';
+import { overviewSectionKey, type OverviewSectionKey } from './window-role.js';
 import type { LiveSession, OverviewViewing } from '../ui/research-ui.js';
 import { QUEUE_TASK_KINDS, RESEARCH_LINK_ACTIONS, imageNumber, type QueueTaskKind, type ResearchLinkAction } from '../research-link.js';
 import type { AsideDo } from '../research-aside.js';
 import { sanitizeTaskOrderWas, type TaskOrderWas } from '../research-directions-write.js';
 import { queueQuery, type QueueFilter } from '../research-queue-pages.js';
+import { readDiaryQuery, type DiaryQuery } from '../research-diary.js';
 import { calendarDay } from '../research-waiting-write.js';
 import type { KnowsHouseRow } from '../knows-houses.js';
 
@@ -115,6 +117,14 @@ export interface OverviewExtras {
     verifyStopping?: boolean;
     /** Rows of "Awaiting action" whose own write is confirmed now ("saving") or was refused (§7); absent: none. */
     waitingWrite?: { saving: string[]; refused: { id: string; text: string; tint: boolean; retry: boolean }[] } | null;
+    /**
+     * The diary as the main window's overview showed it when the overview moved here (spec 142 §7: the day,
+     * the direction, the sessions unfolded, the reads), for its research; taken with the window's first
+     * snapshot of that research. Absent: none.
+     */
+    diary?: { researchId: string; read: unknown; view: unknown } | null;
+    /** The overview's sections in windows of their own now (spec 161 §3: the overview's window draws a row for each); absent: none. */
+    sectionWindows?: OverviewSectionKey[];
 }
 
 /** The tree's verification as the overview's "Verifying" block draws it. */
@@ -379,7 +389,7 @@ export type OverviewAction =
     /** Stop of the tree's "Verifying": the research drops what it has not begun to verify. */
     | { action: 'verify-stop'; args?: Record<string, never> }
     /** Stop of one run (spec 126 U10 §4): it finishes its task and takes no next one. Answers `{ ok }` or `{ ok: false, text }`. */
-    | { action: 'run-stop'; args: { run: string } }
+    | { action: 'run-stop'; args: { run: string; finish?: boolean } }
     /** The main window's highlight of `kind` ends (the changes' filter left none of its people to show). */
     | { action: 'highlight-end'; args: { kind: string } }
     /** Follow live from the overview (it stays open, followed). */
@@ -454,7 +464,24 @@ export type OverviewAction =
      * A task's own place in the queue (Do next / To the end / Reset to default), written through the bridge.
      * With `queue.next`: "Do next" and `restore` (its Undo, back to `was`) answer with their outcome and the place before.
      */
-    | { action: 'queue-order'; args: { task: string; do: 'next' | 'last' | 'default' } | { task: string; do: 'restore'; was: TaskOrderWas } };
+    | { action: 'queue-order'; args: { task: string; do: 'next' | 'last' | 'default' } | { task: string; do: 'restore'; was: TaskOrderWas } }
+    /**
+     * A read of the research diary (spec 142 §6 in the window): asked by the main window of its bridge and
+     * answered (`DiaryResult`: the days, or why it failed).
+     */
+    | { action: 'diary-read'; args: DiaryQuery }
+    /**
+     * One page of the research's changes of a period (spec 142 D4 in the window, feature `log.since`): asked by
+     * the main window of its bridge's /log?since=&until= and answered (`LogPage`: the commits and `cut`, or why it failed).
+     */
+    | { action: 'log-read'; args: { since: string; until: string } }
+    /**
+     * The Diary's search in the whole research (spec 142 §21, D3 in the window): asked by the main window of its
+     * bridge's /diary/search (`way` diary) or /people?q= (`way` people) and answered (`WholeResult`).
+     */
+    | { action: 'diary-search'; args: { way: 'diary' | 'people'; q: string; lang: string } }
+    /** A section's row in the overview's window (spec 161 §3): that section's own window to the front. */
+    | { action: 'section-focus'; args: { section: OverviewSectionKey } };
 
 export type OverviewActionId = OverviewAction['action'];
 export type OverviewActionArgs<T extends OverviewActionId> = Extract<OverviewAction, { action: T }>['args'];
@@ -466,7 +493,7 @@ export const OVERVIEW_ACTION_IDS = [
     'line-select', 'line-state', 'line-move', 'line-retry',
     'waiting-answer', 'waiting-sent', 'waiting-unsent', 'waiting-group-sent', 'waiting-scope', 'waiting-retry', 'waiting-agent-retry', 'waiting-group-agent-retry', 'waiting-file', 'waiting-audit', 'waiting-aside',
     'waiting-import', 'hypothesis-ask', 'hypotheses-accept', 'answer-task', 'research-link',
-    'queue-list', 'queue-order',
+    'queue-list', 'queue-order', 'diary-read', 'log-read', 'diary-search', 'section-focus',
 ] as const satisfies readonly OverviewActionId[];
 
 /** Actions whose result shows in the main window: the overview window asks it to the front after them. */
@@ -521,6 +548,10 @@ function linkParams(v: unknown): Record<string, unknown> | null {
 export function readOverviewAction(action: unknown, args: unknown): OverviewAction | null {
     const a = obj(args);
     switch (action) {
+        case 'section-focus': {
+            const section = overviewSectionKey(a.section);
+            return section ? { action, args: { section } } : null;
+        }
         case 'show-person':
             return str(a.personId) ? { action, args: { personId: a.personId } } : null;
         case 'show-people':
@@ -566,6 +597,8 @@ export function readOverviewAction(action: unknown, args: unknown): OverviewActi
             return { action, args: { itemId: a.itemId, ...(a.files ? { files: a.files as File[] } : {}) } };
         }
         case 'run-stop':
+            // "End now" (`finish`, spec 157 K3.3) beside the plain stop.
+            return str(a.run) ? { action, args: { run: a.run, ...(a.finish === true ? { finish: true } : {}) } } : null;
         case 'follow-run':
             return str(a.run) ? { action, args: { run: a.run } } as OverviewAction : null;
         case 'highlight-end':
@@ -652,6 +685,23 @@ export function readOverviewAction(action: unknown, args: unknown): OverviewActi
             }
             return a.do === 'next' || a.do === 'last' || a.do === 'default' ? { action, args: { task: a.task, do: a.do } } : null;
         }
+        case 'diary-read': {
+            const q = readDiaryQuery(a);
+            return q ? { action, args: q } : null;
+        }
+        case 'log-read': {
+            // Two moments as ISO times (what periodSpan says), the bridge checks the rest.
+            const iso = (v: unknown): v is string => typeof v === 'string' && v.length <= 40 && /^\d{4}-\d{2}-\d{2}T[\d:.]+(Z|[+-]\d{2}:\d{2})$/.test(v)
+                && Number.isFinite(Date.parse(v));
+            return iso(a.since) && iso(a.until) ? { action, args: { since: a.since, until: a.until } } : null;
+        }
+        case 'diary-search': {
+            // A text of at most 200 characters, the app's language; the bridge checks the rest (400 diary.q).
+            if (a.way !== 'diary' && a.way !== 'people') return null;
+            if (typeof a.q !== 'string' || !a.q.trim() || a.q.length > 200) return null;
+            const lang = typeof a.lang === 'string' && /^[a-z]{2}$/.test(a.lang) ? a.lang : '';
+            return { action, args: { way: a.way, q: a.q, lang } };
+        }
         case 'queue-list': {
             const filter = queueFilter(a.filter);
             if (!filter || !pageFrom(a.from) || !pageCount(a.count)) return null;
@@ -666,7 +716,7 @@ export function readOverviewAction(action: unknown, args: unknown): OverviewActi
 
 /** How the main window's UI learns about its overview window (set by the main window's start; none elsewhere). */
 export interface OverviewWindowProbe {
-    /** An overview window is open (it said hello, or was just opened from here). */
+    /** A window of the whole overview is open (it said hello, or was just opened from here); one of a section does not count. */
     open(): boolean;
     /** Bring it to the front. */
     focus(): void;
@@ -710,4 +760,52 @@ export function onOverviewChanged(fn: () => void): () => void {
 export function overviewChanged(): void {
     changeListener?.();
     for (const fn of [...hintListeners]) fn();
+}
+
+// ==================== SECTIONS IN WINDOWS OF THEIR OWN (spec 161) ====================
+
+/**
+ * What a window knows of the overview's sections in windows of their own:
+ * the main window from its list of windows, the overview's window from the
+ * main window's snapshot (`extras.sectionWindows`). None elsewhere.
+ */
+export interface SectionWindowsAccess {
+    /** The sections in a window of their own now. */
+    open(): readonly OverviewSectionKey[];
+    /** That section's window to the front. */
+    focus(key: OverviewSectionKey): void;
+    /** Open that section's window (only in a click's handler); the browser's block is said by the opener. */
+    spawn(key: OverviewSectionKey): void;
+}
+
+let sectionAccess: SectionWindowsAccess | null = null;
+
+export function setSectionWindowsAccess(a: SectionWindowsAccess | null): void {
+    sectionAccess = a;
+}
+
+/** Sections can be opened in windows of their own here (the main window where windows are offered, the overview's window). */
+export function sectionWindowsOffered(): boolean {
+    return sectionAccess !== null;
+}
+
+/** The sections in a window of their own now (overview keys). */
+export function sectionWindowsOpen(): Set<OverviewSectionKey> {
+    try {
+        return new Set(sectionAccess?.open() ?? []);
+    } catch {
+        return new Set();
+    }
+}
+
+/** A section's window to the front. */
+export function focusSectionWindow(key: OverviewSectionKey): void {
+    sectionAccess?.focus(key);
+}
+
+/** "Open in a window" of a section (K1.4): its window to the front when it is open, else a new one. */
+export function openSectionWindow(key: OverviewSectionKey): void {
+    if (!sectionAccess) return;
+    if (sectionWindowsOpen().has(key)) sectionAccess.focus(key);
+    else sectionAccess.spawn(key);
 }

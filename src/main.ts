@@ -43,6 +43,7 @@ import { shouldRegisterServiceWorker, registerServiceWorker, linkManifest, isBet
 import { decideWindowRole, getWindowRole, setWindowRole, satelliteViewMode, tryBecomeMain, type SatelliteKind, type SatelliteParams } from './windows/window-role.js';
 import { startMainWindow, startSatelliteClient, startSatelliteSelection, forwardSatelliteLaunches, showSecondTab, openLinksFromOtherWindows, makeSatelliteMain, takeOverAsMain, openMainWindow, wireSatelliteViewStart, keptSatelliteState, keepSatelliteState } from './windows/window-start.js';
 import { mountSatStates, SWITCHED_TOAST_MS } from './windows/sat-states.js';
+import { SCREEN_NOTE_MS } from './windows/window-restore.js';
 import { startAgentMirror } from './windows/agent-mirror.js';
 import { startAgentFollowState, type AgentFollow } from './windows/agent-follow-state.js';
 import { hasStoredResearchBridge, setBridgelessWindow, storedResearchBridge } from './research-device.js';
@@ -57,10 +58,13 @@ import { initWindowControls } from './windows/window-controls.js';
 import { initImageLoadChip } from './ui/image-load-chip.js';
 import { watchLandscapePanelFold } from './ui/landscape-panel-fold.js';
 import { windowTitle } from './windows/window-title.js';
+import { overviewSectionLabel } from './ui/live-section-edit.js';
 import { mountSatHeader, SAT_VIEWS } from './windows/sat-header.js';
-import { followSatelliteView, openAnotherWindow } from './windows/sat-views.js';
+import { followSatelliteView, openAnotherWindow, openSectionFromSatellite } from './windows/sat-views.js';
+import { attachWindowMenu, rememberDeps } from './windows/window-menu.js';
 import { currentSystem, isDesktopSystem, setWindowControlsRefresher } from './windows/window-open.js';
 import type { SatelliteClient } from './windows/satellite.js';
+import { wirePreviewBackfill } from './ui/preview-backfill.js';
 import type { WindowRegistry } from './windows/window-registry.js';
 import { deviceModeCandidate } from './device/device-mode.js';
 import { setResearchDevicePage } from './research-link.js';
@@ -293,6 +297,9 @@ function registerAppListeners(): void {
         });
     });
 
+    // The open tree's portraits get their previews in the background (spec 159 U4); a satellite reads the main window's pool.
+    if (getWindowRole() !== 'satellite') wirePreviewBackfill();
+
     // A satellite window's tree is the main window's: its saves are this window's data coming in.
     if (getWindowRole() !== 'satellite') onTreeSavedElsewhere((treeId) => {
         if (DataManager.isViewMode() || treeId !== DataManager.getCurrentTreeId()) return;
@@ -341,7 +348,8 @@ function updateWindowTitle(): void {
         for (const _ in DataManager.getData().persons) { hasPeople = true; break; }
         treeName = id && hasPeople ? TreeManager.getTreeMetadata(id)?.name ?? '' : '';
     }
-    const title = windowTitle({ role, kind: satelliteKind, treeName, beta: isBetaBuild(APP_MODE) });
+    const section = role === 'satellite' && satelliteClient?.section ? overviewSectionLabel(satelliteClient.section) : null;
+    const title = windowTitle({ role, kind: satelliteKind, treeName, beta: isBetaBuild(APP_MODE), section });
     document.title = titleMark ? `● ${title}` : title;
 }
 
@@ -401,6 +409,7 @@ function startSatelliteWindow(params: SatelliteParams, debugOptions: DebugOption
                 if (client.connection === 'main-closed') return strings.win.mainClosed(formatLiveClock(client.lastHeardAt, Date.now(), getCurrentLanguage()));
                 return client.connection === 'connected' && client.hasTree ? '' : strings.win.openAnother;
             },
+            remember: rememberDeps(client, window, (t) => UI.showToast(t, t === strings.win.rememberedNoScreen ? SCREEN_NOTE_MS : SWITCHED_TOAST_MS)),
         } : {}),
         undo: () => UI.performUndo(),
         redo: () => UI.performRedo(),
@@ -570,12 +579,24 @@ function startSatelliteWindow(params: SatelliteParams, debugOptions: DebugOption
  * window; it never follows the research, asks its bridge or writes the
  * tree's storage (only "⋯ Edit panel" keeps its choice, as everywhere).
  */
+/** ⧉ of the overview's (or a section's) window head: its menu "Remember this window" (spec 162). */
+function overviewWindowMenuButton(client: SatelliteClient): HTMLButtonElement {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'sat-icon-btn sat-another sat-window-btn';
+    btn.innerHTML = '<span aria-hidden="true">⧉</span>';
+    const menu = attachWindowMenu(document, btn, rememberDeps(client, window, (t) => UI.showToast(t, t === strings.win.rememberedNoScreen ? SCREEN_NOTE_MS : SWITCHED_TOAST_MS)));
+    for (const ev of ['status', 'connection'] as const) client.on(ev, () => menu.refresh());
+    return btn;
+}
+
 function startOverviewWindow(params: SatelliteParams): void {
     document.documentElement.classList.add('window-satellite', 'window-overview');
     satelliteKind = params.kind;
     guardOverviewWindowNetwork();
     const client = startSatelliteClient(params);
     satelliteClient = client;
+    const windowMenuBtn = isDesktopSystem(currentSystem()) ? overviewWindowMenuButton(client) : null;
     const view = startOverviewWindowView(UI, {
         send: (action, args) => client.researchAction(action, args),
         ask: (action, args, waitMs) => client.researchActionResult(action, args, waitMs),
@@ -590,7 +611,13 @@ function startOverviewWindow(params: SatelliteParams): void {
         closeWindow: () => window.close(),
         goToMain: () => { void client.requestMainFocus(); },
         formatTime: (ts) => formatLiveClock(ts, Date.now(), getCurrentLanguage()),
+        // One section of the overview in this window (spec 161), or the whole one, which opens its sections in windows.
+        section: () => client.section,
+        spawnSection: (key, state) => openSectionFromSatellite(client, key, state),
+        // ⧉ "Remember this window" (spec 162), on a computer's system.
+        ...(windowMenuBtn ? { windowMenu: () => windowMenuBtn } : {}),
     });
+    if (client.section) document.documentElement.classList.add('window-overview-section');
     client.on('research-state', (raw) => {
         if (view.apply(raw)) document.documentElement.classList.remove('app-loading');
     });
