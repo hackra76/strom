@@ -3879,6 +3879,7 @@ export function buildSlovakStrings(cz: StringsType): StringsType {
             ancestors: 'Predkovia',
         },
         ancestors: {
+            ...sk.personPage.ancestors,
             meta: (gens: number, people: number) => `${nSk(gens, 'generácia', 'generácie', 'generácií')} · ${nSk(people, 'osoba', 'osoby', 'osôb')}`,
             tapHint: 'Klepnutím na predka sa otvorí jeho stránka.',
             fanLabel: 'Vejár predkov',
@@ -4193,6 +4194,7 @@ export function buildSlovakStrings(cz: StringsType): StringsType {
         printFoot: (file: string) => `${file} · vytlačená len táto stránka`,
         crumbs: 'Kde stránka stojí',
         privacyNote: {
+            ...sk.familyPages.privacyNote,
             full: 'Obsahuje plné údaje žijúcich osôb.',
             initials: 'Žijúce osoby sú chránené: iniciály a rok narodenia.',
             minimal: 'Žijúce osoby: len priezvisko.',
@@ -4452,7 +4454,6 @@ export function buildSlovakStrings(cz: StringsType): StringsType {
         overviewLoading: 'Načítava sa prehľad výskumu…',
         overviewOffNote: 'ukazuje sa, čo je v strome',
         restoreWindows: (n: number) => `Obnoviť okná (${n})`,
-        restoreDismiss: 'Neponúkať',
         screen: 'Obrazovka',
         screenThis: 'Táto',
         screenOther: 'Druhá',
@@ -4592,6 +4593,7 @@ export function buildSlovakStrings(cz: StringsType): StringsType {
         chaptersRef: (list: string) => `kap. ${list}`,
         generationsShort: (n: number) => `${n} gen.`,
         dlg: {
+            ...sk.book.dlg,
             presetsLabel: 'Predvoľba',
             presetHint: {
                 first: (p: string) => `Vlastné nastavenie začína z „${p}“. Časti a podrobnosť možno upraviť nižšie; pamätá sa pre tento strom.`,
@@ -4675,6 +4677,7 @@ export function buildSlovakStrings(cz: StringsType): StringsType {
     };
 
     sk.poster = {
+        ...sk.poster,
         menu: 'Export plagátu',
         title: 'Export ako plagát',
         description: 'Export aktuálneho zobrazenia ako vektor, obrázok alebo tlačiteľný plagát na viac strán.',
@@ -6126,6 +6129,513 @@ export function buildSlovakStrings(cz: StringsType): StringsType {
             noPhoto: { name: 'Predkovia bez fotky', sub: 'predkovia osoby, pri ktorých chýba fotka' },
             living: { name: 'Žijúce osoby', sub: 'napríklad kvôli zdieľaniu stromu' },
             recent: { name: 'Novo pridaní', sub: 'pridaní za posledných 7 dní' },
+        },
+    };
+
+    // --- Doplnené preklady pre v3.34.0 – v3.35.0 ---
+
+    sk.emptyState = {
+        ...sk.emptyState,
+        lockedSubtitle: 'Strom je zašifrovaný. Prezerať a upravovať ho možno po zadaní hesla.',
+        learn: 'Základy bádania: ako začať s rodopisom',
+    };
+
+    sk.book = {
+        ...sk.book,
+        titleAncestorsOnly: 'Predkovia',
+        titleDescendantsOnly: 'Potomkovia',
+        titleGiftOnly: 'Rodokmeň',
+        omitNothing: 'Vo výbere sú len žijúce osoby a voľba „Vynechať žijúcich“ ich vynecháva: nezostáva nič na zobrazenie.',
+        dlg: {
+            ...sk.book.dlg,
+            coverOmitted: 'Žijúce osoby sú vynechané.',
+        },
+    };
+
+    sk.lineage = {
+        ...sk.lineage,
+        row: {
+            ...sk.lineage.row,
+            menuPerson: 'Akcie osoby',
+        },
+    };
+
+    sk.verify = {
+        ...sk.verify,
+        provenAgain: 'už doložené · znovu prečítať',
+        seenAt: (d: string, kept: boolean) => (kept ? `overené ${d}: zostáva` : `overené ${d}: doložené`),
+        readAgain: 'znovu prečítať',
+        nameRow: 'Meno: overiť pri mene ›',
+        allDone: 'Všetko je už overené; zaškrtnutý riadok sa prečíta znovu.',
+        allDoneToast: 'Všetko je už overené, nič sa nezaradilo.',
+    };
+
+    sk.treeSettings = {
+        ...sk.treeSettings,
+        whole: {
+            title: 'Celá kniha na stiahnutie',
+            desc: 'Podľa podmienok archívu sa dá celá kniha stiahnuť naraz. Keď to účet v archíve ešte nevie, „Nie je“ prepne návod pri jeho knihách na sťahovanie po snímkach. Platí pre všetky knihy archívu na tomto počítači.',
+            yes: 'Je',
+            no: 'Nie je',
+            byTerms: 'Podľa podmienok archívu',
+            aria: (name: string) => `Celá kniha na stiahnutie: ${name}`,
+            terms: (how: 'offered' | 'allowed', zip: boolean, login: boolean) => `${how === 'offered' ? 'Archív ponúka celú knihu naraz' : 'Podmienky archívu dovoľujú stiahnuť celú knihu'}${zip || login ? ` (${[zip ? 'jeden súbor ZIP' : '', login ? 'po prihlásení' : ''].filter(Boolean).join(', ')})` : ''}.`,
+            own: (date: string, by: 'terminal' | 'app') => `Nastavené${date ? ` ${date}` : ''} ${by === 'app' ? 'v aplikácii' : 'v termináli'}.`,
+            fixHint: (n: number) => `${n === 1 ? '1 čakajúca úloha archívu hovorí' : n <= 4 ? `${n} čakajúce úlohy archívu hovoria` : `${n} čakajúcich úloh archívu hovorí`} opačný spôsob stiahnutia.`,
+            fix: (n: number) => `Opraviť úlohy archívu (${n})`,
+            undo: (n: number) => `Vrátiť opravu (${n})`,
+            loading: 'Načítava sa náhľad…',
+            changes: (n: number) => `Čo sa zmení · ${nSk(n, 'úloha', 'úlohy', 'úloh')}`,
+            toWhole: 'celá kniha naraz',
+            toImages: (images: string) => images ? `po snímkach: ${images}` : 'po snímkach',
+            now: 'Teraz',
+            after: 'Po oprave',
+            remains: 'Čo zostane',
+            leftWhy: 'čaká na celú knihu, nie na konkrétne snímky: ktoré to sú, nie je známe, preto zostane tak, ako je',
+            note: 'Pôvodný text úlohy zostane pod novým riadkom; opravu možno vrátiť.',
+            confirm: (n: number) => `Opraviť (${n})`,
+            busy: 'Opravuje sa…',
+            fixed: (n: number) => `Opravené: ${nSk(n, 'úloha', 'úlohy', 'úloh')}`,
+            undone: 'Oprava je vrátená.',
+            undoChanged: (n: number) => `${n === 1 ? '1 úloha sa od opravy zmenila a zostane' : n <= 4 ? `${n} úlohy sa od opravy zmenili a zostanú` : `${n} úloh sa od opravy zmenilo a zostane`}, ako ${n === 1 ? 'je' : 'sú'}.`,
+            changed: 'Úlohy sa medzitým zmenili; náhľad je načítaný znovu.',
+            none: 'Už nie je čo opraviť.',
+            gone: 'Archív už celú knihu neponúka.',
+            ok: 'Výskum potvrdil.',
+        },
+    };
+
+    if (sk.research) {
+        sk.research = {
+            ...sk.research,
+            changeWords: {
+                ...sk.research.changeWords,
+                facts: {
+                    ...sk.research.changeWords.facts,
+                    BIRT: 'narodenie', CHR: 'krst', BAPM: 'krst', DEAT: 'úmrtie', BURI: 'pohreb', MARR: 'sobáš',
+                    OCCU: 'povolanie', RESI: 'bydlisko', CENS: 'sčítanie ľudu', NAME: 'meno',
+                    NPFX: 'titul pred menom', NSFX: 'titul za menom', SEX: 'pohlavie', EVEN: 'udalosť',
+                },
+            },
+        };
+    }
+
+    sk.fan = {
+        ...sk.fan,
+        posterTitleNoName: (withDescendants: boolean) => (withDescendants ? 'Predkovia a potomkovia' : 'Predkovia'),
+        lookResetDefault: 'Vrátiť predvolené',
+    };
+
+    sk.timeline = {
+        ...sk.timeline,
+        detail: {
+            region: (name: string) => `Detail osoby: ${name}`,
+            close: 'Zavrieť detail',
+            closeTitle: 'Zavrieť (Esc)',
+            meta: (age: string, n: number) => `${age ? `${age} · ` : ''}${nSk(n, 'udalosť', 'udalosti', 'udalostí')}`,
+            age: (n: number) => nSk(n, 'rok', 'roky', 'rokov'),
+            ageShort: (n: number) => nSk(n, 'rok', 'roky', 'rokov'),
+            secChron: 'Chronológia',
+            secWho: 'Súčasníci v rodine',
+            secHist: 'Dejiny za života',
+            secPlaces: 'Miesta a domy',
+            showThem: 'Ukázať ich na osi',
+            estimatedBirth: 'narodenie odhadnuté',
+            lastRecord: (y: number) => `úmrtie neznáme, posledný záznam ${y}`,
+            protectedLiving: 'Žijúca osoba: len iniciály a rok.',
+            kidsMore: (n: number) => `${nSk(n, 'dieťa', 'deti', 'detí')} ›`,
+            proven: 'doložené',
+            unproven: 'nedoložené',
+            onMap: 'Na mape',
+            events: (n: number) => nSk(n, 'udalosť', 'udalosti', 'udalostí'),
+            rowBornAbout: (y: number) => `narodený asi ${y}`,
+            rowLiving: 'žije',
+            bigRegion: (name: string) => `Väčší detail: ${name}`,
+            backTitle: 'Späť na os (Esc)',
+            hoverIn: (y: number, age: string) => `v roku ${y}: ${age}`,
+            ageAbout: (n: number) => `asi ${nSk(n, 'rok', 'roky', 'rokov')}`,
+            hoverProtected: 'žijúca osoba',
+            hoverShared: 'spoločný záznam',
+            famBirth: {
+                brother: (who: string) => `narodil sa brat ${who}`,
+                sister: (who: string) => `narodila sa sestra ${who}`,
+                sibling: (who: string) => `narodil sa súrodenec ${who}`,
+            },
+            famDeath: {
+                father: (who: string) => `zomrel otec ${who}`,
+                mother: (who: string) => `zomrela matka ${who}`,
+                parent: (who: string) => `zomrel rodič ${who}`,
+                brother: (who: string) => `zomrel brat ${who}`,
+                sister: (who: string) => `zomrela sestra ${who}`,
+                sibling: (who: string) => `zomrel súrodenec ${who}`,
+                husband: (who: string) => `zomrel manžel ${who}`,
+                wife: (who: string) => `zomrela manželka ${who}`,
+                partner: (who: string) => `zomrel partner ${who}`,
+            },
+            who: {
+                grandparent: { m: 'dedko', f: 'babka', u: 'starý rodič' },
+                greatGrandparent: { m: 'pradedko', f: 'prababka', u: 'prastarý rodič' },
+                grandchild: { m: 'vnuk', f: 'vnučka', u: 'vnúča' },
+                greatGrandchild: { m: 'pravnuk', f: 'pravnučka', u: 'pravnúča' },
+            },
+            diedWhen: (g: 'm' | 'f' | 'u', _pg: 'm' | 'f' | 'u', name: string, age: number) =>
+                `${g === 'f' ? 'zomrela' : g === 'm' ? 'zomrel' : 'zomrel(a)'}, keď mala osoba ${name} ${nSk(age, 'rok', 'roky', 'rokov')}`,
+            knew: (pg: 'm' | 'f' | 'u', g: 'm' | 'f' | 'u', years: number) =>
+                `${pg === 'f' ? 'poznala' : pg === 'm' ? 'poznal' : 'poznal(a)'} ${g === 'f' ? 'ju' : 'ho'} ${nSk(years, 'rok', 'roky', 'rokov')}`,
+        },
+        actions: {
+            page: 'Stránka osoby',
+            big: 'Väčší detail',
+            life: 'Priblížiť na život',
+            family: 'Rodina na osi',
+            focus: 'Zamerať',
+            focused: 'Zamerané',
+            tree: 'Ukázať v strome',
+            map: 'Na mape',
+            more: 'Ďalšie akcie',
+            back: '← Späť na os',
+            research: 'Hľadať vo výskume',
+        },
+        chips: {
+            focus: 'Zamerané:',
+            family: 'Rodina:',
+            compare: 'Porovnanie:',
+            offAxis: 'nie je na osi',
+            clearFocus: (name: string) => `Zrušiť zameranie: ${name}`,
+            clearFamily: (name: string) => `Zrušiť rodinu na osi: ${name}`,
+        },
+        zoom: {
+            group: 'Priblíženie osi',
+            in: 'Priblížiť (+)',
+            out: 'Oddialiť (−)',
+            inAria: 'Priblížiť',
+            outAria: 'Oddialiť',
+            whole: 'Celá os',
+            wholeTitle: 'Celá os (0)',
+            announce: (a: number, b: number) => `Os ${a}–${b}`,
+            hint: (mod: string) => `Priblíženie: ${mod} + koliesko`,
+        },
+        time: {
+            aliveAt: (y: number, n: number, of: number) => `V roku ${y} ${n === 1 ? 'žila' : n <= 4 ? 'žili' : 'žilo'} ${n} ${of === 1 ? 'z 1 osoby' : `z ${of} osôb`}`,
+            pinned: (y: number, n: number, of: number) => `${y} · ${n === 1 ? 'žila' : n <= 4 ? 'žili' : 'žilo'} ${n} ${of === 1 ? 'z 1 osoby' : `z ${of} osôb`}`,
+            span: (a: number, b: number) => `${a} → ${b} · ${nSk(b - a, 'rok', 'roky', 'rokov')}`,
+            about: (n: number) => `asi ${n}`,
+            pinAnnounce: (y: number, n: number) => `Rok ${y}, ${n === 1 ? 'žila' : n <= 4 ? 'žili' : 'žilo'} ${nSk(n, 'osoba', 'osoby', 'osôb')}`,
+            unpin: (y: number) => `Zrušiť rok ${y}`,
+            showYear: (y: number) => `Ukázať rok ${y}`,
+        },
+        evShort: {
+            wedding: '⚭', death: '†', burial: 'Pohreb', baptism: 'Krst', census: 'Sčítanie', residence: 'Bydlisko',
+            occupation: 'Povolanie', military: 'Vojsko', emigration: 'Vysťahovanie', immigration: 'Prisťahovanie', education: 'Škola',
+        },
+    };
+
+    sk.focus = {
+        ...sk.focus,
+        focusTabHint: (name: string) => `Kliknutie prestavia strom okolo osoby ${name}; ↩\uFE0E vráti predchádzajúci pohľad.`,
+        crossTreeHint: 'Kliknutie prepne do iného stromu; história ↩\uFE0E začne znova.',
+        focusToastBack: 'Späť',
+    };
+
+    if (sk.live) {
+        sk.live = {
+            ...sk.live,
+            books: {
+                ...sk.live.books,
+                get: (b: { get: 'whole' | 'images'; zip?: boolean; login?: boolean }) => `Stiahnutie: ${b.get === 'whole' ? ['celá kniha naraz', b.zip ? 'ZIP' : '', b.login ? 'po prihlásení' : ''].filter(Boolean).join(' · ') : 'po snímkach'}`,
+                detailWhole: 'Celá kniha',
+                wholeHave: (have: boolean, own: boolean) => `${have ? 'je na stiahnutie' : 'nie je na stiahnutie'}${own ? '' : ' (podľa podmienok archívu)'}`,
+            },
+            changedTitle: 'Zmenené osoby z Denníka',
+            queueEmptyWindow: 'Vo fronte nič nie je.',
+            knowsEmptyWindow: 'Zatiaľ žiadny rozpor, hypotéza ani dom.',
+            diary: {
+                title: 'Denník',
+                today: 'Dnes',
+                yesterday: 'Včera',
+                dayGroup: 'Deň',
+                prevDay: 'Predchádzajúci deň s prácou',
+                nextDay: 'Ďalší deň s prácou',
+                backToday: 'Dnes',
+                noWork: 'bez práce',
+                emptyDay: 'V tento deň sa na výskume nepracovalo.',
+                lastDay: (d: string) => `Posledný deň s prácou: ${d} ›`,
+                noDays: 'Denník zatiaľ nemá žiadny deň.',
+                loading: 'Načítava sa denník…',
+                failed: 'Denník sa nenačítal.',
+                busy: 'Výskum je zaneprázdnený, denník sa nenačítal.',
+                retry: 'Skúsiť znova',
+                lineGone: 'Línia už vo výskume nie je.',
+                all: 'Všetko',
+                sessions: (n: number) => nSk(n, 'sedenie', 'sedenia', 'sedení'),
+                tasksDone: (n: number) => nSk(n, 'úloha hotová', 'úlohy hotové', 'úloh hotových'),
+                tasksParked: (n: number) => nSk(n, 'odložená', 'odložené', 'odložených'),
+                persons: (n: number) => nSk(n, 'nová osoba', 'nové osoby', 'nových osôb'),
+                facts: (n: number) => nSk(n, 'nový údaj', 'nové údaje', 'nových údajov'),
+                costPartial: 'Niektoré sedenie cenu neuviedlo',
+                result: { found: 'nájdené', 'not-found': 'nenájdené', 'waiting-images': 'čaká na snímky' },
+                outcome: { done: 'hotovo', parked: 'odložené', waiting: 'čaká', continued: 'pokračuje', dropped: 'vzdané', open: 'otvorené' },
+                interrupted: 'prerušené, bez zápisu',
+                running: 'prebieha',
+                from: (t: string) => `od ${t}`,
+                noTask: 'Sedenie bez úlohy',
+                noTaskState: 'bez úlohy',
+                searched: 'Kde sa hľadalo',
+                search: { found: 'nájdené', negative: 'nič', partial: 'čiastočne', inconclusive: 'nejasné' },
+                method: { 'page-by-page': 'stránka po stránke', index: 'register' },
+                images: (a: string, b: string) => `snímky ${a}–${b}`,
+                image: (a: string) => `snímka ${a}`,
+                moreSearches: (n: number) => (n === 1 ? 'a ešte 1 hľadanie' : `a ${n <= 4 ? 'ďalšie' : 'ďalších'} ${n} hľadania`),
+                newPersons: 'Nové osoby',
+                newFacts: 'Nové údaje',
+                notInTree: 'zatiaľ nie je v strome',
+                next: 'Ďalší krok:',
+                openTask: 'Otvoriť úlohu vo výskume',
+                lineFilter: 'Denník podľa línie',
+                showMore: (n: number) => (n === 1 ? 'Ukázať ešte 1 sedenie' : `Ukázať ${n <= 4 ? 'ďalšie' : 'ďalších'} ${n} ${n <= 4 ? 'sedenia' : 'sedení'}`),
+                periodSince: (d: string) => `od ${d}`,
+                period: 'Obdobie',
+                periodKind: { day: 'Deň', since: 'Od sledovania', week: 'Týždeň', month: 'Mesiac', range: 'Od–do' },
+                periodItem: { day: 'Deň', since: 'Od posledného sledovania', week: 'Týždeň', month: 'Mesiac', range: 'Od–do…' },
+                prevPeriod: 'Predchádzajúce obdobie',
+                nextPeriod: 'Ďalšie obdobie',
+                rangeFrom: 'Od',
+                rangeTo: 'Do',
+                rangeNote: 'Najviac 92 dní naraz.',
+                rangeError: 'Od musí byť pred Do.',
+                rangeShow: 'Ukázať',
+                rangeCancel: 'Zrušiť',
+                periodTooLong: (p: string, n: number) => `Denník ukáže najviac 92 dní naraz; ${p} má ${nSk(n, 'deň', 'dni', 'dní')}.`,
+                periodLast: (p: string) => `Ukázať ${p}`,
+                periodEmpty: (p: string) => `Za ${p} sa nepracovalo.`,
+                changesSince: (d: string) => `Zmeny od ${d} – výskum ich dáva posledných 500.`,
+                kindAria: 'Druh',
+                kind: { persons: 'Osoby', houses: 'Domy', sources: 'Pramene', stories: 'Rozprávania', vain: 'Márne', waiting: 'Čaká sa' },
+                placeFilter: 'Archív alebo miesto',
+                placeArchives: 'Archívy',
+                placeBooks: 'Knihy',
+                placePlaces: 'Miesta',
+                placeSearch: 'Hľadať v zozname',
+                personOnly: 'Len táto osoba',
+                personShow: 'Ukázať v strome',
+                personClear: (name: string) => `${name}: zrušiť filter osoby`,
+                clearFilters: 'Zrušiť filtre',
+                filtersNone: (list: string) => `Nič pre filtre: ${list}.`,
+                searchPlaceholder: 'Hľadať v denníku',
+                searchAria: 'Hľadať v denníku za zvolené obdobie',
+                searchClose: 'Zavrieť',
+                searchNone: (p: string, t: string) => `Za ${p} nič pre „${t}“.`,
+                searchWholeNames: 'Hľadať meno v celom výskume',
+                searchWhole: 'Hľadať v celom výskume',
+                searchWholeHead: 'Mená v celom výskume',
+                searchWholeNote: 'Len mená osôb (najviac 8); hľadanie v údajoch, knihách a úlohách celého výskumu zatiaľ nie je.',
+                searchWholeFound: 'V celom výskume',
+                searchWholeMore: (n: number) => `Ukázaných najnovších ${n}, zhôd bolo viac.`,
+                searchWholeNone: (t: string) => `Ani v celom výskume nič pre „${t}“.`,
+                searchWholeLoading: 'Hľadá sa v celom výskume…',
+                searchWholeBad: 'V celom výskume sa hľadá text s 1–200 znakmi s písmenom alebo číslicou.',
+                matchKind: { person: 'osoba', fact: 'údaj', search: 'hľadanie', task: 'úloha', house: 'dom' },
+                matchOpen: (day: string) => `Otvoriť ${day}`,
+                chipFound: (name: string, n: number) => `${name}, ${nSk(n, 'nová osoba', 'nové osoby', 'nových osôb')}`,
+                chipSessions: (name: string, n: number) => `${name}, ${nSk(n, 'sedenie', 'sedenia', 'sedení')}`,
+                chipChanges: (name: string, n: number) => `${name}, ${nSk(n, 'zmena', 'zmeny', 'zmien')}`,
+                changesHead: (n: number) => nSk(n, 'zmena', 'zmeny', 'zmien'),
+                viewAria: 'Pohľad denníka',
+                viewFound: 'Čo sa stalo',
+                viewPersons: 'Podľa osôb',
+                viewSessions: 'Sedenia',
+                viewChanges: 'Zmeny',
+                panelNote: 'v paneli: Denník (posledné zmeny)',
+                allDiary: 'Celý denník v prehľade ›',
+                found: 'Nájdené',
+                foundHead: (n: number, m: number) => [n ? nSk(n, 'nová osoba', 'nové osoby', 'nových osôb') : '', m ? nSk(m, 'údaj', 'údaje', 'údajov') : ''].filter(Boolean).map(x => ` · ${x}`).join(''),
+                knownPersons: 'Doplnené u známych osôb',
+                noFacts: 'bez údajov',
+                sources: 'Pramene',
+                stories: 'Rozprávania',
+                vainHead: 'Márne sa hľadalo',
+                unclear: 'bez jasného výsledku',
+                repeated: (n: number) => `${n}×`,
+                waitingHead: 'Čaká sa',
+                awaits: {
+                    images: 'čaká na snímky', letter: 'čaká na odpoveď na list', family: 'čaká na odpoveď z rodiny',
+                    web: 'čaká na web', check: 'čaká na kontrolu', permission: 'čaká na povolenie', other: 'čaká',
+                    browser: 'čaká na prehliadač agenta',
+                },
+                awaitsPages: (p: string) => `snímky ${p}`,
+                awaitsTo: (to: string) => `adresát: ${to}`,
+                nextHead: 'Ďalej',
+                nothingNew: 'Nič nové sa nenašlo.',
+                listMore: (n: number) => `a ${n <= 4 ? 'ďalšie' : 'ďalších'} ${n} ▸`,
+                listFewer: 'menej ▴',
+                toSessions: 'Sedenia ›',
+                personsHead: 'Osoby',
+                noPerson: 'Bez osoby',
+                personNew: 'nová osoba',
+                itemSource: 'prameň',
+                itemStory: 'rozprávanie',
+                itemVain: 'márne',
+                itemWaiting: 'čaká',
+                housesHead: 'Domy',
+                houseKind: {
+                    number: 'číslo domu', location: 'poloha', holder: 'držiteľ', resident: 'obyvateľ', event: 'udalosť', look: 'stavba',
+                    map: 'mapa', 'archive-only': 'len v bádateľni',
+                    picture: 'obrázok', 'field-name': 'chotárny názov', unknown: 'nevieme', passed: 'prešlo sa', manual: 'ručne',
+                },
+                houseOpen: (name: string) => `Otvoriť dom: ${name}`,
+                houseMissing: (name: string) => `${name} nie je v zozname domov stromu.`,
+                setDefault: 'Nastaviť ako predvolené',
+                restoreDefault: 'Vrátiť predvolené',
+                defaultIs: (t: string) => `Predvolené: ${t}`,
+                defaultShown: (t: string) => `Zobrazený pohľad je predvolený: ${t}`,
+                defaultSaved: 'Predvolený pohľad denníka uložený',
+                periodLastDays: (n: number) => (n === 1 ? 'posledný deň' : `${n <= 4 ? 'posledné' : 'posledných'} ${nSk(n, 'deň', 'dni', 'dní')}`),
+            },
+            deviceWorkConfirm: (stop: string, endNow: string) => `Agent pracuje v termináli výskumu na počítači. Prácu zastaví „${stop}“ alebo „${endNow}“ v sekcii Teraz.`,
+            runEndNow: 'Ukončiť hneď',
+            runEndNowHint: 'Agent zapíše, čo k úlohe našiel, a beh sa skončí',
+            runEndNowAsk: 'Ukončiť beh hneď?',
+            runEndNowText: 'Rozpracovaná úloha zostane čakať vo fronte.',
+            runEndNowKeep: 'Nechať bežať',
+            runStopsAfter: (task: string) => `Zastaví sa po dokončení úlohy ${task}`,
+            runEndsNow: (task: string) => `Končí hneď; úloha ${task} zostane vo fronte`,
+            taskStateToast: { park: 'Odložené', drop: 'Vyradené z frontu', wake: 'Späť vo fronte' },
+            taskStateDoing: 'Na úlohe agent práve pracuje, odložiť ani vyradiť ju nemožno, kým neskončí.',
+            taskStateWas: 'Úloha už nie je tam, kde bola; front ukazuje, ako je teraz.',
+            taskStatePermission: 'Odložené kvôli rozhodnutiu o archíve: vráti sa tým rozhodnutím, na počítači s výskumom.',
+        };
+    }
+
+    sk.viewLinks = {
+        ...sk.viewLinks,
+        goBackHint: 'Späť tlačidlom ↩\uFE0E alebo Alt+←',
+    };
+
+    sk.privacy = {
+        ...sk.privacy,
+        modeOmit: 'Vynechať žijúcich',
+        short: { ...sk.privacy.short, omit: 'Bez žijúcich' },
+        desc: {
+            ...sk.privacy.desc,
+            omit: 'Žijúci vo výstupe nie sú: súbor ich vynechá, kresba nechá prázdnu kartu bez textu, text sa o nich nezmieni.',
+        },
+        outputCount: (n: number, mode: string, b: (text: string) => string = t => t) => `Vo výstupe ${n >= 2 && n <= 4 ? 'sú' : 'je'} ${b(nSk(n, 'žijúca osoba', 'žijúce osoby', 'žijúcich osôb'))}: ${mode}`,
+        outputOmitted: (n: number, b: (text: string) => string = t => t) => `${n === 1 ? 'Vynechaná' : n <= 4 ? 'Vynechané' : 'Vynechaných'} ${b(nSk(n, 'žijúca osoba', 'žijúce osoby', 'žijúcich osôb'))}`,
+        importProtectedOmit: (mode: string, n: number) => `Súbor je chránený (${mode}): vynecháva ${nSk(n, 'žijúcu osobu', 'žijúce osoby', 'žijúcich osôb')}.`,
+    };
+
+    sk.poster = {
+        ...sk.poster,
+        viewFamilyNoName: (up: number, down: number) => `Rodina (hĺbka ${up}/${down})`,
+        viewDescendantsNoName: 'Potomkovia',
+        viewFanNoName: (gens: number) => `Vejár — predkovia, generácií: ${gens}`,
+        viewFanTwoWayNoName: (gens: number, desc: number) => `Vejár — predkovia a potomkovia, generácií hore: ${gens}, dole: ${desc}`,
+        viewTimelineNoName: 'Časová os',
+        emptySheet: 'prázdny — netlačí sa',
+        range: {
+            label: 'Úsek osi',
+            all: 'Celá os',
+            slice: (a: number, b: number) => `Len výrez ${a}–${b}`,
+            allDesc: 'Celá os všetkých rokov; priblíženie na obrazovke zostáva.',
+            sliceDesc: (a: number, b: number) => `Len roky ${a}–${b}, všetky riadky rozsahu.`,
+        },
+    };
+
+    sk.deviceResearch = {
+        ...sk.deviceResearch,
+        moreOverview: 'Denník a front',
+    };
+
+    sk.personPage = {
+        ...sk.personPage,
+        ancestors: {
+            ...sk.personPage.ancestors,
+            tapHint: 'Ťuknutie na predka ukáže ponuku s jeho stránkou.',
+            metaTwo: (up: number, down: number, people: number) =>
+                `${nSk(up, 'generácia', 'generácie', 'generácií')} predkov · ${nSk(down, 'generácia', 'generácie', 'generácií')} potomkov · ${nSk(people, 'osoba', 'osoby', 'osôb')}`,
+            tapHintTwo: 'Ťuknutie na osobu vo vejári ukáže ponuku s jej stránkou.',
+            fanLabelTwo: 'Vejár predkov a potomkov',
+            titleTwo: 'Predkovia a potomkovia',
+            shapeLabel: 'Tvar vejára',
+        },
+        omitLeft: 'Voľba „Vynechať žijúcich“ túto osobu vynecháva: stránka nemá čo ukázať a súbor sa neukladá.',
+    };
+
+    sk.familyPages = {
+        ...sk.familyPages,
+        privacyNote: {
+            ...sk.familyPages.privacyNote,
+            omit: 'Žijúce osoby sú vynechané; ich miesta zostávajú prázdne.',
+        },
+    };
+
+    sk.help = {
+        ...sk.help,
+        learn: 'Základy bádania – sprievodca rodopisom na webe',
+    };
+
+    sk.table = {
+        ...sk.table,
+        resetColumns: 'Vrátiť predvolené',
+    };
+
+    sk.win = {
+        ...sk.win,
+        sectionOpen: 'Otvoriť v okne',
+        sectionOpenAria: (s: string) => `${s}: Otvoriť v okne`,
+        sectionAway: 'je v samostatnom okne · klik ho prenesie do popredia',
+        sectionAwayAria: (s: string) => `${s} je v samostatnom okne · klik ho prenesie do popredia`,
+        sectionWindowTitle: (s: string, t: string, app: string) => (t ? `${s} · Prehľad výskumu · ${t} – ${app}` : `${s} · Prehľad výskumu – ${app}`),
+        sectionHeadSub: (t: string, r: string) => (r ? `${t} · Prehľad výskumu · ${r}` : `${t} · Prehľad výskumu`),
+        restoreNext: (n: number) => `Obnoviť ďalšie okno (${n === 1 ? 'zostáva' : n <= 4 ? 'zostávajú' : 'zostáva'} ${n})`,
+        restoreLead: (list: string) => `Zapamätané okná: ${list}`,
+        restoreMore: (n: number) => `+ ${n}`,
+        restoreOnePerClick: 'Prehliadač otvorí na jedno ťuknutie len jedno okno. Všetky naraz ich otvorí, keď má táto stránka povolené vyskakovacie okná (ikona vedľa adresy).',
+        restoreHide: 'Skryť ponuku obnovenia',
+        rememberWindow: 'Pamätať si toto okno',
+        rememberAgain: 'Pamätať si toto okno znovu',
+        forgetWindow: 'Zabudnúť toto okno',
+        windowRemembered: 'Okno zapamätané',
+        windowForgotten: 'Okno zabudnuté',
+        rememberNoMain: 'Bez hlavného okna sa okno zapamätať nedá.',
+        windowMenu: 'Ponuka okna',
+        layoutGroup: 'Rozloženie okien',
+        layoutSummary: (list: string, n: number) => `${list} · ${nSk(n, 'okno', 'okná', 'okien')}`,
+        forgetLayout: 'Zabudnúť rozloženie',
+        layoutForgotten: 'Rozloženie okien zabudnuté',
+        screenDenied: 'Oprávnenie na správu okien je odmietnuté. Povoliť ho možno cez ikonu vedľa adresy › Nastavenie webu.',
+        screenMissing: (n: number) => `Druhá obrazovka nie je pripojená: ${n} ${n === 1 ? 'okno sa otvorilo' : n <= 4 ? 'okná sa otvorili' : 'okien sa otvorilo'} na tejto.`,
+        screenNotAllowed: (n: number) => `Bez oprávnenia na správu okien sa ${n} ${n === 1 ? 'okno z druhej obrazovky otvorilo' : n <= 4 ? 'okná z druhej obrazovky otvorili' : 'okien z druhej obrazovky otvorilo'} na tejto.`,
+        screenAllowHow: 'Správu okien možno povoliť cez ikonu vedľa adresy › Nastavenie webu.',
+        screenDeniedOne: 'Bez oprávnenia na správu okien sa okno otvorilo na tejto obrazovce. Povoliť ho možno cez ikonu vedľa adresy › Nastavenie webu.',
+        rememberedNoScreen: 'Okno zapamätané bez obrazovky: bez oprávnenia na správu okien sa otvorí na hlavnej. Povoliť ho možno cez ikonu vedľa adresy › Nastavenie webu.',
+        screenOpenClick: 'Prehliadač po svojej otázke okno neotvoril: otvorí ho ďalšie ťuknutie.',
+        openWindowNow: 'Otvoriť okno',
+    };
+
+    sk.giftTree = {
+        ...sk.giftTree,
+        guide: {
+            ...sk.giftTree.guide,
+            others: { ...sk.giftTree.guide.others, omit: 'ostatní vynechaní' },
+            statShort: { ...sk.giftTree.guide.statShort, omit: 'vynechaní' },
+            modeDesc: {
+                ...sk.giftTree.guide.modeDesc,
+                omit: 'V darčeku vôbec nie sú: žiadny záznam, karta ani meno.',
+            },
+        },
+        pkg: {
+            ...sk.giftTree.pkg,
+            pagesSettings: 'Nastavenie stránok…',
+        },
+    };
+
+    sk.houses = {
+        ...sk.houses,
+        st: {
+            ...sk.houses.st,
+            story: 'Rozprávanie', storyDraft: 'Rozprávanie – návrh', storyQueued: 'Rozprávanie vo fronte', storyRunning: 'Rozprávanie sa píše',
+            look: 'Podoba', lookUnknown: 'Podoba – nevie sa', lookQueued: 'Podoba vo fronte', lookRunning: 'Podoba sa hľadá',
         },
     };
 
