@@ -61,7 +61,7 @@ import { AuditLogManager } from '../audit-log.js';
 import { uiModule } from './module.js';
 import { yearOf } from '../dates.js';
 import { twoFiguresSvg } from '../icons.js';
-import { shownNameOrEmpty, nameHtml } from '../person-name.js';
+import { shownNameOrEmpty, nameHtml, surnameDisplay, titlesShown } from '../person-name.js';
 import { forgetCardTypeCopy } from './card-fields-ui.js';
 import { showToast as showToastNow, putToast as putToastNow, showProgressToast as showProgressToastNow, type ToastOptions, type ToastHandle, type LongOpts, type ProgressStep, type ProgressToastHandle } from './toast.js';
 import { helpMark, setHelpMarkTopic } from './help-mark.js';
@@ -402,7 +402,8 @@ export const miscMethods = uiModule({
         if (kekuleToggle) kekuleToggle.checked = SettingsManager.isFanKekuleEnabled();
         this.syncFanDefaultSetting();
         const titlesToggle = document.getElementById('show-titles-toggle') as HTMLInputElement | null;
-        if (titlesToggle) titlesToggle.checked = SettingsManager.isShowTitles();
+        // As names show now: an open tree from someone else's file by its author's (spec 166 C23).
+        if (titlesToggle) titlesToggle.checked = titlesShown();
         const relCardToggle = document.getElementById('reliability-card-toggle') as HTMLInputElement | null;
         if (relCardToggle) relCardToggle.checked = SettingsManager.isReliabilityCardEnabled();
         this.syncSurnameDisplaySetting();
@@ -428,6 +429,8 @@ export const miscMethods = uiModule({
         document.querySelectorAll<HTMLInputElement>('input[name="output-web-photos"]').forEach(r => { r.checked = r.value === webPhotos; });
         const houseLocation = SettingsManager.isOutputHouseLocation() ? 'show' : 'hide';
         document.querySelectorAll<HTMLInputElement>('input[name="output-house-location"]').forEach(r => { r.checked = r.value === houseLocation; });
+        const outputReliability = document.getElementById('output-reliability-toggle') as HTMLInputElement | null;
+        if (outputReliability) outputReliability.checked = SettingsManager.isOutputReliability();
         const outputPrivacy = SettingsManager.getOutputPrivacy();
         document.querySelectorAll<HTMLInputElement>('input[name="output-privacy"]').forEach(r => { r.checked = r.value === outputPrivacy; });
         // The help mark of the row (spec 151 §10): made once, named again in the language of the day.
@@ -482,7 +485,7 @@ export const miscMethods = uiModule({
 
     /** Surname display: the checked option and the name samples. */
     syncSurnameDisplaySetting(): void {
-        const current = SettingsManager.getSurnameDisplay();
+        const current = surnameDisplay();
         document.querySelectorAll<HTMLInputElement>('input[name="surname-display"]').forEach(radio => {
             radio.checked = radio.value === current;
         });
@@ -964,6 +967,11 @@ export const miscMethods = uiModule({
                     this.giftEscape();
                     return;
                 }
+                // Edit the family (spec 164 §5): its person choice, then the dialog.
+                if (this.topActiveOverlay()?.id === 'family-axes-modal' && this.isFamilyAxesDialogOpen()) {
+                    this.familyAxesEscape();
+                    return;
+                }
                 // New list / Save as list: its person choice, then the dialog (over Lists of people).
                 if (this.isNewPersonListOpen() && ['person-list-new', 'person-list-save'].includes(this.topActiveOverlay()?.id ?? '')) {
                     this.newPersonListEscape();
@@ -1186,6 +1194,10 @@ export const miscMethods = uiModule({
 
                     // Dynamic overlays (built per-open): full close removes the
                     // element + its stack entry, not just the 'active' class.
+                    if (currentDialog === 'ft-results-modal') {
+                        this.closeFtResults();
+                        return;
+                    }
                     if (currentDialog === 'tree-stats-modal') {
                         if (this.closeTreeStatsPopover()) return;
                         this.dismissTreeStats();

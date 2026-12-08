@@ -29,7 +29,8 @@ import { FollowTarget, leadFirst } from '../live-follow-targets.js';
 import { GeoPoint, WorkPlace, mapTrailDots, mapTrailLines, workPlaceId } from '../live-follow-map.js';
 import { getFollowTrail } from '../live-follow-prefs.js';
 import { uiModule } from './module.js';
-import { researchBridgeAgentLabel } from './research-open-mark.js';
+import type { PlacesResearchAccess } from '../places-bridge.js';
+import { researchBridgeActionLabel } from './research-open-mark.js';
 import { liveSession, timeEl } from './research-ui.js';
 import {
     currentFollowTargets, currentWorkPlaces, followBusy, followMapPaused, followNumbered, followTiming, followTone, followTrail,
@@ -37,6 +38,9 @@ import {
 } from './live-follow-ui.js';
 
 /** A place this close to the view's edge counts as outside it (px). */
+/** Where the notices' mark "Research off" goes (the notices are compared as HTML, the mark has its own id each draw). */
+const FOLLOW_OFF_MARK = '<!--research-off-mark-->';
+
 const PAN_MARGIN = 64;
 const PAN_MS = 400;
 
@@ -288,12 +292,14 @@ export const mapFollowMethods = uiModule({
         }
         const m = strings.map;
         const readOnly = DataManager.isViewMode();
-        // With a research, a place it could look up (no location or not identified, not queued
-        // twice) also offers Look up in the research (spec 058).
-        const access = readOnly ? 'none' : this.placesResearchContext().stepAccess;
+        // With the research here, a place it could look up (no location or not identified, not queued
+        // twice) also offers Look up in the research (spec 058); where its steps do not go from here
+        // (another computer, a phone, an older research) one quiet line says where, as in the map's bar (§9).
+        const research = this.placesResearchContext();
+        const access = readOnly ? 'none' : research.stepAccess;
         const keys = missing.flatMap(({ place }) => place.kind === 'noCoords' && place.key ? [place.key] : []);
         const ids = access !== 'none' && keys.length ? this.placeIdentitiesNow(keys) : null;
-        const lookable = (key: string): boolean => { const st = ids?.get(key)?.state; return st === 'none' || st === 'undet'; };
+        const lookable = (key: string): boolean => { const st = ids?.get(key)?.state; return st === 'none' || st === 'missed' || st === 'undet'; };
         const html = missing.map(({ target, place }) => {
             const name = place.kind === 'noPlace' ? personName(target.personId) : place.name;
             const full = place.kind === 'noPlace' ? m.noPlace(name) : m.noCoords(name);
@@ -303,16 +309,28 @@ export const mapFollowMethods = uiModule({
                 + `<span class="map-follow-notice-mark${numbered && target.label.length > 2 ? ' is-wide' : ''}" aria-hidden="true">${numbered ? esc(target.label) : ''}</span>`
                 + `<span class="map-follow-notice-text"><b>${esc(name)}</b>${esc(rest)}</span>`
                 + (known ? `<button type="button" class="map-follow-locate" data-key="${esc(known)}">${esc(m.locate)}</button>` : '')
-                + (known && lookable(known)
-                    ? `<button type="button" class="map-follow-research" data-key="${esc(known)}" title="${esc(strings.places.research.lookTitle)}">${researchBridgeAgentLabel(strings.places.research.look)}</button>`
+                + (known && access === 'ok' && lookable(known)
+                    ? `<button type="button" class="map-follow-research" data-key="${esc(known)}">${researchBridgeActionLabel(strings.places.research.look, 'places-queue')}</button>`
                     : '')
                 + '</div>';
-        }).join('');
+        }).join('') + this.mapFollowAwayHtml(access, research.mainClosed, keys.some(lookable));
+        // The mark "Research off" (spec 172 §5) is drawn into its place only when the notices change (its own id each time).
         if (host.dataset.html !== html) {
-            host.innerHTML = html;
+            host.innerHTML = html.replace(FOLLOW_OFF_MARK,
+                () => this.researchLiveBadgeSlotHtml(DataManager.getCurrentTreeId() ?? '', strings.map.barOffWhy));
             host.dataset.html = html;
         }
         placeMapChrome(container);
+    },
+
+    /**
+     * The quiet line under the notices where the research's steps do not go from here ('' when they do, or nothing to look up);
+     * the research here, not running: the mark "Research off" in its place (spec 172 §5).
+     */
+    mapFollowAwayHtml(access: PlacesResearchAccess, mainClosed: boolean, any: boolean): string {
+        if (any && access === 'off') return `<p class="map-follow-away map-follow-badge">${FOLLOW_OFF_MARK}</p>`;
+        const line = any && access !== 'ok' && access !== 'none' ? this.mapBarAwayLine(access, mainClosed) : '';
+        return line ? `<p class="map-follow-away">${esc(line)}</p>` : '';
     },
 
     /**

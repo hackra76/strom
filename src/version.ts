@@ -213,8 +213,23 @@
  *   order). Additive: absent = by dates, nothing is rewritten when a tree of
  *   v27 is read. An older app ignores the mark and keeps the list as it is,
  *   so it shows the marriages by dates (the list's order only breaks ties).
+ * - v29: a big tree stored in parts (spec 160 U3a, src/tree-parts.ts): above
+ *   20 000 people or 40 MB of JSON the tree is no longer one record but a
+ *   head, a body and parts of about 2000 people (back to one record under
+ *   15 000 people and 30 MB). The data themselves do not change. The bump
+ *   makes an older app treat such a tree as a newer one's: it finds no
+ *   record of the tree (only the head, body and parts it does not know), so
+ *   it neither shows nor writes it, and its image cleanup keeps the tree's
+ *   images (the head names them as a tree record with images does). A tree
+ *   first stored in parts is backed up as it was ("Before the data update").
+ *   The way back to an older app: the tree is made smaller than the limit
+ *   here (or exported); every tree under it is one record as before.
+ *   Also in v29 (not released before it, spec 168 U3): StromData.personListsDeleted
+ *   and tableViewsDeleted, the lists and saved views deleted here, remembered
+ *   (id + time) until the research gives the deletion back (src/ged-lists.ts).
+ *   Additive: an older app drops the marks and deletes nothing.
  */
-export const STROM_DATA_VERSION = 28;
+export const STROM_DATA_VERSION = 29;
 
 /**
  * Current app version, shown in the About dialog and stamped into exports.
@@ -223,4 +238,4 @@ export const STROM_DATA_VERSION = 28;
  * should be kept in sync with package.json.
  */
 declare const __APP_VERSION__: string | undefined;
-export const APP_VERSION = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '3.35.0';
+export const APP_VERSION = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '3.37.1';

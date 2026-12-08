@@ -190,6 +190,8 @@ const SEL_ICON_PATHS = {
     ancestors: '<path d="M12 19V5"/><path d="M6 11l6-6 6 6"/>',
     descendants: '<path d="M12 5v14"/><path d="M6 13l6 6 6-6"/>',
     line: '<path d="M4 20 10 12l4 4 6-10"/>',
+    /** A person's family (spec 164): the person in the circle of kin. */
+    family: '<circle cx="12" cy="12" r="2.5"/><circle cx="12" cy="12" r="8"/>',
 } as const;
 
 export type SelectionIconKind = keyof typeof SEL_ICON_PATHS;
@@ -250,13 +252,25 @@ export interface SelectionPickerMarkup {
     treeCount: number;
     /** The section of family lines (null: the tree has none worth choosing). */
     rods: { items: readonly RodPickerItem[]; small: readonly RodPickerItem[]; lo: number; hi: number } | null;
+    /**
+     * The window's own selection as a row of its own after "No selection"
+     * (the Statistics' scope, spec 166 O5: a person's family among it); none:
+     * left out.
+     */
+    windowSel?: SelectionPickRow | null;
     /** The ancestors and descendants of the person in focus (none: no person in focus). */
     focus: readonly SelectionPickRow[];
     /** The research lines (none: the section is left out). */
     lines: readonly SelectionPickRow[];
     lists: readonly SelectionPickRow[];
-    /** The block "Window selection" (ancestors or descendants chosen): the person and the generations. */
-    block?: { title: string; count: number; person: string; generations?: number } | null;
+    /**
+     * The block "Window selection" (ancestors, descendants or a person's
+     * family chosen): the person and the generations, or a family's circle
+     * (`ring`: the circle control's markup, trusted) and "Edit…" (`edit`: its
+     * label; left out where the data cannot change), on the phone's Scope
+     * sheet "Clear the selection" after it (`clear`, spec 164 §9).
+     */
+    block?: { title: string; count: number; person: string; generations?: number; ring?: string; edit?: string; clear?: string } | null;
     /** "Save the selection as a list…" offered (a selection that is not a list, lists that can change). */
     canSave: boolean;
     /** "Give a family tree to each person…" (spec 093 §1): its label when offered (a computer, a selection with people). */
@@ -318,6 +332,10 @@ export function selectionPickerHtml(m: SelectionPickerMarkup): string {
         + `<button type="button" class="sp-rodpick-a"><span class="sp-selpick-ic" aria-hidden="true">${selectionIcon('none')}</span>`
         + `<span class="sp-rodpick-n">${esc(t.none)}<small class="sp-selpick-sub">${esc(t.noneSub)}</small></span>`
         + `<span class="sp-rodpick-c">${countText(m.treeCount)}</span></button></li>`);
+    if (m.windowSel) {
+        rows.push(secHead('window', t.current));
+        rows.push(selRowHtml({ ...m.windowSel, q: undefined }, 'window'));
+    }
     if (m.rods) {
         const { lo, hi } = m.rods;
         const span = Math.max(1, hi - lo);
@@ -364,19 +382,7 @@ export function selectionPickerHtml(m: SelectionPickerMarkup): string {
     rows.push(secHead('lists', t.secLists));
     for (const r of m.lists) rows.push(selRowHtml(r, 'lists'));
     rows.push(secNone('lists', t.noMatch.lists, m.lists.length ? '' : t.noLists));
-    let block = '';
-    if (m.block) {
-        const b = m.block;
-        const g = b.generations;
-        block = `<div class="sp-selpick-cur" role="group" aria-label="${esc(t.current)}"><span class="sp-selpick-cur-t">${esc(t.current)}</span>`
-            + `<span class="sp-selpick-cur-v">${esc(b.title)} <span class="sp-selpick-cur-c">· ${esc(t.members(b.count))}</span></span>`
-            + `<span class="sp-selpick-cur-o"><span>${esc(t.person(''))}<b>${esc(b.person)}</b> · <button type="button" class="sp-selpick-change">${esc(t.changePerson)}</button></span>`
-            + `<span class="depth-stepper sp-selpick-gen"><span class="depth-stepper-label">${esc(t.generations)}</span><span class="depth-stepper-group" role="group" aria-label="${esc(t.generations)}">`
-            + `<button type="button" class="depth-stepper-btn" data-gen="-1" aria-label="${esc(t.fewer)}"${g === 1 ? ' disabled' : ''}>−</button>`
-            + `<span class="depth-stepper-value" aria-live="polite">${g ? g : esc(t.genAll)}</span>`
-            + `<button type="button" class="depth-stepper-btn" data-gen="1" aria-label="${esc(t.more)}"${g ? '' : ' disabled'}>+</button></span></span>`
-            + `</span></div>`;
-    }
+    const block = m.block ? selectionBlockHtml(m.block, t) : '';
     const foot = `<div class="sp-selpick-foot">${m.canSave ? `<button type="button" class="sp-rodpick-savebtn sp-selpick-save">${esc(t.saveList)}</button>` : ''}`
         + `<button type="button" class="sp-rodpick-savebtn sp-selpick-manage">${esc(t.manage)}</button>`
         + `${m.gift ? `<button type="button" class="sp-rodpick-savebtn sp-selpick-gift">${esc(m.gift)}</button>` : ''}</div>`;
@@ -385,6 +391,27 @@ export function selectionPickerHtml(m: SelectionPickerMarkup): string {
         + `<div class="sp-rodpick-pop"><div class="sp-rodpick-f"><input class="sp-rodpick-q" type="search" placeholder="${esc(t.search)}"`
         + ` aria-label="${esc(t.search)}" autocomplete="off" spellcheck="false"></div>${block}`
         + `<ul class="sp-rodpick-list">${rows.join('')}</ul>${foot}</div></details>`;
+}
+
+/**
+ * The block "Window selection" (2b): the selection's name and count, the
+ * person with "Change…", and the generations' stepper (ancestors,
+ * descendants) or the circle control with "Edit…" (a person's family, spec
+ * 164 §6).
+ */
+export function selectionBlockHtml(b: NonNullable<SelectionPickerMarkup['block']>, t: SelectionPickerTexts): string {
+    const g = b.generations;
+    const steps = b.ring !== undefined
+        ? `<span class="sp-selpick-ring">${b.ring}${b.edit ? `<button type="button" class="sp-selpick-edit">${esc(b.edit)}</button>` : ''}`
+            + `${b.clear ? `<button type="button" class="sp-selpick-clear">${esc(b.clear)}</button>` : ''}</span>`
+        : `<span class="depth-stepper sp-selpick-gen"><span class="depth-stepper-label">${esc(t.generations)}</span><span class="depth-stepper-group" role="group" aria-label="${esc(t.generations)}">`
+            + `<button type="button" class="depth-stepper-btn" data-gen="-1" aria-label="${esc(t.fewer)}"${g === 1 ? ' disabled' : ''}>−</button>`
+            + `<span class="depth-stepper-value" aria-live="polite">${g ? g : esc(t.genAll)}</span>`
+            + `<button type="button" class="depth-stepper-btn" data-gen="1" aria-label="${esc(t.more)}"${g ? '' : ' disabled'}>+</button></span></span>`;
+    return `<div class="sp-selpick-cur" role="group" aria-label="${esc(t.current)}"><span class="sp-selpick-cur-t">${esc(t.current)}</span>`
+        + `<span class="sp-selpick-cur-v">${esc(b.title)} <span class="sp-selpick-cur-c">· ${esc(t.members(b.count))}</span></span>`
+        + `<span class="sp-selpick-cur-o"><span>${esc(t.person(''))}<b>${esc(b.person)}</b> · <button type="button" class="sp-selpick-change">${esc(t.changePerson)}</button></span>`
+        + steps + `</span></div>`;
 }
 
 /** What the filter of the sectioned choice knows of a row. */

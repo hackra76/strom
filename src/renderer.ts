@@ -42,6 +42,7 @@ import { treeKnowsOrigin, CardStatusClass } from './reliability.js';
 import { cardActionMarksHtml, actionSignalText, clipText, markTipHtml } from './card-signal-marks.js';
 import { AGENT_DONE_MS, AGENT_DONE_FADE_MS, AGENT_SPIN_MS, CardSignalContext, CardSignalInfo, cardSignalInfo, researchCardInfoNow, sharedPhaseDelay, storyFoldHtml, storySignalText, StoryMark } from './card-signals.js';
 import { EvidenceLevel, treeHasAnySource, unionsByPerson } from './evidence-level.js';
+import { personMediaCounts } from './media.js';
 import { EdgeHypoFamilyLink, EdgeView, edgeHypoFamilies, edgeMoves, edgeNamedOptions, edgeView } from './research-edge.js';
 import {
     computeLayout,
@@ -65,7 +66,9 @@ import { renderDebugOverlay, clearDebugOverlay } from './debug-overlay.js';
 import { debugPanel } from './debug-panel.js';
 import { yearOf, displayYear, formatFlexDate, shortYearRanges } from './dates.js';
 import { computeTimelineModel, clampTimelineView, isWholeTimelineView, zoomTimelineView, panTimelineView, lifeTimelineView } from './timeline.js';
-import { buildTimelineSvg, buildTimelineOverlaySvg, timelinePinnedIds, TIMELINE_RULER_H, timelineRowsTop, timelineRowTops, timelineRowAt, TimelineBranchSigns, TimelineSvgOptions } from './timeline-chart.js';
+import { buildTimelineSvg, buildTimelineOverlaySvg, timelinePinnedIds, TIMELINE_RULER_H, timelineRowsTop, timelineRowTops, timelineRowAt, timelineRowSub, TimelineBranchSigns, TimelineSvgOptions } from './timeline-chart.js';
+import { planTimelineLabels, type TimelineNameMeasure } from './timeline-names.js';
+import { branchSignLines, branchSignWidth } from './branch-sign.js';
 import type { TimelineModel, TimelineAxis } from './timeline.js';
 import { HISTORY_CHANGED_EVENT } from './ui/history-ui.js';
 import { TIMELINE_HISTORY_OPTIONS_EVENT } from './ui/timeline-history-ui.js';
@@ -97,7 +100,7 @@ import {
     unionOrderBadges, UnionOrderBadge, hiddenRelativesTabs, hiddenChildIds, newlyShownChildIds, BranchTab, lineLinksOf, lineLinkTabs, LineLinks, placeUnionOrderPill, PillPlacement, REL_LINK_ICON_WIDTH,
     viewLineSegments, segmentsNearCard, EDGE_INSET, PillLabel, PillLabelForm, PillSegment, pillLabelForms, pillLabelWidths, unionSummaries,
     childrenDrawnElsewhere, siblingOrderMark, SiblingOrderMark,
-    siblingsTabState, SiblingsTabState, newlyShownSiblingIds, siblingGroups, ShownChildrenContext, HiddenRelativesTab, unionChildIdSet, branchTabsInOrder,
+    siblingsTabState, SiblingsTabState, newlyShownSiblingIds, siblingGroups, firstUnionOfChild, ShownChildrenContext, HiddenRelativesTab, unionChildIdSet, branchTabsInOrder,
     offeredPartners, OfferedPartner, childrenByUnion, childrenComeWithPartners, otherFamilyChildrenElsewhere, marriagesInOrder,
 } from './marriage-order.js';
 import { BulkFamily, bulkAddedKeys, bulkBroughtInByParent, bulkKeysShown, bulkNewIds, bulkParents, bulkStepWhole, collectBulkFamily } from './bulk-family.js';
@@ -209,6 +212,8 @@ interface OutputLayout {
     custom: CustomCardMetrics | null;
     /** The photo size its cards were laid out with (spec 096): the screen's, small when nobody it draws has an avatar (viewHasAvatar). */
     photo: CardPhotoSize;
+    /** Its cards were laid out with the photo above the name (spec 176 K2.2): the screen's, never when nobody it draws has an avatar. */
+    above: boolean;
 }
 
 /** How a tree line is drawn; `view` marks a line of the view layer (links "linked in the view only"). */
@@ -377,10 +382,12 @@ export function cardsOnScreen<T extends string>(cards: ReadonlyArray<{ id: T; x:
  * Whether the cards of `persons` take the view's photo size (spec 096 D3):
  * someone has an avatar — a photo, the initials (spec 103 K2.1), a portrait
  * still on its way alike (spec 116 §1.3: the cards do not grow when it
- * comes); the Compact card never has one.
+ * comes); the Compact card never has one, nor any card with no photo on the
+ * card (`shown` false, Settings → Photo on the card, spec 176 K2.1).
  */
-export function viewHasAvatar(persons: Iterable<Pick<Person, 'isPlaceholder'> | null | undefined>, density: string): boolean {
-    if (density === 'compact') return false;
+export function viewHasAvatar(persons: Iterable<Pick<Person, 'isPlaceholder'> | null | undefined>, density: string,
+    shown = true): boolean {
+    if (density === 'compact' || !shown) return false;
     for (const person of persons) if (person && !person.isPlaceholder) return true;
     return false;
 }
@@ -735,8 +742,10 @@ class TreeRendererClass {
      * the hatch from that first render on (shownHereIds).
      */
     private shownStepBefore: ReadonlyMap<PersonId, unknown> | null = null;
-    /** The drawn persons whose parents are out of view only because of the depth (LayoutResult.ancestorDepthEdge), per screen layout. */
+    /** The drawn persons whose parents the "▸ parents" shows in place: out of view only because of the depth (LayoutResult.ancestorDepthEdge) or left out by a pedigree collapse (parentsNotBuilt), per screen layout. */
     private depthEdge: ReadonlySet<PersonId> = new Set();
+    /** The drawn persons whose parents are selected but got no place (LayoutResult.parentsNotBuilt): their "▸ parents" offers the focus too. */
+    private parentsNotBuilt: ReadonlySet<PersonId> = new Set();
     /**
      * While any children are shown: how far each card has moved on the screen
      * since the first expansion, in world units (a click keeps its own card
@@ -764,6 +773,7 @@ class TreeRendererClass {
     private renderSeq = 0;
     /** Signature of the last places datalist, to skip rebuilding it unchanged. */
     private placesDatalistSig: string | null = null;
+    private placesDatalistQueued = false;
     private placesDatalistOf: { data: StromData; revision: number; count: number } | null = null;
 
     /** Fan chart: how many ancestor rings to draw (3–10, persisted on the device; older 4–8 values stay). */
@@ -852,6 +862,27 @@ class TreeRendererClass {
         getUI().updateViewLinksIndicator?.();
     }
 
+    /**
+     * What a view leaves behind when another one is drawn: the Fan's way back
+     * (§5.2), the Timeline's history popover (spec 121 §2), its zoom column and
+     * the wheel's hint (the zoom itself stays, spec 128 §7) and the person's
+     * detail on the axis (spec 128 §1: the panel, the larger detail, the
+     * phone's sheet). Called before any early return, the Table view's too:
+     * back on the Timeline the detail does not open again.
+     */
+    private leaveOtherViews(): void {
+        if (this.viewMode !== 'fan') this.fanView?.deactivate();
+        if (this.viewMode === 'timeline') return;
+        getUI().closeTimelinePopover?.();
+        this.timelineCursor = null;
+        getUI().resetTimelineZoomVisit?.();
+        getUI().syncTimelineZoom?.();
+        if (this.timelineDetail) {
+            this.timelineDetail = null;
+            getUI().syncTimelineDetail?.();
+        }
+    }
+
     private async renderInternal(liveLoad: { previous: StromData; quiet: boolean } | null = null): Promise<void> {
         // Sequence token: a newer render started while this one awaited must
         // win, or both append their cards to the same canvas (duplicates).
@@ -911,6 +942,8 @@ class TreeRendererClass {
         this.outputLayoutCache.clear();
 
         const persons = DataManager.getAllPersons();
+        // Before any view returns early (the Table view, an empty tree): what the views left behind goes.
+        this.leaveOtherViews();
         // The first render knows whether the tree is empty: the welcome may show now.
         document.documentElement.classList.remove('app-booting');
         if (persons.length === 0) {
@@ -987,7 +1020,7 @@ class TreeRendererClass {
         } else delete document.body.dataset.cardSpouseLine;
         // The custom card's height follows how many lines it shows.
         document.body.style.setProperty('--card-custom-h', `${this.config.cardHeight}px`);
-        this.updatePlacesDatalist();
+        this.schedulePlacesDatalist();
         // Links "linked in the view only": the Family and Descendants views lay them out as if real.
         const viewLinks = this.currentViewLinks();
         // The button of a family outside the tree gets its room under the family's top couple.
@@ -1003,13 +1036,19 @@ class TreeRendererClass {
         if (photoChanged) {
             this.viewHasAvatar = hasAvatar;
             const next = SettingsManager.getCardSize(hasAvatar);
-            if (density === 'normal' && next.cardWidth !== this.config.cardWidth) {
-                this.config = { ...this.config, cardWidth: next.cardWidth };
+            // The photo above the name (spec 176 K2.2) changes the Normal card's height too.
+            if (density === 'normal' && (next.cardWidth !== this.config.cardWidth || next.cardHeight !== this.config.cardHeight)) {
+                this.config = { ...this.config, cardWidth: next.cardWidth, cardHeight: next.cardHeight };
                 result = this.computeTreeLayout(descendantsOnly, viewLinks);
             }
         }
         document.body.dataset.cardPhoto = this.viewPhotoSize();
         document.body.dataset.cardPhotoShape = SettingsManager.getCardPhoto().shape;
+        // Where the photo stands (spec 176 K2.2) and a view with no photo on its cards (K2.1): index.html.
+        if (this.photoAbove()) document.body.dataset.cardPhotoPlace = 'above';
+        else delete document.body.dataset.cardPhotoPlace;
+        if (!SettingsManager.getCardPhoto().show && density !== 'compact') document.body.dataset.cardNoPhoto = '';
+        else delete document.body.dataset.cardNoPhoto;
         if (custom) {
             const metrics = this.measureCustomCards(result.positions);
             this.customMetrics = metrics;
@@ -1070,7 +1109,8 @@ class TreeRendererClass {
         this.layoutBands = result.bands ?? [];
         this.layoutGapExtra = result.gapExtra ?? null;
         this.viewLayer = result.viewLayer ?? null;
-        this.depthEdge = new Set(result.ancestorDepthEdge ?? []);
+        this.depthEdge = new Set([...(result.ancestorDepthEdge ?? []), ...(result.parentsNotBuilt ?? [])]);
+        this.parentsNotBuilt = new Set(result.parentsNotBuilt ?? []);
         if (!descendantsOnly) this.pruneParentsShown(result.extraDepthDrawn ?? []);
         this.addOtherFamilyLinks();
 
@@ -1083,17 +1123,6 @@ class TreeRendererClass {
             map: { id: 'map-container', display: 'block', draw: el => getUI().renderMapView?.(el) },
         };
         const active = standalone[this.viewMode];
-        // §5.2: leaving the Fan view forgets its way back.
-        if (this.viewMode !== 'fan') this.fanView?.deactivate();
-        // The Timeline's history popover (spec 121 §2) belongs to that view only.
-        if (this.viewMode !== 'timeline') getUI().closeTimelinePopover?.();
-        // The zoom stays (spec 128 §7); its floating column and the wheel's hint do not.
-        if (this.viewMode !== 'timeline') { this.timelineCursor = null; getUI().resetTimelineZoomVisit?.(); getUI().syncTimelineZoom?.(); }
-        // So does the person's detail on the axis (spec 128 §1).
-        if (this.viewMode !== 'timeline' && this.timelineDetail) {
-            this.timelineDetail = null;
-            getUI().syncTimelineDetail?.();
-        }
         // Chrome that belongs to some views only (the evidence pill) reads it here.
         // A followed research's card stood below the Fan's, the Timeline's or the Table view's bar: back at the top it is placed again.
         const was = document.body.dataset.viewMode;
@@ -1540,11 +1569,13 @@ class TreeRendererClass {
         // The outputs draw the photo on the card as the screen does (spec 096
         // P2): the screen's card box, the photo's size and shape.
         const screenPhoto = this.viewPhotoSize();
+        const screenAbove = this.photoAbove();
         if (!this.focusPersonId || this.positions.size === 0 || (own && !this.viewLayer && !this.config.roomBelow)) {
             return {
                 positions: this.positions, connections: this.withoutEdgeRoom(this.connections, this.config, this.edgeRoomIds, this.viewEdgeRoom),
                 spouseLines: this.spouseLines, omittedEdges: this.omittedEdges,
                 box: this.posterBox(this.config, this.edgeRoomIds, this.viewEdgeRoom), custom: this.customMetrics, photo: screenPhoto,
+                above: screenAbove,
             };
         }
         const cached = this.outputLayoutCache.get(spacing);
@@ -1558,8 +1589,10 @@ class TreeRendererClass {
         let result = this.computeTreeLayout(descendantsOnly, [], false, config);
         // Without the view links nobody laid out may have an avatar (D3): the small card then.
         let photo = screenPhoto;
-        if (photo !== 'small' && this.viewLayer && !this.avatarInView(result.positions)) {
+        let above = screenAbove;
+        if ((photo !== 'small' || above) && this.viewLayer && !this.avatarInView(result.positions)) {
             photo = 'small';
+            above = false;
             if (SettingsManager.getCardDensity() === 'normal') {
                 const small = this.smallPhotoConfig(screen);
                 config = own ? small : withSpacing(small, spacing);
@@ -1575,7 +1608,7 @@ class TreeRendererClass {
             edgeRoomIds = new Set(this.edgeRoomIds);
             viewEdgeRoom = this.viewEdgeRoom;
         } else if (this.customMetrics) {
-            const measured = this.customCardsOf(result.positions, photo);
+            const measured = this.customCardsOf(result.positions, photo, above);
             const next: LayoutConfig = {
                 ...config, cardWidth: measured.metrics.cardWidth, cardHeight: measured.metrics.cardHeight,
                 personHeights: measured.metrics.personHeights,
@@ -1590,7 +1623,7 @@ class TreeRendererClass {
         const output: OutputLayout = {
             positions: result.positions, connections: this.withoutEdgeRoom(result.connections, config, edgeRoomIds, viewEdgeRoom),
             spouseLines: result.spouseLines, omittedEdges: result.omittedEdges ?? [], box: this.posterBox(config, edgeRoomIds, viewEdgeRoom), custom,
-            photo,
+            photo, above,
         };
         this.outputLayoutCache.set(spacing, { seq: this.renderSeq, output });
         return output;
@@ -1612,7 +1645,7 @@ class TreeRendererClass {
      * people the screen laid out.
      */
     private smallPhotoConfig(config: LayoutConfig): LayoutConfig {
-        const heights = this.normalNameHeights(this.positions, 'small');
+        const heights = this.normalNameHeights(this.positions, 'small', false);
         return { ...config, cardWidth: NORMAL_PHOTO_BOX.small.cardWidth, cardHeight: NORMAL_PHOTO_BOX.small.cardHeight,
             personHeights: heights ?? undefined };
     }
@@ -1709,7 +1742,8 @@ class TreeRendererClass {
      * an avatar, a photo or the initials (spec 103 K2.1), gets the avatar of a
      * medium or large one.
      */
-    private customCardsOf(positions: Map<PersonId, Position>, view: CardPhotoSize = this.viewPhotoSize()): CustomCardsMeasure {
+    private customCardsOf(positions: Map<PersonId, Position>, view: CardPhotoSize = this.viewPhotoSize(),
+        above: boolean = this.photoAbove()): CustomCardsMeasure {
         const data = DataManager.getData();
         const fields = SettingsManager.getEffectiveCardFields() ?? SettingsManager.getCardFields();
         // The Detailed card shows the whole name on as many rows as it needs (T40), Register and Custom two at most.
@@ -1731,6 +1765,9 @@ class TreeRendererClass {
         let anyBirth = false;
         // The view's largest avatar (a card with a medium or large one): every card of one height is as tall.
         let viewAvatar = CARD_AVATAR_SIZE;
+        // No photo on the card (spec 176 K2.1): no card has an avatar, as a placeholder.
+        const shown = SettingsManager.getCardPhoto().show;
+        let anyAvatar = false;
         this.prepareCrossTreePills(positions.keys(), this.lastCrossTrees);
         for (const id of positions.keys()) {
             const person = DataManager.getPerson(id);
@@ -1750,10 +1787,14 @@ class TreeRendererClass {
             const birth = birthNoteText(shownNameParts(person, '?').birthNote);
             if (birth) anyBirth = true;
             // The avatar of the view's photo size, a photo or the initials (spec 103 K2.1).
-            const photo = view !== 'small' && !person.isPlaceholder;
+            const avatar = !person.isPlaceholder && shown;
+            if (avatar) anyAvatar = true;
+            const photo = view !== 'small' && avatar;
             if (photo) viewAvatar = Math.max(viewAvatar, cardAvatarSize(view));
             entries.push({
-                name: shownName(person, '?'), avatar: !person.isPlaceholder, lines: personLines,
+                name: shownName(person, '?'), avatar, lines: personLines,
+                // The avatar above the name (spec 176 K2.2).
+                ...(avatar && above ? { above: true } : {}),
                 ...(birth ? { birth } : {}),
                 ...(photo ? { photo: view } : {}),
                 // A whole name on rows ends before the lock of a locked card (index.html, 5px).
@@ -1783,10 +1824,11 @@ class TreeRendererClass {
         }
         // One height for the view: as tall as the tallest card with its pills' room
         // (a one-row card is as tall as every detail on: it grows when any card has pills).
-        const plain = customCardViewHeight(fields.on.length, fields.lines, heights, fields.years, anyBirth, viewAvatar);
+        const aboveView = above && anyAvatar;
+        const plain = customCardViewHeight(fields.on.length, fields.lines, heights, fields.years, anyBirth, viewAvatar, aboveView);
         const cardHeight = fields.lines === 1
             ? plain + (edgeRoomIds.size > 0 ? CARD_EDGE_PILL_ROOM : 0)
-            : customCardViewHeight(fields.on.length, fields.lines, heights.map(withRoom), fields.years, anyBirth, viewAvatar);
+            : customCardViewHeight(fields.on.length, fields.lines, heights.map(withRoom), fields.years, anyBirth, viewAvatar, aboveView);
         // The outputs draw no pills: without the room, unless the partner line runs
         // through the card's middle (one row a detail), which then stays there.
         const viewEdgeRoom = fields.lines === 1 ? 0 : cardHeight - plain;
@@ -1798,13 +1840,13 @@ class TreeRendererClass {
      * with their height (src/card-width.ts normalCardHeights); null: none.
      */
     private normalNameHeights(positions: ReadonlyMap<PersonId, Position>,
-        view: CardPhotoSize = this.viewPhotoSize()): Map<PersonId, number> | null {
+        view: CardPhotoSize = this.viewPhotoSize(), above: boolean = this.photoAbove()): Map<PersonId, number> | null {
         const names = new Map<PersonId, NormalCardName>();
         for (const id of positions.keys()) {
             const person = DataManager.getPerson(id);
             if (!person) continue;
             const { given, surname } = shownNameParts(person, '?');
-            names.set(id, { given, surname, ...this.normalNameColumn(person, view) });
+            names.set(id, { given, surname, ...this.normalNameColumn(person, view, above) });
         }
         return normalCardHeights(names, measureCardTexts);
     }
@@ -1816,15 +1858,20 @@ class TreeRendererClass {
      * (src/card-width.ts normalCardTextWidth) and the avatar's size, a photo
      * or the initials alike (spec 103 K2.1).
      */
-    private normalNameColumn(person: Person, view: CardPhotoSize): Pick<NormalCardName, 'avatar' | 'textWidth' | 'photo'> {
-        const avatar = !person.isPlaceholder;
+    private normalNameColumn(person: Person, view: CardPhotoSize,
+        above = false): Pick<NormalCardName, 'avatar' | 'textWidth' | 'photo' | 'above'> {
+        // No photo on the card (spec 176 K2.1): the column of a card without an avatar.
+        const avatar = !person.isPlaceholder && SettingsManager.getCardPhoto().show;
+        // The photo above the name (K2.2): the narrower card's whole width, every card that box's height.
+        if (above) return { avatar, textWidth: normalCardTextWidth(view, avatar, true), above: view };
         if (view === 'small') return { avatar };
         return { avatar, textWidth: normalCardTextWidth(view, avatar), ...(avatar ? { photo: view } : {}) };
     }
 
     /** Whether someone laid out has an avatar, a photo or the initials (not a placeholder; spec 096 D3, 103 K2.1). */
     private avatarInView(positions: ReadonlyMap<PersonId, Position>): boolean {
-        return viewHasAvatar([...positions.keys()].map(id => DataManager.getPerson(id)), SettingsManager.getCardDensity());
+        return viewHasAvatar([...positions.keys()].map(id => DataManager.getPerson(id)), SettingsManager.getCardDensity(),
+            SettingsManager.getCardPhoto().show);
     }
 
     /**
@@ -1835,6 +1882,17 @@ class TreeRendererClass {
     private viewPhotoSize(): CardPhotoSize {
         if (!this.viewHasAvatar || SettingsManager.getCardDensity() === 'compact') return 'small';
         return SettingsManager.getCardPhoto().size;
+    }
+
+    /**
+     * Whether the drawn view's cards have the photo above the name (spec 176
+     * K2.2, index.html body[data-card-photo-place]): chosen, the photo shown,
+     * and someone drawn has an avatar (D3); never on the Compact card.
+     */
+    private photoAbove(): boolean {
+        if (!this.viewHasAvatar || SettingsManager.getCardDensity() === 'compact') return false;
+        const photo = SettingsManager.getCardPhoto();
+        return photo.show && photo.place === 'above';
     }
 
     /** The custom card's width and date column of the drawn view (null in other densities). */
@@ -1872,16 +1930,20 @@ class TreeRendererClass {
      * avatar), the chosen shape, and who was laid out with the avatar of
      * that size: everyone with an avatar, a photo or the initials (spec 103 K2.1).
      */
-    getPosterCardPhoto(spacing?: TreeSpacing): { size: CardPhotoSize; shape: CardPhotoShape; photoIds: Set<PersonId> } {
+    getPosterCardPhoto(spacing?: TreeSpacing): {
+        size: CardPhotoSize; shape: CardPhotoShape; photoIds: Set<PersonId>; above: boolean; hidden: boolean;
+    } {
         const output = this.outputLayout(spacing);
         const photoIds = new Set<PersonId>();
-        if (output.photo !== 'small') {
+        if (output.photo !== 'small' || output.above) {
             for (const id of output.positions.keys()) {
                 const person = DataManager.getPerson(id);
                 if (person && !person.isPlaceholder) photoIds.add(id);
             }
         }
-        return { size: output.photo, shape: SettingsManager.getCardPhoto().shape, photoIds };
+        // No photo on the card (spec 176 K2.1); the photo above the name (K2.2).
+        const photo = SettingsManager.getCardPhoto();
+        return { size: output.photo, shape: photo.shape, photoIds, above: output.above, hidden: !photo.show };
     }
 
     /** The spacing the current view is laid out with (Settings → Spacing; the fan, timeline and map: normal). */
@@ -3630,7 +3692,7 @@ class TreeRendererClass {
 
     /** The groups of siblingGroupsHtml: each group's line (none when there is one group) and its names. */
     private siblingNameGroups(personId: PersonId, ids: readonly PersonId[]): BubbleNameGroup[] {
-        const groups = siblingGroups(DataManager.getData(), personId, ids);
+        const groups = siblingGroups(DataManager.getData(), personId, ids, ids.length ? DataManager.derived('first-union-of-child', '', firstUnionOfChild) : undefined);
         const nameOf = (id: PersonId | null) => {
             const p = id ? DataManager.getPerson(id) : null;
             return p ? shownName(p, '?') : '?';
@@ -3778,7 +3840,8 @@ class TreeRendererClass {
     }
 
     /**
-     * The parents tab in place (§4, an ancestor at the edge of the depth):
+     * The parents tab in place (§4, an ancestor at the edge of the depth, or
+     * a person whose parents a pedigree collapse left out, spec 176):
      * "▸ parents" with its bubble (the parents out of view, what a click
      * does), or "▾ parents" (active) naming the parents shown here; a click
      * hides them again with what they brought.
@@ -3792,10 +3855,14 @@ class TreeRendererClass {
         const aria = (shown ? strings.focus.parentsTabHideAria : strings.focus.parentsTabShowAria)(fullTitle);
         const button = `<button type="button" class="branch-tab sel-tab parents-tab kind-place${shown ? ' active' : ''}" data-sel-dir="down" data-action="toggle-parents" aria-pressed="${shown}" aria-label="${this.escapeHtml(aria)}">`
             + branchTabRestHtml(shown ? 'parentsShown' : 'parentsHere');
-        const body = `<div class="badge-tooltip-header">${shown ? strings.focus.parentsShownTooltip : strings.focus.hiddenParentsTooltip}</div>${items}`;
+        // Parents laid out but not drawn (a pedigree collapse, LayoutResult.parentsNotBuilt):
+        // why, and the focus on the person as the other way (spec 176 K1.1)
+        const otherLine = !shown && this.parentsNotBuilt.has(personId);
+        const why = otherLine ? `<div class="badge-tooltip-body">${this.escapeHtml(strings.focus.parentsOtherLine)}</div>` : '';
+        const body = `<div class="badge-tooltip-header">${shown ? strings.focus.parentsShownTooltip : strings.focus.hiddenParentsTooltip}</div>${items}${why}`;
         const action = `<div class="badge-tooltip-action">${shown ? strings.focus.placeHideHint : strings.focus.placeShowHint}</div>`;
-        // Nested (§6): the bubble beside the tab, its "◎ Focus on …" a button of its own
-        if (shown && nested) return `${button}</button><div class="badge-tooltip children-bubble" data-bubble="parents">${body}${this.nestedFocusHtml(personId)}${action}</div>`;
+        // Nested (§6), or the parents of a pedigree collapse: the bubble beside the tab, its "◎ Focus on …" a button of its own
+        if ((shown && nested) || otherLine) return `${button}</button><div class="badge-tooltip children-bubble" data-bubble="parents">${body}${this.nestedFocusHtml(personId)}${action}</div>`;
         return `${button}<div class="badge-tooltip">${body}${action}</div></button>`;
     }
 
@@ -4709,6 +4776,10 @@ class TreeRendererClass {
         if (fwd) fwd.style.display = canForward ? '' : 'none';
         // The legend pill shares the bottom-left corner: it moves above the buttons while they show.
         document.body.classList.toggle('focus-nav-shown', canBack || canForward);
+        // The map's status bar makes room for forward too. A class, not a :has() on the button's
+        // style: such a :has() restyled the whole page on every step of a pan or a zoom on a phone
+        // (any inline style written, the canvas's transform too; NALEZY 3. 12.).
+        document.body.classList.toggle('focus-nav-forward', canForward);
     }
 
     /** @deprecated use updateNavButtons */
@@ -4721,6 +4792,22 @@ class TreeRendererClass {
      * a place offers what this family already uses (see src/places.ts — nothing
      * is downloaded). Most-used first: the browser keeps datalist order.
      */
+    /**
+     * The place suggestions after a render, on the idle time: they read the
+     * whole tree, and only a place field typed into needs them (spec 160 U2).
+     */
+    schedulePlacesDatalist(): void {
+        if (this.placesDatalistQueued) return;
+        this.placesDatalistQueued = true;
+        const run = (): void => {
+            this.placesDatalistQueued = false;
+            this.updatePlacesDatalist();
+        };
+        const idle = (globalThis as { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => void }).requestIdleCallback;
+        if (idle) idle(run, { timeout: 2000 });
+        else setTimeout(run, 0);
+    }
+
     updatePlacesDatalist(): void {
         const list = document.getElementById('places-datalist');
         if (!list) return;
@@ -5324,7 +5411,9 @@ class TreeRendererClass {
      */
     private computePresumedDeceased(): Set<PersonId> {
         // Shared with the poster export (single source of the † rule).
-        return presumedDeceasedSet(DataManager.getData()) as Set<PersonId>;
+        // Once per state of the tree and year (spec 160 U2); the set is shared, never changed.
+        const year = new Date().getFullYear();
+        return DataManager.derived('presumed-deceased', String(year), data => presumedDeceasedSet(data, year)) as Set<PersonId>;
     }
 
     /**
@@ -5427,6 +5516,8 @@ class TreeRendererClass {
         this.prepareCrossTreePills(this.positions.keys(), allTrees);
 
         const normalCard = SettingsManager.getCardDensity() === 'normal';
+        // No photo on the card (spec 176 K2.1): no avatar on any card, its signals on the card's corner (as on Compact).
+        const photoShown = SettingsManager.getCardPhoto().show;
         // View mode (spec 153 §2): the cards keep their size (the classes as today), without their edit and research marks.
         const browse = DataManager.isBrowse();
         for (const [id, pos] of this.positions) {
@@ -5449,7 +5540,7 @@ class TreeRendererClass {
             // with the avatar, which takes the view's photo size (index.html
             // body[data-card-photo], spec 103 K2.1). A portrait on its way
             // counts as a photo (spec 116 §1.3).
-            if (!person.isPlaceholder && SettingsManager.getCardDensity() !== 'compact') {
+            if (!person.isPlaceholder && SettingsManager.getCardDensity() !== 'compact' && photoShown) {
                 classes += ' has-avatar';
                 if (imgView.photo) classes += ' has-photo';
             }
@@ -5492,7 +5583,8 @@ class TreeRendererClass {
             // The one mark of sources and reliability (spec 066 P4 §1), bottom right inside the card.
             const statusMark = signals.showStatus ? statusMarkHtml(signals.status, { mark: true }) : '';
             if (statusMark) classes += ' has-status';
-            const statusHtml = browse ? '' : statusMark;
+            // View mode keeps it: reliability is no check (spec 166 K2.7).
+            const statusHtml = statusMark;
             if (statusHtml && signals.status) this.statusAriaShown.set(id, cardStatusAria(signals.status));
             else this.statusAriaShown.delete(id);
             // A narrow card (compact): the bottom-right edge's pills take their short forms (spec 066 P4 §2).
@@ -5709,7 +5801,7 @@ class TreeRendererClass {
             // A ghost says last that it stands here only in the view.
             if (ghostOf) card.setAttribute('aria-label', `${card.getAttribute('aria-label') ?? ''}. ${strings.viewLinks.aria}`);
             // Placeholders are a dashed frame with no avatar (nothing to depict).
-            const showAvatar = density !== 'compact' && !person.isPlaceholder;
+            const showAvatar = density !== 'compact' && !person.isPlaceholder && photoShown;
             const showPhoto = showAvatar && !!person.photo;
 
             // Full name on one row (never shrunk — overflow ellipsizes).
@@ -6416,11 +6508,13 @@ class TreeRendererClass {
         // card's height was laid out for; between them the space the name had).
         // The text column of the view's photo size (spec 096 §2), as the card's height was laid out for.
         const view = this.viewPhotoSize();
+        // The photo above the name (spec 176 K2.2): the narrower card's whole width.
+        const above = this.photoAbove();
         const rowsOf = normalCardNameRows(left.map(it => {
             const card = it.nameEl.closest('.person-card');
             const avatar = !!card?.querySelector('.card-avatar');
             return { given: it.given, surname: it.surname, avatar,
-                ...(view === 'small' ? {} : { textWidth: normalCardTextWidth(view, avatar) }) };
+                ...(view === 'small' && !above ? {} : { textWidth: normalCardTextWidth(view, avatar, above) }) };
         }), measureCardTexts);
         const lineOf = (cls: string, text: string, rows: readonly string[]): HTMLElement => {
             const line = document.createElement('span');
@@ -6862,13 +6956,19 @@ class TreeRendererClass {
     /** What every card's signals are evaluated against (once per render). */
     private signalContext(): CardSignalContext {
         const data = DataManager.getData();
+        const fileShielded = DataManager.fileShielded();
+        // What reads the whole tree is worked out once per state of its content, not at each render (spec 160 U2).
         return {
             data,
-            unions: unionsByPerson(data),
-            treeHasSources: treeHasAnySource(data),
+            unions: DataManager.derived('unions-by-person', '', unionsByPerson),
+            treeHasSources: DataManager.derived('tree-has-sources', '', treeHasAnySource),
+            mediaCounts: DataManager.derived('person-media-counts', '', personMediaCounts),
             reliability: getUI().reliabilityOptionsNow(),
-            settings: SettingsManager.getCardSignals(),
+            // A file that carries its facts' reliability shows the cards' marks, whatever the Settings say (spec 167 §4).
+            settings: DataManager.fileReliability() ? { ...SettingsManager.getCardSignals(), status: true } : SettingsManager.getCardSignals(),
             research: researchCardInfoNow(),
+            // A file that protects its living (or a gift's app listing them) marks none of them, whatever it carries (spec 167 §4).
+            ...(fileShielded ? { shielded: fileShielded } : {}),
         };
     }
 
@@ -7226,7 +7326,7 @@ class TreeRendererClass {
         const browse = DataManager.isBrowse();
         const head = [shownNameFull(person)];
         if (extra.years) head.push(extra.years);
-        if (s.showStatus && s.status && !browse) head.push(cardStatusAria(s.status));
+        if (s.showStatus && s.status) head.push(cardStatusAria(s.status));
         const tail: string[] = [];
         if (s.showStory && s.story) tail.push(storySignalText(s.story, c.story));
         if (browse) {
@@ -7900,6 +8000,7 @@ class TreeRendererClass {
                 },
                 pinnedCenter: () => getUI().liveFollowPinned?.() ?? null,
                 menuExtra: (id, isCentre) => getUI().fanFollowMenuItems?.(id, isCentre) ?? [],
+                selectMenu: id => getUI().fanSelectionMenuItems?.(id) ?? [],
                 unpinCenter: () => getUI().unpinFanCenter?.(),
                 homeChanged: () => updateDefaultFocusButtons(),
                 menuClosed: () => getUI().fanFollowMenuClosed?.(),
@@ -7912,7 +8013,13 @@ class TreeRendererClass {
                 personDetail: id => (DataManager.isBrowse() ? getUI().showPersonReadDetail(id, null) : getUI().runPersonMenuAction(id, 'edit')),
                 personPage: id => getUI().runPersonMenuAction(id, 'page'),
                 menuSheet: (menu, onClose) => getUI().presentMenuSheet(menu.title, [
-                    { rows: menu.items.map(it => ({ label: it.label, run: it.run, id: `fan-menu-${it.id}` })) },
+                    {
+                        rows: menu.items.map(it => ({
+                            label: it.label, run: it.run, id: `fan-menu-${it.id}`,
+                            // "Select ›" (spec 166 N7): its rows on a second page of the sheet, as the tree's person sheet.
+                            ...(it.submenu ? { page: { title: it.label, rows: it.submenu.map(r => ({ label: r.label, run: r.run, ...(r.meta ? { value: r.meta } : {}) })) } } : {}),
+                        })),
+                    },
                     { divider: true, rows: [{ label: strings.fan.menuCancel, run: () => { /* closes */ }, id: 'fan-menu-cancel' }] },
                 ], { subtitle: menu.sub, overlayClass: 'fan-menu-sheet', onClose }),
                 hideMenuSheet: () => getUI().hideBottomSheet(),
@@ -7940,6 +8047,50 @@ class TreeRendererClass {
         if (!ctx) return undefined;
         ctx.font = `400 10.5px ${getComputedStyle(container).fontFamily || 'sans-serif'}`;
         return (text) => Math.ceil(ctx.measureText(text).width) + 1;
+    }
+
+    private timelineNameCtx: CanvasRenderingContext2D | null | undefined;
+    private timelineNameFont = '';
+    /**
+     * A name label's width in the timeline's own font (DEV osa-jmena §1): any size and weight; a
+     * pixel more than measured. Without a canvas an estimate (graphemes × px × 0.58).
+     */
+    private timelineNameMeasure(container: HTMLElement): TimelineNameMeasure {
+        if (this.timelineNameCtx === undefined) this.timelineNameCtx = document.createElement('canvas').getContext('2d');
+        const ctx = this.timelineNameCtx;
+        const family = getComputedStyle(container).fontFamily || 'sans-serif';
+        if (!ctx) return (text, px) => Math.ceil(Array.from(text).length * px * 0.58);
+        return (text, px, weight) => {
+            const f = `${weight} ${px}px ${family}`;
+            if (f !== this.timelineNameFont) { ctx.font = f; this.timelineNameFont = f; }
+            return Math.ceil(ctx.measureText(text).width) + 1;
+        };
+    }
+
+    private timelineFontsWait: Promise<void> | null = null;
+    /** Waited for the faces once: whatever came (a face may fail), the column is planned with what there is. */
+    private timelineFontsSettled = false;
+
+    /**
+     * Null when the name column's faces (semibold names, regular years) are loaded;
+     * otherwise one promise that settles once they are (a face that fails settles it too).
+     */
+    private timelineFontsPending(container: HTMLElement): Promise<void> | null {
+        const fonts = typeof document !== 'undefined' ? document.fonts : undefined;
+        if (this.timelineFontsSettled || !fonts?.check || !fonts.load) return null;
+        const family = getComputedStyle(container).fontFamily || 'sans-serif';
+        const faces = [`600 12px ${family}`, `400 11px ${family}`];
+        try {
+            if (faces.every(f => fonts.check(f))) return null;
+        } catch {
+            return null;
+        }
+        if (!this.timelineFontsWait) {
+            this.timelineFontsWait = Promise.all(faces.map(f => fonts.load(f).catch(() => [])))
+                .then(() => undefined)
+                .finally(() => { this.timelineFontsWait = null; this.timelineFontsSettled = true; });
+        }
+        return this.timelineFontsWait;
     }
 
     /** A shared mark's label width in the timeline's own font (semibold 11.5 px), for placing it beside other marks. */
@@ -8130,21 +8281,39 @@ class TreeRendererClass {
         const lifeId = this.timelineDetail?.personId ?? (this.timelineFocusShown ? this.focusPersonId : null);
         // The history row of the whole timeline (spec 121 §1): kept while the rows and the data stay, the focus only its line.
         const history = getUI().timelineHistoryAll(ids, lifeId);
+        // A person's family on the axis (spec 164 §4): the time each relative shared with them; their people without a birth year at the end (O3).
+        const family = getUI().timelineFamilyShared();
         // The events' houses in their tooltips (spec 030 §12).
-        const model = computeTimelineModel(DataManager.getData(), ids, todayYear, { houses: true, ...(history ? { history } : {}) });
+        const model = computeTimelineModel(DataManager.getData(), ids, todayYear, {
+            houses: true, ...(history ? { history } : {}), ...(family ? { noBirthIds: family.ids } : {}),
+        });
         getUI().setTimelineHistoryDrawn(model.history?.events ?? [], model.rows.map(r => r.personId), model.history);
         // The window's selection highlighted with This view or the Whole tree (11a·2).
         const selection = getUI().timelineHighlightIds();
         getUI().renderTimelineNote(model.rows.length, model.omittedCount, !!selection);
 
         const isMobile = isMobileViewport();
-        const ROW_H = isMobile ? 28 : 30;
-        const LABEL_W = isMobile ? 96 : 160;
         // The detail's panel takes its width on the right before the axis is measured (spec 128 §1).
         // The browser's print (spec 128 §9): the whole axis without the detail (its panel hidden by @media print).
         const printing = this.timelinePrinting;
         getUI().applyTimelineDetailWidth(!!this.timelineDetail && !printing);
         const W = Math.max(320, container.clientWidth || 800);
+        // The name column from the names as measured (DEV osa-jmena §1–§3): its width, the rows' one height, each label.
+        const signs = this.timelineBranchSigns();
+        const sharedOpt = family ? { xId: family.xId, byId: family.byId } : null;
+        const labels = planTimelineLabels(model.rows, {
+            narrow: isMobile, width: W, printing,
+            ...(signs && signs.marker !== 'none'
+                // The sign's slot as drawn: the signs (18 px at least), its margin 2, the gap 4.
+                ? { slotOf: (r) => branchSignWidth(branchSignLines(signs.lines.get(r.personId), signs.marker), signs.marker) + 6 }
+                : {}),
+            measure: this.timelineNameMeasure(container),
+            subOf: (r) => timelineRowSub(r, { mode: 'screen', shared: sharedOpt, narrow: isMobile }),
+        });
+        // Planned before the name's font was in (the canvas measured a fallback face): drawn again once it is.
+        this.timelineFontsPending(container)?.then(() => this.redrawTimeline());
+        const ROW_H = labels.rowH;
+        const LABEL_W = labels.labelW;
         // The open row (its life chart in the axis' scale) and the focused person's row pinned on top (spec 128 §1, §6).
         const openId = printing ? undefined : this.timelineDetail?.personId;
         const openIndex = openId ? model.rows.findIndex(r => r.personId === openId) : -1;
@@ -8154,9 +8323,12 @@ class TreeRendererClass {
         const openRow = openIndex >= 0
             ? getUI().timelineOpenRow(model.rows[openIndex], {
                 plotW: Math.max(40, W - LABEL_W - 16), axis: { from: shown.minYear, to: shown.maxYear }, rowH: ROW_H, narrow: isMobile,
+                labelW: LABEL_W, slotW: signs && signs.marker !== 'none'
+                    ? branchSignWidth(branchSignLines(signs.lines.get(model.rows[openIndex].personId), signs.marker), signs.marker) + 6 : 0,
             })
             : null;
-        const pinnedIds = this.timelineFocusShown ? timelinePinnedIds(model.rows, this.focusPersonId, openId) : [];
+        // The person whose family is on the axis on top, then the focused one (spec 164 §4, spec 128 §6).
+        const pinnedIds = timelinePinnedIds(model.rows, this.timelineFocusShown ? this.focusPersonId : null, openId, family?.xId);
 
         // The on-screen SVG is built by the shared pure builder (screen mode:
         // CSS classes + foreignObject labels). The poster reuses the same
@@ -8175,7 +8347,8 @@ class TreeRendererClass {
             unknownColor: 'var(--unknown)',
             narrow: isMobile,
             measureLabel: this.timelineLabelMeasure(container),
-            branches: this.timelineBranchSigns(),
+            branches: signs,
+            labels,
             selection,
             openRow,
             pinnedIds,
@@ -8185,6 +8358,7 @@ class TreeRendererClass {
             // The keyboard's row (spec 128 §10): the open detail's, else the one last focused.
             kbdId: openId ?? this.timelineKbdId,
             detailPanelId: 'tl-detail',
+            shared: sharedOpt,
             // The pinned row stays under the bar while the rows scroll (spec 128 §6): a wide screen.
             sticky: !isMobile && pinnedIds.length > 0,
         };
@@ -8212,6 +8386,11 @@ class TreeRendererClass {
     /** The Timeline's model as last drawn (its rows, the history row); null: not drawn. */
     getTimelineModel(): TimelineModel | null {
         return this.timelineDraw?.model ?? null;
+    }
+
+    /** The family's shared time as last drawn (spec 164 §4); null: none on the axis. */
+    getTimelineShared(): TimelineSvgOptions['shared'] {
+        return this.timelineDraw?.opts.shared ?? null;
     }
 
     /** The person whose detail is open on the Timeline, the point a dot opened (null: none). */
@@ -8443,7 +8622,8 @@ class TreeRendererClass {
     zoomTimelineToLife(id: PersonId): void {
         const d = this.timelineDraw;
         const row = d?.model.rows.find(r => r.personId === id);
-        if (!d || !row) return;
+        // A row without a birth year has no life to zoom to (spec 164 O3).
+        if (!d || !row || row.noBirth) return;
         const v = lifeTimelineView(row.startYear, row.endYear, d.model.axis);
         this.setTimelineView({ from: v.minYear, to: v.maxYear });
     }

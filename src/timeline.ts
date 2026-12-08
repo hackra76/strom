@@ -7,13 +7,15 @@
  * omitted. A living person's bar runs to `todayYear`.
  */
 
-import { StromData, Gender, LifeEventType, CoupleEventType, PartnershipId, Partnership } from './types.js';
+import { StromData, Gender, PersonId, LifeEventType, CoupleEventType, PartnershipId, Partnership } from './types.js';
 import { yearOf, parseFlexDate, yearFraction, ageBetween } from './dates.js';
-import { siblingsOf } from './lineage.js';
+import { familySet, groupByRing, ringSet, siblingsOf, type FamilyAxes, type FamilyRing, type LineageIndex, type RingGroupKey } from './lineage.js';
+import type { KinshipTerm } from './kinship.js';
+import { familyRelTerm } from './chronology-kin.js';
 import { eventValueIsOnTag, isPosthumousEvent } from './events.js';
-import { isLivingPerson } from './privacy.js';
+import { livingPersonIds } from './privacy.js';
 import { houseContext, houseOfFact, type HouseContext } from './houses.js';
-import { shownNameOrEmpty, shownNameFull } from './person-name.js';
+import { shownNameOrEmpty, shownNameFull, shownNameParts, titlesShown } from './person-name.js';
 import { HISTORY_KINDS, type HistoryKind, type HistoryScope } from './history.js';
 import type { DerivedParticipation } from './derived-participations.js';
 
@@ -46,6 +48,8 @@ export interface TimelineSharedMark {
 export interface TimelineRow {
     personId: string;
     name: string;
+    /** The name's parts (the name column shortens the given names, DEV osa-jmena §2); absent: `name` only. */
+    nameParts?: { titles: string; given: string; surname: string };
     /** The name with the birth-surname note ("Marie Nováková (roz. Dvořáková)") for the tooltip; absent when it is `name`. */
     fullName?: string;
     gender: Gender;
@@ -56,9 +60,18 @@ export interface TimelineRow {
     endKnown: boolean;
     /** The birth only estimated ("about 1782"): an age read on the axis is "about 23" (spec 128 §8). */
     birthApprox?: true;
+    /** The estimated birth date as recorded ("~1782", "<1798"), with birthApprox: the row says it as the person's card does. */
+    birthDate?: string;
     events: TimelineEvent[];
     /** Local history on the line (spec 121 §6), only with the option on; sorted by year. */
     local?: TimelineLocalItem[];
+    /**
+     * A person of the family on the axis without a birth year (spec 164 O3):
+     * a row at the end with no line; `startYear` and `endYear` are NaN,
+     * `deathYear` the year of a known death.
+     */
+    noBirth?: true;
+    deathYear?: number;
 }
 
 export interface TimelineAxis { minYear: number; maxYear: number; }
@@ -171,11 +184,26 @@ export interface TimelineModelOptions {
      * poster of the zoomed slice only); the rows stay all of the scope's.
      */
     axis?: TimelineAxis;
+    /**
+     * The people of a person's family on the axis (spec 164 O3): those of
+     * them without a birth year get a row at the end (`noBirth`), not left out.
+     */
+    noBirthIds?: ReadonlySet<string>;
+    /** The living (livingPersonIds of `data`, computed when missing): the one set of the cards and the outputs (spec 166 K2.8). */
+    living?: ReadonlySet<string>;
 }
 
 /** Round down / up to the enclosing decade so the axis has tidy gridlines. */
 function floorDecade(year: number): number { return Math.floor(year / 10) * 10; }
 function ceilDecade(year: number): number { return Math.ceil(year / 10) * 10; }
+
+/** A row's name in parts for the name column (DEV osa-jmena §2): the titles before it, the given names, the surname, no titles. */
+function timelineNameParts(p: Parameters<typeof shownNameParts>[0] & { titleBefore?: string }): { nameParts?: TimelineRow['nameParts'] } {
+    const bare = shownNameParts(p, '', false);
+    if (!bare.surname && !bare.given) return {};
+    const titles = titlesShown() && !(p as { isPlaceholder?: boolean }).isPlaceholder ? p.titleBefore?.trim() ?? '' : '';
+    return { nameParts: { titles, given: bare.given, surname: bare.surname } };
+}
 
 /**
  * Build the timeline model for the given (already-selected) person ids. Rows are
@@ -185,7 +213,9 @@ export function computeTimelineModel(
     data: StromData, personIds: string[], todayYear: number, opts: TimelineModelOptions = {},
 ): TimelineModel {
     const rows: TimelineRow[] = [];
+    const undated: TimelineRow[] = [];
     let omittedCount = 0;
+    const livingSet = opts.living ?? livingPersonIds(data, todayYear);
 
     // The house of an event's place and address (spec 030 §12), the tree's streets read at the first address.
     let hctx: HouseContext | null = null;
@@ -213,10 +243,29 @@ export function computeTimelineModel(
         const p = data.persons[id as keyof typeof data.persons];
         if (!p || p.isPlaceholder) continue;
         const startYear = yearOf(p.birthDate);
-        if (startYear === null) { omittedCount++; continue; }
+        if (startYear === null) {
+            if (!opts.noBirthIds?.has(id)) { omittedCount++; continue; }
+            const deathYear = yearOf(p.deathDate);
+            const living = livingSet.has(p.id);
+            undated.push({
+                personId: id,
+                name: shownNameOrEmpty(p),
+                ...timelineNameParts(p),
+                ...(shownNameFull(p) !== shownNameOrEmpty(p) && shownNameOrEmpty(p) ? { fullName: shownNameFull(p) } : {}),
+                gender: p.gender,
+                startYear: NaN,
+                endYear: NaN,
+                isLiving: living,
+                endKnown: living || deathYear !== null,
+                events: [],
+                noBirth: true,
+                ...(deathYear !== null && !living ? { deathYear } : {}),
+            });
+            continue;
+        }
 
         const deathYear = yearOf(p.deathDate);
-        const living = isLivingPerson(p, todayYear);
+        const living = livingSet.has(p.id);
 
         const events: TimelineEvent[] = [];
         for (const ev of p.events ?? []) {
@@ -244,13 +293,14 @@ export function computeTimelineModel(
         rows.push({
             personId: id,
             name: shownNameOrEmpty(p),
+            ...timelineNameParts(p),
             ...(shownNameFull(p) !== shownNameOrEmpty(p) && shownNameOrEmpty(p) ? { fullName: shownNameFull(p) } : {}),
             gender: p.gender,
             startYear,
             endYear: Math.max(endYear, startYear),
             isLiving: living,
             endKnown: living || deathYear !== null,
-            ...((parseFlexDate(p.birthDate)?.qualifier ?? '') !== '' ? { birthApprox: true as const } : {}),
+            ...((parseFlexDate(p.birthDate)?.qualifier ?? '') !== '' ? { birthApprox: true as const, birthDate: p.birthDate } : {}),
             events,
         });
     }
@@ -261,17 +311,20 @@ export function computeTimelineModel(
         return p ? `${p.firstName} ${p.lastName}`.trim() : '';
     };
     rows.sort((a, b) => a.startYear - b.startYear || bare(a.personId).localeCompare(bare(b.personId)) || a.personId.localeCompare(b.personId));
+    // The family's people without a birth year at the end, by name (spec 164 O3).
+    undated.sort((a, b) => bare(a.personId).localeCompare(bare(b.personId)) || a.personId.localeCompare(b.personId));
+    const history = opts.history ? timelineHistoryRow(opts.history, rows) : undefined;
+    const dated = rows.length;
+    rows.push(...undated);
 
     const shared = sharedTimelineMarks(rows);
 
     let minYear = Infinity, maxYear = -Infinity;
-    for (const r of rows) {
-        minYear = Math.min(minYear, r.startYear);
-        maxYear = Math.max(maxYear, r.endYear);
+    for (let i = 0; i < dated; i++) {
+        minYear = Math.min(minYear, rows[i].startYear);
+        maxYear = Math.max(maxYear, rows[i].endYear);
     }
     if (!isFinite(minYear)) { minYear = todayYear; maxYear = todayYear; }
-
-    const history = opts.history ? timelineHistoryRow(opts.history, rows) : undefined;
 
     return {
         axis: opts.axis && opts.axis.maxYear > opts.axis.minYear
@@ -740,8 +793,9 @@ export interface LifelinePoint {
      */
     detail?: string;
     /**
-     * Ends a relationship (kind === 'divorce', or a child's 'divorce'): true for a
-     * couple that never married — the row says the relationship ended, not divorce.
+     * Starts or ends a relationship (kind === 'marriage' or 'divorce', or a child's
+     * 'marriage' or 'divorce'): true for a couple that never married — the row says
+     * the relationship began or ended, not a wedding or a divorce.
      */
     unmarried?: boolean;
     /** A child's event on the parent's timeline (kind === 'childEvent'). */
@@ -867,6 +921,7 @@ export function computePersonLifeline(
             sortKey: y + yearFraction(u.startDate),
             kind: 'marriage',
             partnershipId: u.id,
+            ...(isUnmarried(u.status) ? { unmarried: true } : {}),
             ...related(data, otherId),
             ...(u.startPlace ? { place: u.startPlace } : {}),
             ...detailsOf({ address: u.address, age: u.ages?.[personId] }),
@@ -1009,7 +1064,10 @@ function childLifelinePoints(data: StromData, childIds: readonly string[]): Life
             const u = data.partnerships[unionId];
             if (!u) continue;
             const wy = yearOf(u.startDate);
-            if (wy !== null) out.push(base(wy, wy + yearFraction(u.startDate), 'marriage', u.startPlace));
+            if (wy !== null) {
+                out.push({ ...base(wy, wy + yearFraction(u.startDate), 'marriage', u.startPlace),
+                    ...(isUnmarried(u.status) ? { unmarried: true } : {}) });
+            }
             const dy = yearOf(u.endDate);
             if (dy !== null) {
                 out.push({ ...base(dy, dy + yearFraction(u.endDate), 'divorce', u.endPlace),
@@ -1219,24 +1277,6 @@ export interface TimelineDetailEntry {
     proven?: boolean;
 }
 
-/** Kin two and three generations away whose life met the person's. */
-export type TimelineWhoRel = 'grandparent' | 'greatGrandparent' | 'grandchild' | 'greatGrandchild';
-
-export interface TimelineDetailWho {
-    rel: TimelineWhoRel;
-    personId: string;
-    name: string;
-    gender: Gender;
-    startYear: number;
-    endYear?: number;
-    /** The birth is an estimate ("~1782"). */
-    estimated: boolean;
-    /** They died during the person's life: the person's age then. */
-    diedAtAge?: number;
-    /** Otherwise: the years both lived (at least 1). */
-    knewYears?: number;
-}
-
 /** A history event during the life, the person's age at its (first) year. */
 export interface TimelineDetailHistory {
     year: number;
@@ -1262,34 +1302,33 @@ export interface TimelineDetail {
     /** The age reached (now, for the living). */
     age?: { years: number; approx: boolean };
     chronology: TimelineDetailEntry[];
-    contemporaries: TimelineDetailWho[];
     history: TimelineDetailHistory[];
+    /**
+     * What the history goes by when it is not the person's own places: the
+     * parents' places (the person has none), or no place at all (the section
+     * says so in one sentence).
+     */
+    historyBy?: 'parents' | 'noPlace';
+    /** The axis's kind filter leaves out so many of the person's history events (one sentence says so). */
+    historyAxisHidden?: number;
+}
+
+/** The person's history for the detail: the events of the person, the own local ones, and what they go by. */
+export interface TimelineDetailHistoryInput {
+    events?: readonly TimelineHistoryItem[];
+    local?: readonly TimelineLocalItem[];
+    by?: 'parents' | 'noPlace';
+    /** How many of the person's events the axis's kind filter leaves out (the card shows them; spec 166 C24). */
+    axisHidden?: number;
 }
 
 export interface TimelineDetailOptions {
     /** Today (the age of the living); default the clock. */
     now?: Date;
-    /** The history to show (after the 121 filter): the row's events, the person's own local ones. */
-    history?: { events?: readonly TimelineHistoryItem[]; local?: readonly TimelineLocalItem[] } | null;
-}
-
-/** The person, their parents, siblings, partners and children: "Family on the axis" (spec 128 §3). */
-export function personFamilyIds(data: StromData, personId: string): string[] {
-    const p = data.persons[personId as keyof typeof data.persons];
-    if (!p) return [];
-    const out = new Set<string>([personId]);
-    const add = (id: string | undefined): void => {
-        const q = id ? data.persons[id as keyof typeof data.persons] : undefined;
-        if (q && !q.isPlaceholder) out.add(id!);
-    };
-    for (const id of p.parentIds) add(id);
-    for (const id of siblingsOf(data, p.id)) add(id);
-    for (const uid of p.partnerships) {
-        const u = data.partnerships[uid];
-        if (u) add(u.person1Id === personId ? u.person2Id : u.person1Id);
-    }
-    for (const id of p.childIds) add(id);
-    return [...out];
+    /** The history to show: the events that concern the person (the kind filter of the axis applied, not its region). */
+    history?: TimelineDetailHistoryInput | null;
+    /** The living (livingPersonIds of `data`, computed when missing). */
+    living?: ReadonlySet<string>;
 }
 
 function isoDay(d: Date): string {
@@ -1338,16 +1377,16 @@ function provenOf(data: StromData, personId: string, pt: LifelinePoint): boolean
  * The detail of one person on the Timeline (spec 128 §2): the head (years, age,
  * an estimated birth, a last record), the chronology (the person's lifeline with
  * the children's events, and the family seen from the person: siblings born,
- * parents, partners and siblings dead during the life), the kin two and three
- * generations away whose life met the person's, and the history during the
- * life (the input is already filtered as the history row is). Pure — no DOM, no texts.
+ * parents, partners and siblings dead during the life) and the history during
+ * the life (the input: the events that concern the person); the family
+ * by circles is computeTimelineFamily. Pure — no DOM, no texts.
  */
 export function computeTimelineDetail(data: StromData, personId: string, opts: TimelineDetailOptions = {}): TimelineDetail | null {
     const p = data.persons[personId as keyof typeof data.persons];
     if (!p || p.isPlaceholder) return null;
     const now = opts.now ?? new Date();
     const todayYear = now.getFullYear();
-    const living = isLivingPerson(p, todayYear);
+    const living = (opts.living ?? livingPersonIds(data, todayYear)).has(p.id);
     const startYear = yearOf(p.birthDate) ?? undefined;
     const deathYear = yearOf(p.deathDate) ?? undefined;
     const birthKey = birthKeyOf(p.birthDate);
@@ -1400,54 +1439,6 @@ export function computeTimelineDetail(data: StromData, personId: string, opts: T
     chronology.sort((a, b) => a.sortKey - b.sortKey || (a.family ? 1 : 0) - (b.family ? 1 : 0));
     for (const e of chronology) if (e.age === undefined) delete e.age;
 
-    // Kin two and three generations away whose life met the person's.
-    const contemporaries: TimelineDetailWho[] = [];
-    if (startYear !== undefined && endYear !== undefined) {
-        const taken = new Set<string>([personId]);
-        const walk = (ids: readonly string[], up: boolean, depth: number): void => {
-            const next: string[] = [];
-            const found: TimelineDetailWho[] = [];
-            for (const id of ids) {
-                const q = data.persons[id as keyof typeof data.persons];
-                if (!q) continue;
-                for (const k of up ? q.parentIds : q.childIds) {
-                    if (taken.has(k)) continue;
-                    taken.add(k);
-                    next.push(k);
-                    if (depth < 2) continue;
-                    const r = data.persons[k as keyof typeof data.persons];
-                    if (!r || r.isPlaceholder) continue;
-                    const s = yearOf(r.birthDate);
-                    if (s === null) continue;
-                    const rLiving = isLivingPerson(r, todayYear);
-                    const e = rLiving ? todayYear : yearOf(r.deathDate);
-                    if (e === null) continue;
-                    const both = Math.min(e, endYear) - Math.max(s, startYear);
-                    const rel: TimelineWhoRel = up ? (depth === 2 ? 'grandparent' : 'greatGrandparent') : (depth === 2 ? 'grandchild' : 'greatGrandchild');
-                    const who: TimelineDetailWho = {
-                        rel, personId: k, name: shownNameOrEmpty(r) || '?', gender: r.gender, startYear: s,
-                        ...(rLiving ? {} : { endYear: e }),
-                        estimated: (parseFlexDate(r.birthDate)?.qualifier ?? '') !== '',
-                    };
-                    const diedDuring = !rLiving && s < startYear && e >= startYear && e <= endYear;
-                    if (diedDuring) {
-                        const at = ageBetween(p.birthDate, r.deathDate);
-                        who.diedAtAge = at ? at.years : Math.max(0, e - startYear);
-                    } else {
-                        if (both < 1) continue;
-                        who.knewYears = both;
-                    }
-                    found.push(who);
-                }
-            }
-            found.sort((a, b) => a.startYear - b.startYear || a.personId.localeCompare(b.personId));
-            if (up) contemporaries.unshift(...found); else contemporaries.push(...found);
-            if (depth < 3 && next.length) walk(next, up, depth + 1);
-        };
-        walk([personId], true, 1);
-        walk([personId], false, 1);
-    }
-
     // History during the life.
     const history: TimelineDetailHistory[] = [];
     if (startYear !== undefined && endYear !== undefined) {
@@ -1477,6 +1468,207 @@ export function computeTimelineDetail(data: StromData, personId: string, opts: T
         birthEstimated: (parseFlexDate(p.birthDate)?.qualifier ?? '') !== '',
         ...(!living && deathYear === undefined && lastOwn !== undefined ? { lastRecord: lastOwn } : {}),
         ...(age ? { age } : {}),
-        chronology, contemporaries, history,
+        chronology, history,
+        ...(opts.history?.by ? { historyBy: opts.history.by } : {}),
+        ...(opts.history?.axisHidden ? { historyAxisHidden: opts.history.axisHidden } : {}),
+    };
+}
+
+// ---------------------------------------------------------------------------
+// Shared time (spec 164 §4, K1.4): how long two people's lives met
+
+/**
+ * What the lives of the person X and a relative Y had in common, said from X
+ * (an age is always X's): they never met; both are living; the years both
+ * lived (`atLeast` when a death is not known and the last record ends the
+ * life); Y born or dead during X's life at X's age; Y dead in the year X was
+ * born. `approx`: a birth of X or Y is an estimate (a qualifier).
+ */
+export type SharedTime =
+    | { kind: 'never' }
+    | { kind: 'bothLiving' }
+    | { kind: 'together'; years: number; approx: boolean; atLeast?: true }
+    | { kind: 'born' | 'died'; age: number; approx: boolean }
+    | { kind: 'diedBirthYear' };
+
+/**
+ * Who the Timeline takes for living, and for a protected file's living (spec
+ * 151: no years, no shared time): `living` the one set of the tree
+ * (livingPersonIds), `protectedFile` the file's own word that it protects its
+ * living (its privacy, `protectsLiving`) — never a guess from the shape of a
+ * name (spec 166 K2.8: a real "J. N." in the own tree is no protected person).
+ */
+export interface TimelineLiving {
+    living: ReadonlySet<string>;
+    protectedFile?: boolean;
+}
+
+/** A protected file's living person (spec 151): no years, no shared time. */
+export function shieldedLiving(who: TimelineLiving, id: string): boolean {
+    return !!who.protectedFile && who.living.has(id);
+}
+
+/** A life for shared time: its start and end as a date and a sort key. */
+interface SharedSpan {
+    birth: string;
+    birthKey: number;
+    end: string;
+    endKey: number;
+    living: boolean;
+    /** Dead with no death date: the life ends with the last record. */
+    unknownEnd: boolean;
+    estimated: boolean;
+}
+
+function sharedSpanOf(data: StromData, id: string, now: Date, who: TimelineLiving): SharedSpan | null {
+    const p = data.persons[id as keyof typeof data.persons];
+    if (!p || p.isPlaceholder) return null;
+    const birthKey = birthKeyOf(p.birthDate);
+    if (birthKey === null) return null;
+    const birthYear = Math.floor(birthKey);
+    const living = who.living.has(p.id);
+    if (shieldedLiving(who, p.id)) return null;
+    const estimated = (parseFlexDate(p.birthDate)?.qualifier ?? '') !== '';
+    const base = { birth: p.birthDate!, birthKey, living, estimated };
+    if (living) {
+        const today = isoDay(now);
+        return { ...base, end: today, endKey: now.getFullYear() + yearFraction(today), unknownEnd: false };
+    }
+    const deathKey = deathKeyOf(p.deathDate);
+    if (deathKey !== null) return { ...base, end: p.deathDate!, endKey: deathKey, unknownEnd: false };
+    // No death date: the last record (as the detail's lastRecord).
+    const own = computePersonLifeline(data, id, { childEvents: true });
+    const last = Math.max(birthYear, own.length ? own[own.length - 1].year : birthYear);
+    return { ...base, end: String(last), endKey: last + 0.999, unknownEnd: true };
+}
+
+/**
+ * The shared time of X and Y (spec 164 §4), or null: a birth year of either
+ * is unknown, either is a protected living person, either is not in the tree.
+ * The rules in order: no overlap → never; both living → bothLiving; a death
+ * unknown → together, at least; Y born and dead during X's life → together;
+ * Y born during it → born (X's age); Y dead during it, born before → died
+ * (X's age; under one year → diedBirthYear); else together (the overlap).
+ * Ages and years from the dates as ageBetween counts them.
+ */
+export function sharedTime(data: StromData, xId: string, yId: string, now: Date = new Date(), who?: TimelineLiving): SharedTime | null {
+    const w = who ?? { living: livingPersonIds(data, now.getFullYear()) };
+    const x = sharedSpanOf(data, xId, now, w);
+    const y = sharedSpanOf(data, yId, now, w);
+    if (!x || !y) return null;
+    const from = Math.max(x.birthKey, y.birthKey);
+    const to = Math.min(x.endKey, y.endKey);
+    if (to < from) return { kind: 'never' };
+    if (x.living && y.living) return { kind: 'bothLiving' };
+    const approx = x.estimated || y.estimated;
+    const overlap = (): number => {
+        const start = x.birthKey >= y.birthKey ? x.birth : y.birth;
+        const end = x.endKey <= y.endKey ? x.end : y.end;
+        return ageBetween(start, end)?.years ?? Math.max(0, Math.floor(to - from));
+    };
+    const ageOfX = (date: string, key: number): number => ageBetween(x.birth, date)?.years ?? Math.max(0, Math.floor(key - x.birthKey));
+    const bornIn = y.birthKey >= x.birthKey;
+    if (x.unknownEnd || y.unknownEnd) {
+        const years = overlap();
+        // No record after the birth: "at least 0 years together" says nothing; say when Y was born instead.
+        if (years < 1 && bornIn) return { kind: 'born', age: ageOfX(y.birth, y.birthKey), approx };
+        return { kind: 'together', years, approx, atLeast: true };
+    }
+    const diedIn = !y.living && y.endKey <= x.endKey;
+    if (bornIn && diedIn) return { kind: 'together', years: overlap(), approx };
+    if (bornIn) return { kind: 'born', age: ageOfX(y.birth, y.birthKey), approx };
+    if (diedIn) {
+        const age = ageOfX(y.end, y.endKey);
+        return age < 1 ? { kind: 'diedBirthYear' } : { kind: 'died', age, approx };
+    }
+    return { kind: 'together', years: overlap(), approx };
+}
+
+// ---------------------------------------------------------------------------
+// The Family section of the detail (spec 164 §2, K1.1, K1.5)
+
+/** A relative in the Family section: the relation said from the person, the years, the shared time. */
+export interface TimelineFamilyMember {
+    personId: PersonId;
+    gender: Gender;
+    /** What the relative is to the person (familyRelTerm); null: no word found. */
+    rel: KinshipTerm | null;
+    startYear?: number;
+    endYear?: number;
+    /** The birth is an estimate ("~1782"). */
+    estimated: boolean;
+    living: boolean;
+    /** A protected file's living person (spec 151): initials only, no years, no shared time. */
+    shielded: boolean;
+    shared: SharedTime | null;
+}
+
+export interface TimelineFamilyGroup {
+    key: RingGroupKey;
+    /** The people of the group; `members` holds the first of them (as many as asked). */
+    total: number;
+    members: TimelineFamilyMember[];
+}
+
+export interface TimelineFamily {
+    /** The relatives listed (the person not counted). */
+    count: number;
+    /** By circle (1 … 4; 5 the other blood relatives; 6 the relatives' partners of own axes), groups in order. */
+    rings: { ring: number; groups: TimelineFamilyGroup[] }[];
+}
+
+/**
+ * The person's family for the detail's Family section (spec 164 §2): the
+ * people of a circle (absent: 1) or of own axes, by circle and group, each
+ * with the relation to the person and the shared time. `shown` limits the
+ * members computed per group (the section lists 12, "and n more" the rest).
+ */
+export function computeTimelineFamily(
+    data: StromData, index: LineageIndex, personId: PersonId,
+    sel: { ring?: FamilyRing; axes?: FamilyAxes },
+    opts: {
+        now?: Date;
+        shown?: (key: RingGroupKey) => number;
+        /** The relation found anew (`compute`) or from a cache of the caller. */
+        relOf?: (xId: PersonId, id: PersonId, compute: () => KinshipTerm | null) => KinshipTerm | null;
+        /** The living and the file's protection (absent: the tree's living, no protected file). */
+        who?: TimelineLiving;
+    } = {},
+): TimelineFamily {
+    const p = data.persons[personId];
+    if (!p || p.isPlaceholder) return { count: 0, rings: [] };
+    const now = opts.now ?? new Date();
+    const who = opts.who ?? { living: livingPersonIds(data, now.getFullYear()) };
+    const ids = sel.axes ? familySet(index, { personId, ...sel.axes }) : ringSet(index, personId, sel.ring ?? 1);
+    let count = 0;
+    const rings = groupByRing(index, personId, ids).map(r => ({
+        ring: r.ring,
+        groups: r.groups.map(g => {
+            count += g.ids.length;
+            const limit = opts.shown ? opts.shown(g.key) : Infinity;
+            return { key: g.key, total: g.ids.length, members: g.ids.slice(0, limit).map(id => familyMember(data, personId, id, now, who, opts.relOf)) };
+        }),
+    }));
+    return { count, rings };
+}
+
+function familyMember(
+    data: StromData, xId: PersonId, id: PersonId, now: Date, who: TimelineLiving,
+    relOf?: (xId: PersonId, id: PersonId, compute: () => KinshipTerm | null) => KinshipTerm | null,
+): TimelineFamilyMember {
+    const compute = (): KinshipTerm | null => familyRelTerm(data, xId, id);
+    const q = data.persons[id];
+    const living = who.living.has(id);
+    const shielded = shieldedLiving(who, id);
+    const startYear = shielded ? null : yearOf(q.birthDate);
+    const endYear = shielded || living ? null : yearOf(q.deathDate);
+    return {
+        personId: id, gender: q.gender,
+        rel: relOf ? relOf(xId, id, compute) : compute(),
+        ...(startYear !== null ? { startYear } : {}),
+        ...(endYear !== null ? { endYear } : {}),
+        estimated: !shielded && (parseFlexDate(q.birthDate)?.qualifier ?? '') !== '',
+        living, shielded,
+        shared: shielded ? null : sharedTime(data, xId, id, now, who),
     };
 }

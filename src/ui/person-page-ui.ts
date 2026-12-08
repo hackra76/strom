@@ -9,6 +9,8 @@
 
 import { personMedia } from '../media.js';
 import { DataManager } from '../data.js';
+import { selectionPersonIds } from '../view-selection.js';
+import { selectionIndex } from './view-selection-ui.js';
 import { TreeManager } from '../tree-manager.js';
 import { strings, getCurrentLanguage } from '../strings.js';
 import { healthDay } from './tree-health-ui.js';
@@ -20,9 +22,13 @@ import { PrivacyMode, privacyModeLabel } from '../privacy.js';
 import { bindPrivacyBlock, closePrivacyPopover, openPrivacyPopover, privacyBlockHtml, privacyCompactButton, setPrivacyCompactMode, windowPrintFooterCss, type PrivacyOrigin } from './privacy-block.js';
 import { placeKey, isMapKind } from '../places.js';
 import { SettingsManager } from '../settings.js';
-import { researchPersonRef } from '../research-link.js';
+import { defaultOutputPrivacy, rememberOutputPrivacy } from '../output-privacy-default.js';
+import { researchConflictRef, researchPersonRef } from '../research-link.js';
 import { scopedWaiting, waitingNames } from '../research-waiting.js';
 import { personSourceRows } from '../person-sources.js';
+import { citationMainShown } from '../citation-gates.js';
+import { citationFact, type CitationRef } from '../citation-order.js';
+import { citationFactWords, citeMainToast } from '../citation-bar.js';
 import { shownName, shownNameFull } from '../person-name.js';
 import { isDesktop, isTablet, isMobile, MQ_PHONE_BAR } from '../breakpoints.js';
 import { appFontFaceCss, POSTER_SERIF_FACES, POSTER_LINE_FACES } from '../poster-fonts.js';
@@ -30,7 +36,7 @@ import {
     PERSON_PAGE_ALL_GROUPS, PersonPageGroups, PersonPageOptions, PersonPageContext, PersonPageData,
     preparePersonPageData, protectPersonPageTree, buildPersonPageBody, buildPersonPageDocument, personPageTocItems, pdfPageCount,
     personPageFileName, estimatePersonPageSize, personPageSizeMb, personPageLivingNames, personPageTocCurrent,
-    PERSON_PAGE_DEFAULT_PRIVACY, personPageExportPrivacy, personPageChartInput, personPageFileToggles,
+    personPageExportPrivacy, personPageChartInput, personPageFileToggles,
     personPageFanModel, personPageFanSvg,
 } from '../person-page.js';
 import { selectMapPlace, placeOrderKey, PlacePoint, KEY_SEP } from '../person-page-map.js';
@@ -60,12 +66,27 @@ import { imageMetaOf } from '../image-meta.js';
 import { imageBlob, startImageHydrator } from '../image-src.js';
 import { POOL_REF, POOL_REF_ATTR } from '../image-ref.js';
 import { forgetFamilyPageImages } from './family-pages-images.js';
+import { reliabilityMarksOn } from './person-reliability-ui.js';
 
 /** The page's pooled images whose catalog entries (type, size) were asked for: once each while the page is open. */
 const metaAsked = new Set<string>();
 /** The pages of the pooled PDF files shown, by reference (null: not readable); the ones being read. */
 const pdfPageCounts = new Map<string, number | null>();
 const pdfReading = new Set<string>();
+
+/** The fact a source card's "Mark as main" names (person-page.ts citeCtxAttrs). */
+function citeRefOf(el: HTMLElement): CitationRef | null {
+    const d = el.dataset;
+    const eventId = d.ppCiteEvent || undefined;
+    if (d.ppCitePerson) {
+        const fact = d.ppCiteFact === 'birth' || d.ppCiteFact === 'death' ? d.ppCiteFact : undefined;
+        return { personId: d.ppCitePerson as PersonId, ...(eventId ? { eventId } : {}), ...(fact ? { fact } : {}) };
+    }
+    if (d.ppCiteUnion) {
+        return { partnershipId: d.ppCiteUnion as PartnershipId, ...(eventId ? { eventId } : {}), ...(d.ppCiteFact === 'divorce' ? { fact: 'divorce' as const } : {}) };
+    }
+    return null;
+}
 
 /** The pages of a pooled PDF (person-page.ts PersonPageOptions.pdfPages): read once, `redraw` when known. */
 function pooledPdfPages(ref: string, redraw: () => void): number | null {
@@ -512,6 +533,8 @@ export const personPageMethods = uiModule({
             portraitPick: this.personPagePortraitPick(entry.personId),
             // The houses with an approved story (spec 145 T4): the page draws again when one is read.
             houseStory: (id) => this.houseHasStory(id, redraw),
+            // Each fact's mark (spec 167 §2): the person card's setting rules the dialog and the window alike; the key for print.
+            ...(reliabilityMarksOn() ? { marks: { options: this.outputMarkOptionsNow(), mode: 'app' as const, legend: true } } : {}),
         });
         // The images still on their way are the page's too: their places wait for them (spec 116 §5).
         imagesFailedShown = imageLoads.snapshot().failed;
@@ -704,8 +727,18 @@ export const personPageMethods = uiModule({
             mapKinds: SettingsManager.getMapKinds(),
             // The fan's shape and colours (a device setting): the window's, the file's and print's.
             fan: SettingsManager.getPersonPageFan(),
+            // A fact's main citation ★ (spec 166 B-N5) where the tree keeps one (spec 095 R6): the window, the file, print.
+            citationMain: citationMainShown(),
+            // A conflict of the sources the app decides here (spec 177 §1): "Decide" opens its card.
+            claimsDecidable: (conflictId: string) => {
+                const person = DataManager.getPerson(personId);
+                const c = person?.research?.conflicts?.find(k => k.id === conflictId);
+                const mode = this.researchClaimsDecideMode();
+                return !!c && c.status === 'open' && (mode === 'here' || mode === 'pair' || mode === 'device') && this.researchClaimsDecidable(c, person);
+            },
             ...over,
         };
+        if (opts.mode !== 'app') delete opts.claimsDecidable;
         // The window's link to the ancestors' path on the map (a saved page has none).
         if (opts.mode === 'app' && opts.mapPath === undefined) {
             const path = this.personPageMapPath(personId);
@@ -804,10 +837,10 @@ export const personPageMethods = uiModule({
     /** The protection a new window starts with (spec 151 §5, §6). */
     windowPrivacyPreset(): WindowPrivacy {
         const treeId = DataManager.getCurrentTreeId();
-        const saved = treeId ? TreeManager.getPersonPageExport(treeId)?.privacy : undefined;
+        const person = defaultOutputPrivacy('personPage', treeId);
         const pages = this.windowPagesPrivacyPreset();
         return {
-            person: saved ?? SettingsManager.getOutputPrivacy(), personOrigin: saved ? 'tree' : 'settings',
+            person: person.mode, personOrigin: person.origin,
             pages: pages.mode, pagesOrigin: pages.origin,
         };
     },
@@ -1124,6 +1157,21 @@ export const personPageMethods = uiModule({
             this.showSourceViewer(id, row?.cites[0]?.ctx ?? null);
             return;
         }
+        if (action === 'cite-main') {
+            // "Mark as main" at a fact of a source card (spec 166 B-N5): one undo step with its toast, as the viewer's bar.
+            const id = el.dataset.ppSource ?? '';
+            const ref = citeRefOf(el);
+            const data = DataManager.getData();
+            const info = ref ? citationFact(data, ref) : null;
+            const src = data.sources?.[id];
+            if (!ref || !info?.isFact || !src || DataManager.isBrowse() || !citationMainShown()) return;
+            if (!DataManager.setCitationMain(ref, id, citeMainToast(citationFactWords(data, info).of, src.title))) return;
+            // The page is drawn again (strom:user-change); the focus on the card's head, where its ★ is now.
+            requestAnimationFrame(() => requestAnimationFrame(() => {
+                bodyEl()?.querySelector<HTMLElement>(`[data-pp-toggle="${CSS.escape(`s:${id}`)}"]`)?.focus();
+            }));
+            return;
+        }
         if (action === 'shared-event') {
             // A shared event's "with …" line (spec 085 §2b): its editor from this person's side.
             const eventId = el.dataset.ppEvent ?? '';
@@ -1175,6 +1223,14 @@ export const personPageMethods = uiModule({
             if (!ref || !person) return;
             this.closePersonPage({ focus: false });
             this.openWaitingScope({ kind: 'person', ref, name: shownName(person) });
+            return;
+        }
+        if (action === 'research:claims') {
+            // A conflict of the sources decided in the app (spec 177 §1): the dialog at its card, open and lit up.
+            const id = researchConflictRef(el.dataset.ppArg);
+            if (!id) return;
+            this.closePersonPage({ focus: false });
+            this.showPersonResearchDialog(personId, { conflict: id });
             return;
         }
         if (action === 'research:open' || action === 'research:find') {
@@ -1319,7 +1375,7 @@ export const personPageMethods = uiModule({
         const item = (key: string, label: string, narrow = false): string =>
             `<button type="button" class="pp-menu-item${narrow ? ' pp-menu-item--narrow' : ''}" role="menuitem" data-pp-menu="${key}">${esc(label)}</button>`;
         // Phones (and a phone held sideways) have Save and Print here; wider windows have them in the header.
-        menu.innerHTML = this.windowPrivacyMenuItem() + item('save', P.save, true) + item('print', P.print, true)
+        menu.innerHTML = this.windowPrivacyMenuItem() + this.personPageFamilyItem(personId) + item('save', P.save, true) + item('print', P.print, true)
             + (canEdit ? item('edit', P.edit) : '')
             // Change portrait… (spec 107 §1.3): a person with a portrait and photos to cut another from.
             + (canEdit && this.personPageCanChangePortrait(personId) ? item('portrait', P.changePortrait) : '')
@@ -1332,6 +1388,21 @@ export const personPageMethods = uiModule({
         menu.hidden = false;
         overlayEl()?.querySelector('.pp-more')?.setAttribute('aria-expanded', 'true');
         [...menu.querySelectorAll<HTMLElement>('.pp-menu-item')].find(el => el.getClientRects().length > 0)?.focus();
+    },
+
+    /**
+     * "Family" on top of ⋯ (spec 164 §8): selects the person's family (circle
+     * 1) in the view the page came from, with a note saying so and the count;
+     * only when there is someone besides the person.
+     */
+    personPageFamilyItem(personId: PersonId): string {
+        const { index } = selectionIndex();
+        const ids = selectionPersonIds(index.data, index, { kind: 'family', personId });
+        if (!ids || ids.size - (ids.has(personId) ? 1 : 0) <= 0) return '';
+        const P = strings.personPage;
+        return `<button type="button" class="pp-menu-item pp-menu-fam" role="menuitem" data-pp-menu="family">`
+            + `<span class="pp-menu-fam-t"><span>${esc(P.familySel)}</span><small class="pp-menu-note">${esc(P.familySelNote)}</small></span>`
+            + `<span class="pp-menu-n">${ids.size}</span></button>`;
     },
 
     /** The phone's first item of ⋯ (spec 151 §5): "Protecting living people · Initials ›", only with living people on the page. */
@@ -1394,6 +1465,10 @@ export const personPageMethods = uiModule({
         } else if (key === 'focus') {
             this.closePersonPage({ focus: false });
             this.runPersonMenuAction(personId, 'focus');
+        } else if (key === 'family') {
+            // The page closes (the Timeline back as it stood), the family selected in the view under it (spec 164 §8).
+            this.closePersonPage({ focus: false });
+            this.selectPersonFamily(personId, { ring: 1 }, 'person');
         } else if (key === 'gift') {
             // The guide opens over the page; the page stays under it.
             this.showGiftTree({ personId });
@@ -1478,22 +1553,29 @@ export const personPageMethods = uiModule({
         const saved = treeId ? TreeManager.getPersonPageExport(treeId) : undefined;
         // The contents "On this page" (round 3 §0.7): on unless switched off before.
         let toc = saved?.toc !== false;
-        const fileOpts = (groups: PersonPageGroups, privacy: PrivacyMode): PersonPageOptions => this.personPageOptions(personId, {
+        // "Fact reliability" (spec 167 §2): as chosen for this tree, else the Settings' default for outputs.
+        let reliability = saved?.reliability ?? SettingsManager.isOutputReliability();
+        const markOptions = this.outputMarkOptionsNow();
+        const fileOpts = (groups: PersonPageGroups, privacy: PrivacyMode, marks = reliability): PersonPageOptions => this.personPageOptions(personId, {
             mode: 'file', links: 'plain', groups, privacy, now, fontCss, open: new Set(), toc,
+            ...(marks ? { marks: { options: markOptions, mode: 'out' as const, legend: true } } : {}),
             // Every switch as the window shows it when saving: what is visible is what gets saved.
             toggles: personPageFileToggles(state?.current.toggles ?? { history: true, childEvents: true, kidPlaces: true }),
         });
         // The groups, their counts and the living people come from the full page.
         let fullProt = protectPersonPageTree(data, 'full', now);
-        const full = preparePersonPageData(data, fileOpts({ ...PERSON_PAGE_ALL_GROUPS }, 'full'), { ...ctx, protected: fullProt });
+        const full = preparePersonPageData(data, fileOpts({ ...PERSON_PAGE_ALL_GROUPS }, 'full', true), { ...ctx, protected: fullProt });
+        // The row only where the page has a mark to show (as a group with nothing is not offered).
+        const hasMarks = !!full.marks && (full.marks.person.size > 0 || full.marks.unions.size > 0);
         const shown = GROUP_ORDER.filter(g => full.counts[g] > 0);
         // The images "Attach images" adds, counted as the size line counts them (the portrait aside).
         const imageCount = full.counts.excerpts + full.counts.materials
             ? estimatePersonPageSize(full, fileOpts({ ...PERSON_PAGE_ALL_GROUPS }, 'full')).images : 0;
         const living = full.living.size > 0;
         const groups: PersonPageGroups = { ...PERSON_PAGE_ALL_GROUPS, ...(saved?.groups ?? {}) };
-        // Remembered for this tree (personPageExport), else the Settings' default (spec 151 §6, K1.3).
-        let privacy: PrivacyMode = personPageExportPrivacy(living, saved?.privacy, SettingsManager.getOutputPrivacy());
+        // Chosen for this tree, else the Settings' default (spec 151 §6, K1.3; spec 166 K1.5: as every output's dialog).
+        const start = defaultOutputPrivacy('personPage', treeId);
+        let privacy: PrivacyMode = personPageExportPrivacy(living, start.origin === 'tree' ? start.mode : undefined, SettingsManager.getOutputPrivacy());
         const shareOk = share && canShareFiles() && !isDesktop();
         const deviceShare = canShareFiles() && !isDesktop();
 
@@ -1505,7 +1587,12 @@ export const personPageMethods = uiModule({
                 <input type="checkbox" data-ppx-group="${g}"${groups[g] ? ' checked' : ''}>
                 <span class="ppx-check-label">${esc(X.group[g])}</span>
                 <span class="ppx-count">${full.counts[g]}</span>
-            </label>`).join('');
+            </label>`).join('') + (hasMarks ? `
+            <label class="ppx-check" data-ppx-row="reliability">
+                <input type="checkbox" data-ppx-group="reliability"${reliability ? ' checked' : ''}>
+                <span class="ppx-check-label">${esc(strings.outputReliability.label)}</span>
+                <span class="ppx-count"></span>
+            </label>` : '');
         // The protection of the living leads (after the file name, spec 151 §6): the block and the names it covers
         // stay in view at the dialog's first height; a page without living people says so in one sentence.
         const privacyHtml = `<div class="ppx-sec ppx-pv">${privacyBlockHtml({
@@ -1591,10 +1678,14 @@ export const personPageMethods = uiModule({
             overlay.querySelectorAll<HTMLButtonElement>('[data-ppx="save"], [data-ppx="share"]').forEach(b => { b.disabled = off; });
         };
         const remember = (): void => {
-            // A page without living people offers no choice: keep the one remembered before.
+            // A page without living people offers no choice: keep the one remembered before, never write one
+            // (a default written here would later stand over a stricter mode of Settings, spec 151 N11).
             if (treeId) TreeManager.setPersonPageExport(treeId, {
-                groups: { ...groups }, privacy: living ? privacy : saved?.privacy ?? PERSON_PAGE_DEFAULT_PRIVACY, toc,
+                groups: { ...groups }, toc, ...(hasMarks ? { reliability } : saved?.reliability !== undefined ? { reliability: saved.reliability } : {}),
+                ...(living ? { privacy, privacyChosen: true }
+                    : saved?.privacy ? { privacy: saved.privacy, ...(saved.privacyChosen ? { privacyChosen: true } : {}) } : {}),
             });
+            if (treeId && living) rememberOutputPrivacy('personPage', treeId, privacy);
         };
         const build = (): { html: string; name: string; title: string } | null => {
             if (!current || current.page.omitted) return null;
@@ -1663,6 +1754,7 @@ export const personPageMethods = uiModule({
             }
             const input = (e.target as HTMLElement).closest<HTMLInputElement>('[data-ppx-group]');
             if (!input) return;
+            if (input.dataset.ppxGroup === 'reliability') { reliability = input.checked; refresh(); return; }
             groups[input.dataset.ppxGroup as keyof PersonPageGroups] = input.checked;
             refresh();
         });

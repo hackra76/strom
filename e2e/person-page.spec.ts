@@ -185,7 +185,8 @@ test.describe('desktop', () => {
         await openPageFromMenu(page);
         const w = win(page);
         await w.locator('.pp-more').click();
-        await expect(w.locator('.pp-menu-item:visible')).toHaveText(['Edit person', 'Focus in tree', 'Give a family tree…']);
+        // The person's family on top (spec 164 §8): selected in the view the page came from.
+        await expect(w.locator('.pp-menu-item:visible')).toHaveText([/^Family\s*selects the family in the view the page came from\s*\d+$/, 'Edit person', 'Focus in tree', 'Give a family tree…']);
         await w.locator('[data-pp-menu="edit"]').click();
         const editor = page.locator('#person-modal');
         await expect(editor).toBeVisible();
@@ -201,7 +202,7 @@ test.describe('desktop', () => {
         await page.evaluate(() => window.Strom.UI.runPersonMenuAction('jan' as never, 'toggle-lock'));
         await openPageFromMenu(page);
         await w.locator('.pp-more').click();
-        await expect(w.locator('.pp-menu-item:visible')).toHaveText(['Focus in tree', 'Give a family tree…']);
+        await expect(w.locator('.pp-menu-item:visible')).toHaveText([/^Family/, 'Focus in tree', 'Give a family tree…']);
         await page.keyboard.press('Escape');
         await page.keyboard.press('Escape');
         await expect(w).toHaveCount(0);
@@ -211,7 +212,8 @@ test.describe('desktop', () => {
         await page.evaluate(() => { window.Strom.DataManager.isReadOnly = () => true; });
         await openPageFromMenu(page);
         await w.locator('.pp-more').click();
-        await expect(w.locator('.pp-menu-item:visible')).toHaveText(['Focus in tree']);
+        // Selecting the family changes no data: offered in a read-only view too.
+        await expect(w.locator('.pp-menu-item:visible')).toHaveText([/^Family/, 'Focus in tree']);
         // Focus in tree closes the window.
         await w.locator('[data-pp-menu="focus"]').click();
         await expect(w).toHaveCount(0);
@@ -387,6 +389,41 @@ test.describe('desktop', () => {
         await Promise.all([page.waitForEvent('download'), dlg.locator('[data-ppx="save"]').click()]);
         await w.locator('.pp-save').click();
         await expect(dlg.locator('input[name="ppx-privacy"][value="full"]')).toBeChecked();
+    });
+
+    test('privacy memory: a page without living people remembers no mode; a stricter Settings wins over an old unchosen Initials (spec 151 N11)', async ({ page }) => {
+        await openApp(page);
+        await seedFisek(page);
+        await page.evaluate(() => window.Strom.SettingsManager.setOutputPrivacy('anonymous'));
+        const memory = () => page.evaluate(() => window.Strom.TreeManager.getPersonPageExport(window.Strom.DataManager.getCurrentTreeId()!));
+        const dlg = page.locator('#person-page-export-modal');
+        // Vaclav's page has no living person: no choice offered, none remembered by saving it.
+        await page.evaluate(() => window.Strom.UI.showPersonPage('otec' as never));
+        await win(page).locator('.pp-save').click();
+        await expect(dlg).toBeVisible();
+        await expect(dlg.locator('input[name="ppx-privacy"]')).toHaveCount(0);
+        await Promise.all([page.waitForEvent('download'), dlg.locator('[data-ppx="save"]').click()]);
+        await expect.poll(memory).toBeTruthy();
+        expect((await memory())?.privacy).toBeUndefined();
+        // Rosa's page (Evelina living): the stricter Settings, not an Initials nobody chose.
+        await page.evaluate(() => window.Strom.UI.showPersonPage('rosa' as never));
+        await win(page).locator('.pp-save').click();
+        await expect(dlg.locator('input[name="ppx-privacy"][value="anonymous"]')).toBeChecked();
+        await page.keyboard.press('Escape');
+        await expect(dlg).toHaveCount(0);
+        // An entry of 3.35 (Initials written by a page without living people, not marked as chosen): Settings still win.
+        await page.evaluate(() => window.Strom.TreeManager.setPersonPageExport(window.Strom.DataManager.getCurrentTreeId()!, {
+            groups: { history: true, childEvents: true, excerpts: true, materials: true, pdf: true, sources: true, research: true }, privacy: 'initials',
+        }));
+        await win(page).locator('.pp-save').click();
+        await expect(dlg.locator('input[name="ppx-privacy"][value="anonymous"]')).toBeChecked();
+        await expect(dlg.locator('.ppx-pv .pv-origin')).toBeVisible();
+        // Initials chosen by hand with a living person on the page: remembered, and they win next time.
+        await dlg.locator('input[name="ppx-privacy"][value="initials"]').check();
+        await Promise.all([page.waitForEvent('download'), dlg.locator('[data-ppx="save"]').click()]);
+        expect(await memory()).toMatchObject({ privacy: 'initials', privacyChosen: true });
+        await win(page).locator('.pp-save').click();
+        await expect(dlg.locator('input[name="ppx-privacy"][value="initials"]')).toBeChecked();
     });
 
     test('a story in draft is on the page, marked as a draft, and in the file as the story', async ({ page }) => {
@@ -1745,7 +1782,7 @@ test.describe('a phone', () => {
         // Save and Print in ⋯ on a phone.
         await w.locator('.pp-more').click();
         // The window's protection first (Jan's granddaughter is living, spec 151 §5).
-        await expect(w.locator('.pp-menu-item:visible')).toHaveText(['Protecting living people · Initials ›', 'Save as HTML', 'Print', 'Edit person', 'Focus in tree', 'Give a family tree…']);
+        await expect(w.locator('.pp-menu-item:visible')).toHaveText(['Protecting living people · Initials ›', /^Family/, 'Save as HTML', 'Print', 'Edit person', 'Focus in tree', 'Give a family tree…']);
     });
 
     test('Ancestors (1031): the fan across the screen, 236 px (+ the band for ⛶), only ⛶, the tap line; a tap opens the ancestor', async ({ page }) => {
@@ -1840,7 +1877,7 @@ test.describe('a phone', () => {
         const rail = w.locator('.pp-rail');
         await expect(rail).toBeVisible();
         await expect(w.locator('.pp-ft')).toBeHidden();
-        await expect(rail.locator('.pp-rail-lab').first()).toHaveText('⚭ 2 February 1888, Capkov');
+        await expect(rail.locator('.pp-rail-lab').first()).toHaveText('⚭ 2 Feb 1888, Capkov');
         await expect(rail.locator('[data-pp-person="marie"]')).toBeVisible();
         await expect(rail.locator('[data-pp-person="petr"]')).toBeVisible();
         // A card is a 44 px target that opens the relative's page.

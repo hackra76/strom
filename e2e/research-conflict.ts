@@ -1,14 +1,16 @@
 import { expect, Locator, Page, Route } from '@playwright/test';
 import { openApp, card } from './helpers.js';
-import { BRIDGE, UUID, HEAD, NEW_HEAD, FakeBridge, fakeBridge, dropFile, poll } from './research-bridge.js';
+import { BRIDGE, UUID, HEAD, NEW_HEAD, FakeBridge, fakeBridge, fakeHere, dropFile, pairHere, poll } from './research-bridge.js';
 
 /**
  * A research tree whose conflicts the app can decide by a side, and its
- * bridge answering POST /conflict/<X…> by page.route — shared by the
- * research-conflict-* specs. Josef and Anna, their son Jan with a conflict of
- * his edit about his birth date (X0007); optionally a couple's conflict about
- * the wedding (X0009), a conflict of the sources about his death (X0010) and
- * conflicts about the name, its titles or the sex. Invented data only.
+ * bridge answering the decisions the app sends sealed as paired here
+ * (spec 174 U4: `device/conflict/<X…>` inside `POST /device/x`) — shared by
+ * the research-conflict-* specs. Josef and Anna, their son Jan with a
+ * conflict of his edit about his birth date (X0007); optionally a couple's
+ * conflict about the wedding (X0009), a conflict of the sources about his
+ * death (X0010) and conflicts about the name, its titles or the sex.
+ * Invented data only.
  */
 
 const cors = { 'access-control-allow-origin': '*' };
@@ -55,6 +57,10 @@ export interface Version {
     links?: string[];
     /** The research is an archive (its file says so). */
     archive?: boolean;
+    /** Jan's parents' family (default F0001, Josef and Anna's); another one comes with `records`. */
+    janFamily?: string;
+    /** More records of the file (people, families) before its sources. */
+    records?: string[];
 }
 
 /**
@@ -89,52 +95,100 @@ export function conflictGed(v: Version = {}): string {
         ...(v.archive ? ['1 _STROM_MODE archive'] : []), ...(v.headExtra ?? []), '1 CHAR UTF-8', '1 NOTE Fíškovi',
         '0 @P0001@ INDI', '1 NAME Josef /Fíšek/', '1 SEX M', '1 REFN P0001', '2 TYPE strom-research', '1 FAMS @F0001@', ...family,
         '0 @P0002@ INDI', '1 NAME Anna /Svobodová/', '1 SEX F', '1 REFN P0002', '2 TYPE strom-research', '1 FAMS @F0001@', ...family,
-        '0 @P0003@ INDI', `1 NAME ${v.janName ?? 'Jan /Fíšek/'}`, ...titles, `1 SEX ${v.janSex ?? 'M'}`, '1 REFN P0003', '2 TYPE strom-research', '1 FAMC @F0001@',
+        '0 @P0003@ INDI', `1 NAME ${v.janName ?? 'Jan /Fíšek/'}`, ...titles, `1 SEX ${v.janSex ?? 'M'}`, '1 REFN P0003', '2 TYPE strom-research', `1 FAMC @${v.janFamily ?? 'F0001'}@`,
         '1 BIRT', `2 DATE ${v.janBirth ?? '1865'}`, '2 PLAC Chlumy', ...(v.janBirthExtra ?? []),
         '1 DEAT', ...(v.janDeath === '' ? [] : [`2 DATE ${v.janDeath ?? '1932'}`]), ...(v.janDeathPlace ? [`2 PLAC ${v.janDeathPlace}`] : []),
         ...(v.janFacts ?? []),
         ...birth,
         ...(v.sourcesDeath ? ['1 _STROM_CONFLICT X0010', '2 TYPE DEAT', '2 STAT open', '2 VAL 1931', '3 SOUR @S0001@', '2 VAL 1932'] : []),
         ...(v.janConflicts ?? []),
-        '0 @F0001@ FAM', '1 HUSB @P0001@', '1 WIFE @P0002@', '1 CHIL @P0003@',
+        '0 @F0001@ FAM', '1 HUSB @P0001@', '1 WIFE @P0002@', ...((v.janFamily ?? 'F0001') === 'F0001' ? ['1 CHIL @P0003@'] : []),
         ...(v.wedding || v.weddingPlace ? ['1 MARR', ...(v.wedding ? [`2 DATE ${v.wedding}`] : []), ...(v.weddingPlace ? [`2 PLAC ${v.weddingPlace}`] : [])] : []),
+        ...(v.records ?? []),
         '0 @S0001@ SOUR', '1 TITL Oddací matrika Čáslav', '1 PAGE fol. 41', '1 REFN S0001', '1 TEXT Josef Fíšek a Anna', '1 _STROM_READ research',
         '0 TRLR',
     ].join('\n');
 }
 
 /**
- * The bridge's answers to POST /conflict/<X…>: queued per test (none queued: a 500); `then` makes the
- * research's new version as it answers; `abort`: no answer; `hold` keeps the next answer until released.
+ * The bridge's answers to a decision (`device/conflict/<X…>`, `device/hypothesis/<H…>`, `device/decide` sealed
+ * through `POST /device/x` as the app paired here; `POST /conflict/keep` of a decision that stands, spec 117, straight):
+ * queued per test (none queued: a 500); `then` makes the research's new version as it answers; `abort`: no answer;
+ * `hold` keeps the next answer until released. `asks`: each decision's id (`keep` for /conflict/keep) and body as the
+ * research got it; `unsealed`: any other request straight to the bridge's `/conflict/…`, `/hypothesis/…` or `…/decide`
+ * (the research has no such route: 404) — a decision that left the page unsealed.
  */
 export interface Reply { status: number; body?: unknown; then?: Version; abort?: boolean }
-export interface DecideRoute { asks: { id: string; body: unknown }[]; replies: Reply[]; hold: Promise<void> | null }
+/**
+ * The decisions the fake research got (`asks`) and its answers to them, first first (`replies`; `hold`: held until it
+ * settles). `removeDecided`: as the research does, a decided item leaves "What waits" (`bridge.waiting`) — one
+ * answered 200, or each item of a bulk answered `ok`; by default the items stay.
+ */
+export interface DecideRoute { asks: { id: string; body: unknown }[]; replies: Reply[]; hold: Promise<void> | null; unsealed: string[]; removeDecided?: boolean }
 
 export async function decideRoute(page: Page, bridge: FakeBridge | null): Promise<DecideRoute> {
-    const d: DecideRoute = { asks: [], replies: [], hold: null };
-    await page.route(`${BRIDGE}/conflict/**`, async (route: Route) => {
-        const req = route.request();
-        if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { ...cors, 'access-control-allow-methods': 'POST', 'access-control-allow-headers': '*' } });
-        d.asks.push({ id: decodeURIComponent(new URL(req.url()).pathname.split('/').pop() ?? ''), body: JSON.parse(req.postData() ?? 'null') });
+    const d: DecideRoute = { asks: [], replies: [], hold: null, unsealed: [] };
+    const answer = async (id: string, body: unknown): Promise<Reply> => {
+        d.asks.push({ id, body });
         if (d.hold) await d.hold;
         const reply = d.replies.shift() ?? { status: 500, body: { error: 'no reply queued' } };
-        if (reply.abort) return route.abort('connectionrefused');
+        if (reply.abort) return reply;
         if (reply.then && bridge) {
             bridge.head = reply.then.head ?? NEW_HEAD;
             bridge.treeGed = conflictGed(reply.then);
         }
+        if (d.removeDecided && bridge?.waiting && reply.status === 200) {
+            const results = (reply.body as { results?: { id: string; ok: boolean }[] } | undefined)?.results;
+            const decided = new Set(results ? results.filter(r => r.ok).map(r => r.id) : [id]);
+            bridge.waiting = bridge.waiting.filter(w => !decided.has((w as { id: string }).id));
+        }
+        return reply;
+    };
+    if (bridge && (bridge.features ?? []).includes('decide.here')) {
+        const here = (bridge.here ??= fakeHere());
+        here.onTunnel = async (ask) => {
+            const m = /^device\/(?:(conflict|hypothesis)\/([^/]+)|decide)$/.exec(ask.p);
+            if (!m || ask.m !== 'POST') return null;
+            const reply = await answer(m[2] ? decodeURIComponent(m[2]) : 'decide', ask.b ?? null);
+            return reply.abort ? { status: 0, abort: true } : { status: reply.status, body: reply.body ?? {} };
+        };
+    }
+    const escaped = BRIDGE.replace(/[.*+?^$()|[\]\\/]/g, m => `\\${m}`);
+    await page.route(new RegExp(`^${escaped}/(conflict|hypothesis|hypotheses|decide)(/|$|\\?)`), async (route: Route) => {
+        const req = route.request();
+        if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { ...cors, 'access-control-allow-methods': 'POST', 'access-control-allow-headers': '*' } });
+        const path = new URL(req.url()).pathname.split('/').slice(2).join('/');
+        if (path !== 'conflict/keep' || req.method() !== 'POST') {
+            // A bridge's own route (the hypotheses' `/hypotheses`) still goes to the fake bridge; any other is no route.
+            if (path === 'hypotheses') return route.fallback();
+            d.unsealed.push(`${req.method()} ${path}`);
+            return route.fulfill({ status: 404, headers: { ...cors, 'content-type': 'application/json' }, body: JSON.stringify({ error: 'Not found.', code: 'route.unknown' }) });
+        }
+        const reply = await answer('keep', JSON.parse(req.postData() ?? 'null'));
+        if (reply.abort) return route.abort('connectionrefused');
         return route.fulfill({ status: reply.status, headers: { ...cors, 'content-type': 'application/json' }, body: JSON.stringify(reply.body ?? {}) });
     });
     return d;
 }
+
+/** The features of a research whose conflicts the app decides by a side, sealed as paired here (spec 174 U4). */
+export const DECIDE_FEATURES = ['decide.here', 'decide.parents', 'decide.person', 'decide.note'];
 
 export interface SetupOpts {
     /** The research's file opened (default: Jan's birth conflict). */
     opened?: Version;
     /** What its bridge serves (default: the same version). */
     serving?: Version;
-    /** What its bridge says it can do (default: conflict.decide; none: decided by a link into the research). */
+    /**
+     * What its bridge says it can do (default: DECIDE_FEATURES; without `decide.here` an older research: decided by a
+     * link into the research).
+     */
     features?: string[];
+    /**
+     * The page paired here with the research (default: when its features say `decide.here`; false: not paired — the
+     * card offers the pairing, nothing is decided until then).
+     */
+    paired?: boolean;
     /** false: the bridge does not answer here (with no `conflict` link announced: not on this device). */
     bridge?: boolean;
     /** Its `accepts` (default: a research with an agent; `{ mode: 'archive', … }`: an archive). */
@@ -174,11 +228,12 @@ export async function setupConflict(page: Page, opts: SetupOpts = {}): Promise<{
     const serving = opts.serving ?? opened;
     const bridge = await fakeBridge(page, {
         treeGed: conflictGed({ ...serving, links: serving.links ?? opened.links, archive: serving.archive ?? opened.archive }),
-        head: serving.head ?? opened.head ?? HEAD, links: opened.links ?? LINKS, features: opts.features ?? ['conflict.decide'],
+        head: serving.head ?? opened.head ?? HEAD, links: opened.links ?? LINKS, features: opts.features ?? DECIDE_FEATURES,
         ...(opts.accepts ? { accepts: opts.accepts } : {}),
     });
     await poll(page);
     const decide = await decideRoute(page, bridge);
+    if (opts.paired ?? (bridge.features ?? []).includes('decide.here')) await pairHere(page);
     return { bridge, decide, treeId };
 }
 
@@ -218,6 +273,47 @@ export const tag = (page: Page, field = 'input-birthdate') => page.locator(`#per
 export const panel = (page: Page) => page.locator('#prc-panel');
 export const choice = (page: Page, which: 'user' | 'research') => panel(page).locator(`.prc-panel-row[data-side="${which}"] .prc-panel-choice`);
 export const activeId = (page: Page) => page.evaluate(() => document.activeElement?.id ?? '');
+
+export interface DecideOpts { id?: string; reason?: string; confirm?: boolean }
+
+/**
+ * Decide a side on a card (spec 174 U4 §1): paired here, two steps — the side's choice (a radio),
+ * the reason when given, then Send; deleting a person asks first (`confirm`: true confirms the dialog,
+ * false goes back). Other modes (a device's gateway, a link) keep one click on the side's button.
+ */
+export async function decideSide(page: Page, which: 'user' | 'research', opts: DecideOpts | string = {}): Promise<void> {
+    const o = typeof opts === 'string' ? { id: opts } : opts;
+    const id = o.id ?? 'X0007';
+    const pick = side(page, which, id).locator('.prc-choice');
+    if (!await pick.evaluate(el => el instanceof HTMLInputElement)) {
+        await pick.click();
+        return;
+    }
+    await pick.check();
+    if (o.reason !== undefined) await cardOf(page, id).locator('textarea[data-reason]').fill(o.reason);
+    await cardOf(page, id).locator('[data-send]').click();
+    if (o.confirm !== undefined) await answerConfirm(page, o.confirm);
+}
+
+/** The panel by the edit form's field: the side's choice, the reason when given, then Send (two steps when paired here). */
+export async function decidePanel(page: Page, which: 'user' | 'research', opts: Omit<DecideOpts, 'id'> = {}): Promise<void> {
+    const pick = choice(page, which);
+    if (!await pick.evaluate(el => el instanceof HTMLInputElement)) {
+        await pick.click();
+        return;
+    }
+    await pick.check();
+    if (opts.reason !== undefined) await panel(page).locator('textarea[data-reason]').fill(opts.reason!);
+    await panel(page).locator('[data-send]').click();
+    if (opts.confirm !== undefined) await answerConfirm(page, opts.confirm);
+}
+/** The app's confirmation dialog: confirmed or gone back. */
+export async function answerConfirm(page: Page, ok: boolean): Promise<void> {
+    const dialog = page.locator('#confirmation-modal');
+    await expect(dialog).toBeVisible();
+    await dialog.locator(ok ? '#confirm-ok-btn' : '#confirm-cancel-btn').click();
+    await expect(dialog).toBeHidden();
+}
 
 /** The tree as sent and written, its write left this conflict (X0007); the research moved on since. */
 export async function writtenWithConflict(page: Page, bridge: FakeBridge, treeId: string, v: Version = {}): Promise<void> {

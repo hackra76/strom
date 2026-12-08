@@ -64,8 +64,17 @@ const MONTH_NAMES: Record<string, number> = {
     dec: 12, december: 12,
 };
 
-function daysInMonth(year: number, month: number): number {
-    return new Date(year, month, 0).getDate();
+const MONTH_DAYS = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+
+/**
+ * Days of a month (1–12) as `new Date(year, month, 0).getDate()` gives them
+ * (years 0–99 read as 1900–1999), without a Date: parsed for every date of the
+ * tree at a render (spec 160 U2).
+ */
+export function daysInMonth(year: number, month: number): number {
+    if (month !== 2) return MONTH_DAYS[month - 1] ?? new Date(year, month, 0).getDate();
+    const y = year >= 0 && year <= 99 ? year + 1900 : year;
+    return (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0 ? 29 : 28;
 }
 
 /**
@@ -388,6 +397,88 @@ export function displayYear(value?: string): string {
     if (!d) return value ? value.split('-')[0] : '';
     if (d.end && d.end.year !== d.year) return `${d.year}–${d.end.year}`;
     return `${d.qualifier}${d.year}`;
+}
+
+/**
+ * A year to show, its uncertainty kept (displayYear: '1880', '~1880',
+ * '<1798', '1872–1875'), '' for a value that is no date: the one short form
+ * of a date wherever a year is shown (spec 166 C19); yearOf is for counting.
+ */
+export function shownYear(value?: string): string {
+    return parseFlexDate(value) ? displayYear(value) : '';
+}
+
+/**
+ * A life's years as the short places show them (spec 166 C19): '1824–1890',
+ * '~1880–1921', '* <1798' born only, '† 1890' died only, '' without either;
+ * a year that is a range itself spaces the dash between them ('1872–1875 –
+ * 1930').
+ */
+export function lifeYears(birth?: string, death?: string): string {
+    const b = shownYear(birth), d = shownYear(death);
+    if (b && d) return b.includes('–') || d.includes('–') ? `${b} – ${d}` : `${b}–${d}`;
+    if (b) return `* ${b}`;
+    if (d) return `† ${d}`;
+    return '';
+}
+
+/**
+ * The first and the last year of some records, each as shown (spec 166 C19):
+ * a bound keeps the uncertainty of the date it came from ('~1798', '<1850',
+ * '1802–1804'). The years are yearOf's (which records count is the caller's).
+ */
+export interface YearSpan {
+    from: number;
+    to: number;
+    /** The first year as shown; missing: the bare year. */
+    fromLabel?: string;
+    /** The last year as shown; missing: the bare year. */
+    toLabel?: string;
+}
+
+/**
+ * A span widened by one date (null: none yet); an undated value leaves it as
+ * it is. A bound says '~', '<' or '>' of its date; a range or a period counts
+ * by its start year ('1902..1944' a teacher's years: 1902), as a bound of a
+ * span is no span. Of two dates in the bound's year an exact one wins: '~1798'
+ * and '1798' make '1798'.
+ */
+export function widenYearSpan(span: YearSpan | null, value?: string): YearSpan | null {
+    const d = parseFlexDate(value);
+    if (!d) return span;
+    const year = d.year;
+    const label = d.end ? String(year) : displayYear(value);
+    const one: YearSpan = { from: year, to: year, fromLabel: label, toLabel: label };
+    return span ? joinYearSpans([span, one]) : one;
+}
+
+/** The span of some dates (widenYearSpan), null without a dated one. */
+export function yearSpanOf(values: Iterable<string | undefined>): YearSpan | null {
+    let span: YearSpan | null = null;
+    for (const v of values) span = widenYearSpan(span, v);
+    return span;
+}
+
+/** Spans joined: the earliest start and the latest end, each with its label (an exact one wins a tie). */
+export function joinYearSpans(spans: Iterable<YearSpan>): YearSpan | null {
+    let out: YearSpan | null = null;
+    for (const s of spans) {
+        const fl = s.fromLabel ?? String(s.from), tl = s.toLabel ?? String(s.to);
+        if (!out) { out = { from: s.from, to: s.to, fromLabel: fl, toLabel: tl }; continue; }
+        if (s.from < out.from || (s.from === out.from && fl === String(s.from))) { out.from = s.from; out.fromLabel = fl; }
+        if (s.to > out.to || (s.to === out.to && tl === String(s.to))) { out.to = s.to; out.toLabel = tl; }
+    }
+    return out;
+}
+
+/**
+ * A span as text: '~1798–2015', one year alone ('1850'), a bound that is a
+ * range itself spaced ('1802–1804 – 1850', as lifeYears).
+ */
+export function yearSpanText(span: YearSpan): string {
+    const a = span.fromLabel ?? String(span.from), b = span.toLabel ?? String(span.to);
+    if (a === b) return a;
+    return a.includes('–') || b.includes('–') ? `${a} – ${b}` : `${a}–${b}`;
 }
 
 /**

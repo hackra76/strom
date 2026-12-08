@@ -7,7 +7,8 @@
 
 import { PartnershipId, PersonId, StromData } from './types.js';
 import { giftCutIds, type GiftDepth } from './gift-tree.js';
-import { buildLineages, LineageIndex, otherFamilyRods, Rod, RodId, rodLabels, rods, selection, Selection, SelectionSpec } from './lineage.js';
+import { buildLineages, familySet, LineageIndex, otherFamilyRods, Rod, RodId, rodLabels, rods, selection, Selection, SelectionSpec, type FamilyAxes, type FamilyRing } from './lineage.js';
+import { familySpecOf, selectionPersonIds } from './view-selection.js';
 
 /** What goes into the book (§4.2). */
 export type BookSelectionSpec =
@@ -19,7 +20,11 @@ export type BookSelectionSpec =
     /** A person's family tree (spec 093 §10): the gift's cut of the person — told as chosen people. */
     | { kind: 'gift'; personId: PersonId; depth: GiftDepth; branches?: Record<PersonId, boolean> }
     /** A house (spec 030 §8): the town and the house as the tree writes them — the house's family across generations. */
-    | { kind: 'house'; place: string; house: string };
+    | { kind: 'house'; place: string; house: string }
+    /** A person's family (spec 164, spec 166 O7): the circle (or own axes) of the window's selection — told as chosen people. */
+    | { kind: 'family'; personId: PersonId; ring?: FamilyRing; axes?: FamilyAxes }
+    /** A list of people (spec 084/136, spec 166 C29): its people as the list holds them now — told as chosen people. */
+    | { kind: 'list'; listId: string };
 
 /** One chapter: a family (a union) of the line. */
 export interface BookChapter {
@@ -61,6 +66,14 @@ export interface BookModel {
     smallRods: Rod[];
     /** The people the book names (its index). */
     personIds: Set<PersonId>;
+    /**
+     * The chosen people no chapter tells, neither as one of the couple nor as a child (a book of chosen people:
+     * a list, a person's family or family tree, a house, spec 166 C29): their place is "Other people" after the
+     * chapters, by birth. Empty for the other choices.
+     */
+    otherIds: PersonId[];
+    /** The people the book is about, as its title page and estimate count them: the chosen ones, else everyone it names. */
+    toldIds: PersonId[];
     /** A member's generation within its lineage (1 = the root). */
     rodGeneration: (personId: PersonId) => number;
 }
@@ -114,6 +127,8 @@ export function lineageSpec(spec: BookSelectionSpec, index: LineageIndex): Selec
         case 'persons': return { kind: 'persons', personIds: spec.ids };
         case 'gift': return { kind: 'persons', personIds: [...giftCutIds(index, { recipients: [spec.personId], depth: spec.depth, branches: spec.branches ?? {} })] };
         case 'house': return { kind: 'house', place: spec.place, house: spec.house };
+        case 'family': return { kind: 'persons', personIds: [...familySet(index, familySpecOf({ kind: 'family', personId: spec.personId, ...(spec.ring !== undefined ? { ring: spec.ring } : {}), ...(spec.axes ? { axes: spec.axes } : {}) }))] };
+        case 'list': return { kind: 'persons', personIds: [...(selectionPersonIds(index.data, index, { kind: 'list', listId: spec.listId }) ?? [])] };
         default: return { kind: spec.kind, personId: spec.person, ...(typeof spec.generations === 'number' ? { generations: spec.generations } : {}) };
     }
 }
@@ -141,15 +156,18 @@ export interface BookTextTree {
  * made on the whole tree (a living person's ancestors are reached through
  * the person) and keeps only what `text.data` has (withoutLeftOut).
  */
-export function buildBookModel(data: StromData, spec: BookSelectionSpec, prebuilt?: LineageIndex, text?: BookTextTree): BookModel {
+export function buildBookModel(
+    data: StromData, spec: BookSelectionSpec, prebuilt?: LineageIndex, text?: BookTextTree, hidden?: ReadonlySet<PersonId>,
+): BookModel {
     if (text && (spec.kind === 'tree' || spec.kind === 'rods')) return buildBookModel(text.data, spec, text.index);
-    const model = buildWholeBookModel(data, spec, prebuilt);
+    const model = buildWholeBookModel(data, spec, prebuilt, hidden);
     return text ? withoutLeftOut(model, text) : model;
 }
 
-function buildWholeBookModel(data: StromData, spec: BookSelectionSpec, prebuilt?: LineageIndex): BookModel {
+/** `hidden`: the living the book protects; the lineages' names take nothing of theirs (rodLabels, spec 166 D-b). */
+function buildWholeBookModel(data: StromData, spec: BookSelectionSpec, prebuilt?: LineageIndex, hidden?: ReadonlySet<PersonId>): BookModel {
     const index = prebuilt && prebuilt.data === data ? prebuilt : buildLineages(data);
-    const labels = rodLabels(index);
+    const labels = rodLabels(index, hidden);
     const sel = selection(index, lineageSpec(spec, index));
     const chapters: BookChapter[] = [];
     const chapterOf = new Map<PartnershipId, BookChapter>();
@@ -214,11 +232,11 @@ function buildWholeBookModel(data: StromData, spec: BookSelectionSpec, prebuilt?
             const toldIds = new Set(told.map(r => r.id));
             smallRods = otherFamilyRods(index).filter(r => !toldIds.has(r.id) && r.realMemberCount > 0);
         }
-    } else if (spec.kind === 'persons' || spec.kind === 'gift' || spec.kind === 'house') {
-        // Chosen people (a person's family tree and a house too): the families of two chosen partners, oldest first.
+    } else if (isChosenBook(spec)) {
+        // Chosen people (a person's family tree, a person's family, a list and a house too): the families of two chosen partners, oldest first.
         const members = new Set(sel.memberIds);
-        // A person's family tree counts its generations from the oldest ancestors (spec 093 §10), a house from its oldest people.
-        const level = spec.kind === 'gift' ? giftLevels(data, spec.personId, members)
+        // A person's family tree and family count their generations from the oldest ancestors (spec 093 §10), a house from its oldest people.
+        const level = spec.kind === 'gift' || spec.kind === 'family' ? giftLevels(data, spec.personId, members)
             : spec.kind === 'house' ? houseLevels(data, sel.memberIds, members) : null;
         const top = level ? Math.min(0, ...level.values()) : 0;
         for (const uid of sel.familyIds) {
@@ -252,8 +270,29 @@ function buildWholeBookModel(data: StromData, spec: BookSelectionSpec, prebuilt?
     if (spec.kind !== 'tree' && spec.kind !== 'rods') for (const id of sel.memberIds) refs.personIds.add(id);
 
     return {
-        index, labels, spec, selection: sel, groups, chapters, chapterOf, ...refs, smallRods, rodGeneration,
+        index, labels, spec, selection: sel, groups, chapters, chapterOf, ...refs, ...chosenPlaces(data, spec, sel.memberIds, refs), smallRods, rodGeneration,
     };
+}
+
+/** A book of chosen people (persons, a list, a person's family or family tree, a house): its people are the chosen ones. */
+export function isChosenBook(spec: BookSelectionSpec): spec is Extract<BookSelectionSpec, { kind: 'persons' | 'gift' | 'house' | 'family' | 'list' }> {
+    return spec.kind === 'persons' || spec.kind === 'gift' || spec.kind === 'house' || spec.kind === 'family' || spec.kind === 'list';
+}
+
+/**
+ * Where the chosen people stand (spec 166 C29): every chosen person has a place in the book, as one of a
+ * chapter's couple, as a chapter's child, else among "Other people"; the book counts the chosen ones. Any other
+ * choice counts everyone it names and has no other people.
+ */
+function chosenPlaces(
+    data: StromData, spec: BookSelectionSpec, memberIds: readonly PersonId[],
+    refs: Pick<BookModel, 'ownChapters' | 'birthChapter' | 'personIds'>,
+): Pick<BookModel, 'otherIds' | 'toldIds'> {
+    const real = (id: PersonId): boolean => !!data.persons[id] && !data.persons[id].isPlaceholder;
+    if (!isChosenBook(spec)) return { otherIds: [], toldIds: [...refs.personIds].filter(real) };
+    const toldIds = memberIds.filter(real);
+    const otherIds = toldIds.filter(id => !refs.ownChapters.has(id) && !refs.birthChapter.has(id));
+    return { otherIds, toldIds };
 }
 
 /** Who is in which chapter: as one of the couple, as a child; the people the chapters name. */
@@ -309,6 +348,7 @@ function withoutLeftOut(model: BookModel, text: BookTextTree): BookModel {
         familyIds: sel.familyIds.filter(uid => !!t.partnerships[uid]),
     };
     return {
-        ...model, index: text.index, labels: rodLabels(text.index), selection, groups: [], chapters, chapterOf, ...refs, smallRods: [],
+        ...model, index: text.index, labels: rodLabels(text.index), selection, groups: [], chapters, chapterOf, ...refs,
+        ...chosenPlaces(t, model.spec, memberIds, refs), smallRods: [],
     };
 }

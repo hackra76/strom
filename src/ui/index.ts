@@ -72,6 +72,9 @@ import { dialogsMethods } from './dialogs.js';
 import { relationshipsPanelMethods } from './relationships-panel.js';
 import { marriageOrderDialogMethods } from './marriage-order-ui.js';
 import { searchMethods } from './search.js';
+import { fulltextRevealMethods } from './fulltext-reveal.js';
+import { fulltextResultsMethods } from './fulltext-results-ui.js';
+import { fulltextResearchMethods } from './fulltext-research-ui.js';
 import { importExportMethods, type AfterImportOptions } from './import-export.js';
 import { mergeUiMethods } from './merge-ui.js';
 import { mergeHistoryMethods } from './merge-history-ui.js';
@@ -95,8 +98,11 @@ import { storyCompareMethods } from './story-compare-ui.js';
 import { cardFieldsUiMethods } from './card-fields-ui.js';
 import { personResearchMethods } from './person-research-ui.js';
 import { conflictDecideMethods } from './conflict-decide-ui.js';
+import { conflictClaimsMethods } from './conflict-claims-ui.js';
+import { hypothesisDecideMethods } from './hypothesis-decide-ui.js';
 import { hypothesisWaitMethods } from './hypothesis-wait-ui.js';
 import { hypothesisWaitingMethods } from './hypothesis-waiting-ui.js';
+import { decideBulkMethods } from './decide-bulk-ui.js';
 import { conflictPanelMethods } from './conflict-panel-ui.js';
 import { researchAdoptMethods } from './research-adopt-ui.js';
 import { researchInstallMethods } from './research-install-ui.js';
@@ -107,6 +113,8 @@ import { materialsWindowMethods } from './materials-window.js';
 import { materialViewerMethods } from './material-viewer-ui.js';
 import { materialActionsMethods } from './material-actions-ui.js';
 import { materialSortMethods } from './material-sort-ui.js';
+import { agentTaskMethods } from './agent-task-ui.js';
+import { agentTaskChangesMethods } from './agent-task-changes-ui.js';
 import { materialDetailsMethods } from './material-details-ui.js';
 import { materialUsesMethods } from './material-uses-ui.js';
 import { materialAttachMethods } from './material-attach-ui.js';
@@ -136,6 +144,7 @@ import { readHistoryMethods } from './read-history-ui.js';
 import { evidenceUiMethods } from './evidence-ui.js';
 import { rodViewMethods } from './rod-view.js';
 import { selectionPickerMethods } from './selection-picker-ui.js';
+import { familyAxesDialogMethods } from './family-axes-dialog.js';
 import { mapScopeMethods } from './map-scope-ui.js';
 import { scopeSegMethods } from './scope-seg-ui.js';
 import { timelineScopeMethods } from './timeline-scope-ui.js';
@@ -149,6 +158,7 @@ import { cardSignalsUiMethods } from './card-signals-ui.js';
 import { researchOverviewMethods } from './research-overview-ui.js';
 import { liveSectionEditMethods } from './live-section-edit-ui.js';
 import { researchWaitingWriteMethods } from './research-waiting-write-ui.js';
+import { herePairMethods } from './here-pair-ui.js';
 import { waitingTaskMethods } from './waiting-task-ui.js';
 import { researchBrowserMethods } from './research-browser-ui.js';
 import { researchRemovedMethods } from './research-removed-ui.js';
@@ -167,6 +177,7 @@ import { researchEdgeUiMethods } from './research-edge-ui.js';
 import { viewLinksUiMethods } from './view-links-ui.js';
 import { viewLinksListMethods } from './view-links-list-ui.js';
 import { exportImageMethods } from './export-image-ui.js';
+import { viewPrintMethods } from './view-print-ui.js';
 import { bookUiMethods } from './book-ui.js';
 import { familyPagesMethods } from './family-pages-ui.js';
 import { bookRodsUiMethods } from './book-rods-ui.js';
@@ -231,6 +242,7 @@ import { verifyPersonMethods } from './verify-person-ui.js';
 import { duplicateVerdictsMethods } from './duplicate-verdicts-ui.js';
 import { historyManageMethods } from './history-manage-ui.js';
 import { historyDetailMethods } from './history-detail-ui.js';
+import { historyPickMethods } from './history-pick-ui.js';
 import { historyMapMethods } from './history-map-ui.js';
 import { historyPlaceMethods } from './history-place-ui.js';
 import { historyCardMethods } from './history-card-ui.js';
@@ -770,6 +782,18 @@ type SearchMethods = typeof searchMethods;
 export interface UIClass extends SearchMethods {}
 Object.assign(UIClass.prototype, searchMethods);
 
+type FulltextRevealMethods = typeof fulltextRevealMethods;
+export interface UIClass extends FulltextRevealMethods {}
+Object.assign(UIClass.prototype, fulltextRevealMethods);
+
+type FulltextResultsMethods = typeof fulltextResultsMethods;
+export interface UIClass extends FulltextResultsMethods {}
+Object.assign(UIClass.prototype, fulltextResultsMethods);
+
+type FulltextResearchMethods = typeof fulltextResearchMethods;
+export interface UIClass extends FulltextResearchMethods {}
+Object.assign(UIClass.prototype, fulltextResearchMethods);
+
 type ImportExportMethods = typeof importExportMethods;
 export interface UIClass extends ImportExportMethods {}
 Object.assign(UIClass.prototype, importExportMethods);
@@ -862,12 +886,23 @@ type ConflictDecideMethods = typeof conflictDecideMethods;
 export interface UIClass extends ConflictDecideMethods {}
 Object.assign(UIClass.prototype, conflictDecideMethods);
 
+type ConflictClaimsMethods = typeof conflictClaimsMethods;
+export interface UIClass extends ConflictClaimsMethods {}
+Object.assign(UIClass.prototype, conflictClaimsMethods);
+
+type HypothesisDecideMethods = typeof hypothesisDecideMethods;
+export interface UIClass extends HypothesisDecideMethods {}
+Object.assign(UIClass.prototype, hypothesisDecideMethods);
+
 type HypothesisWaitMethods = typeof hypothesisWaitMethods;
 export interface UIClass extends HypothesisWaitMethods {}
 Object.assign(UIClass.prototype, hypothesisWaitMethods);
 type HypothesisWaitingMethods = typeof hypothesisWaitingMethods;
 export interface UIClass extends HypothesisWaitingMethods {}
 Object.assign(UIClass.prototype, hypothesisWaitingMethods);
+type DecideBulkMethods = typeof decideBulkMethods;
+export interface UIClass extends DecideBulkMethods {}
+Object.assign(UIClass.prototype, decideBulkMethods);
 
 type ConflictPanelMethods = typeof conflictPanelMethods;
 export interface UIClass extends ConflictPanelMethods {}
@@ -908,6 +943,14 @@ Object.assign(UIClass.prototype, materialActionsMethods);
 type MaterialSortMethods = typeof materialSortMethods;
 export interface UIClass extends MaterialSortMethods {}
 Object.assign(UIClass.prototype, materialSortMethods);
+
+type AgentTaskMethods = typeof agentTaskMethods;
+export interface UIClass extends AgentTaskMethods {}
+Object.assign(UIClass.prototype, agentTaskMethods);
+
+type AgentTaskChangesMethods = typeof agentTaskChangesMethods;
+export interface UIClass extends AgentTaskChangesMethods {}
+Object.assign(UIClass.prototype, agentTaskChangesMethods);
 
 type MaterialDetailsMethods = typeof materialDetailsMethods;
 export interface UIClass extends MaterialDetailsMethods {}
@@ -1035,6 +1078,10 @@ type HistoryDetailMethods = typeof historyDetailMethods;
 export interface UIClass extends HistoryDetailMethods {}
 Object.assign(UIClass.prototype, historyDetailMethods);
 
+type HistoryPickMethods = typeof historyPickMethods;
+export interface UIClass extends HistoryPickMethods {}
+Object.assign(UIClass.prototype, historyPickMethods);
+
 type HistoryMapMethods = typeof historyMapMethods;
 export interface UIClass extends HistoryMapMethods {}
 Object.assign(UIClass.prototype, historyMapMethods);
@@ -1071,6 +1118,9 @@ Object.assign(UIClass.prototype, rodViewMethods);
 type SelectionPickerMethods = typeof selectionPickerMethods;
 export interface UIClass extends SelectionPickerMethods {}
 Object.assign(UIClass.prototype, selectionPickerMethods);
+type FamilyAxesDialogMethods = typeof familyAxesDialogMethods;
+export interface UIClass extends FamilyAxesDialogMethods {}
+Object.assign(UIClass.prototype, familyAxesDialogMethods);
 type MapScopeMethods = typeof mapScopeMethods;
 export interface UIClass extends MapScopeMethods {}
 Object.assign(UIClass.prototype, mapScopeMethods);
@@ -1114,6 +1164,10 @@ Object.assign(UIClass.prototype, liveSectionEditMethods);
 type ResearchWaitingWriteMethods = typeof researchWaitingWriteMethods;
 export interface UIClass extends ResearchWaitingWriteMethods {}
 Object.assign(UIClass.prototype, researchWaitingWriteMethods);
+
+type HerePairMethods = typeof herePairMethods;
+export interface UIClass extends HerePairMethods {}
+Object.assign(UIClass.prototype, herePairMethods);
 
 type WaitingTaskMethods = typeof waitingTaskMethods;
 export interface UIClass extends WaitingTaskMethods {}
@@ -1186,6 +1240,10 @@ Object.assign(UIClass.prototype, viewLinksListMethods);
 type ExportImageMethods = typeof exportImageMethods;
 export interface UIClass extends ExportImageMethods {}
 Object.assign(UIClass.prototype, exportImageMethods);
+
+type ViewPrintMethods = typeof viewPrintMethods;
+export interface UIClass extends ViewPrintMethods {}
+Object.assign(UIClass.prototype, viewPrintMethods);
 
 type BookUiMethods = typeof bookUiMethods;
 export interface UIClass extends BookUiMethods {}

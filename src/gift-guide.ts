@@ -21,6 +21,7 @@ import { shownName } from './person-name.js';
 import { computeFamilyStats } from './stats.js';
 import { findRelationship } from './kinship.js';
 import { yearOf } from './dates.js';
+import { marriagesLatestFirst } from './marriage-order.js';
 
 type StorageLike = Pick<Storage, 'getItem' | 'setItem'>;
 
@@ -57,12 +58,17 @@ export function giftHasFamily(data: StromData, id: PersonId | null | undefined):
         });
 }
 
-/** The partner a couple's second person is suggested from: the person's last partner in the tree (§7), or null. */
+/**
+ * The partner a couple's second person is suggested from: the person's last
+ * partner in the tree (§7) — the last marriage (marriagesLatestFirst, spec
+ * 152: set by hand, else by dates), then the other unions from the last in
+ * the data — or null.
+ */
 export function giftSuggestedPartner(data: StromData, id: PersonId): PersonId | null {
     const p = data.persons[id];
     if (!p) return null;
-    for (let i = p.partnerships.length - 1; i >= 0; i--) {
-        const u = data.partnerships[p.partnerships[i]];
+    for (const uid of [...marriagesLatestFirst(data, id), ...[...p.partnerships].reverse()]) {
+        const u = data.partnerships[uid];
         const other = u ? (u.person1Id === id ? u.person2Id : u.person1Id) : null;
         if (other && data.persons[other] && !data.persons[other].isPlaceholder) return other;
     }
@@ -92,6 +98,8 @@ export interface GiftStartOptions {
     storage?: StorageLike | null;
     /** The mode the other living start with when nothing is remembered: Settings' default of the outputs (spec 151 S11.3). */
     othersDefault?: PrivacyMode;
+    /** Each fact's reliability when nothing is remembered for it: Settings › Outputs (spec 167 §4, isOutputReliability). */
+    reliabilityDefault?: boolean;
 }
 
 /**
@@ -124,12 +132,14 @@ export function giftGuideStart(o: GiftStartOptions): GiftState {
             cut: { ...memory.settings.cut, recipients: [...chosen] },
             letter: { ...memory.settings.letter, date: giftIsoDate(o.now) },
         };
+        if (settings.reliability === undefined && o.reliabilityDefault !== undefined) settings.reliability = o.reliabilityDefault;
         const done = new Set<number>();
         for (let i = 1; i <= GIFT_GUIDE_STEPS; i++) done.add(i);
         return { treeId: o.treeId, mode: o.mode, recipients: [...o.recipients], settings, step: 1, done, memory };
     }
     const settings = defaultGiftSettings(chosen, giftDefaultLetter(o.data, chosen, o.lang, o.signature, o.now));
     if (o.othersDefault) settings.privacy.others = o.othersDefault;
+    if (o.reliabilityDefault !== undefined) settings.reliability = o.reliabilityDefault;
     return { treeId: o.treeId, mode: o.mode, recipients: [...o.recipients], settings, step: 1, done: new Set(), memory: null };
 }
 
@@ -360,7 +370,7 @@ export function giftCoverPreviewHtml(
 ): string {
     const year = o.now.getFullYear();
     const data = giftProtectedData(source, settings.cut, settings.privacy, {
-        photos: settings.photos, currentYear: year, ...(settings.houseLocations === false ? { houseLocations: false } : {}),
+        photos: settings.photos, currentYear: year, lang: settings.letter.lang, ...(settings.houseLocations === false ? { houseLocations: false } : {}),
     });
     const lang = settings.letter.lang;
     const recipients = settings.cut.recipients.filter(id => !!data.persons[id]);

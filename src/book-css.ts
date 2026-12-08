@@ -54,6 +54,24 @@ a { color: inherit; }
 .book-toc-no { display: inline-block; min-width: 2.2em; color: #8a5528; font-variant-numeric: tabular-nums; }
 .book-toc-sub { font-size: 10.5pt; color: #4a4438; }
 
+/* The ancestor fan's page (spec 169 §2): heading, counts, the half fan, the legend of the family lines */
+.book-fan h2 { font-size: 22.5pt; margin-bottom: 4px; overflow-wrap: anywhere; }
+.book-fan-meta { font: 10pt/1.45 ${SANS}; color: var(--text-faint); margin: 0 0 12px; }
+.book-fan-fig { position: relative; margin: 0; break-inside: avoid; }
+.book-fan-fig svg { display: block; width: 100%; height: auto; }
+.book-fan-legend { display: flex; flex-direction: column; gap: 3px; margin-top: 10px; font: 8.5pt/1.35 ${SANS}; color: var(--text-faint); break-inside: avoid; }
+.book-fan-lg-part { display: flex; align-items: baseline; gap: 2px 10px; min-width: 0; }
+.book-fan-lg-h { flex: 0 0 auto; min-width: 88px; }
+.book-fan-lg-items { display: flex; flex-wrap: wrap; gap: 2px 14px; min-width: 0; margin: 0; padding: 0; list-style: none; }
+.book-fan-lg-i { display: inline-flex; align-items: center; gap: 5px; color: var(--text-light); }
+.book-fan-sw { flex: 0 0 auto; width: 10px; height: 10px; border-radius: var(--r-tag, 3px); border: 1px solid rgba(0, 0, 0, 0.18); background: var(--sw, transparent);
+    -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+.book-fan-sw--pat { border: 0; background: none; overflow: hidden; }
+.book-fan-sw--pat svg { display: block; width: 10px; height: 10px; }
+.book-fan--serif .book-fan-legend { font-family: 'Strom Serif', Georgia, serif; }
+.book-fan-tap { display: none; margin: 8px 0 0; font: 13px/1.45 ${SANS}; color: var(--text-faint); }
+.book-fan-zoom, .book-fan-hint { display: none; }
+
 /* A lineage */
 .book-rod { break-before: page; }
 .book-kicker { font: 600 10pt ${SANS}; letter-spacing: .14em; text-transform: uppercase; color: #8a5528; }
@@ -97,12 +115,38 @@ a { color: inherit; }
 .book-person h3 .book-years { font-weight: 400; color: #4a4438; }
 .book-person h3 .book-from { font-weight: 400; font-size: 11pt; color: #5c5546; }
 .book-person .book-grid { margin-top: 6px; }
+.book-aka { margin: 0 0 4px; font-size: 10.5pt; color: #5c5546; overflow-wrap: anywhere; }
 .book-person-see { color: #4a4438; font-size: 11pt; }
 .book-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 0 24px; }
 .book-mark { font: 10pt ${SANS}; color: #5c5546; margin-left: 6px; white-space: nowrap; }
 .book-dot { display: inline-block; width: 0.62em; height: 0.62em; margin-right: 0.3em; border: 1px solid currentColor; border-radius: 50%; box-sizing: border-box; vertical-align: 0.02em; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
 .book-dot-full { background: currentColor; }
 .book-dot-half { background: linear-gradient(90deg, currentColor 50%, transparent 50%); }
+/* The facts' reliability marks (spec 167 §3): a pill in the book's colours, its dots drawn as .book-dot; black and white in print. */
+.book .fact-status { display: inline-flex; align-items: center; gap: .3em; box-sizing: border-box; height: 1.55em; margin-left: 6px; padding: 0 .5em;
+    font: 600 7.5pt/1 ${SANS}; color: #5c5546; background: transparent;
+    border: 1px solid #b8ae99; border-radius: 3px; vertical-align: .12em; white-space: nowrap; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+.book .fact-status-human { border-color: #5c5546; color: #2b2822; }
+.book .fact-status-import { border-style: dashed; border-color: #5c5546; }
+.book .fact-status-none { border-style: dotted; border-color: #746c5c; }
+.book .fact-status .fs-check { font-size: 1.15em; line-height: 1; }
+.book .fact-status .fs-dots { display: inline-flex; gap: .2em; }
+.book .fact-status .fs-dots i { display: block; width: .8em; height: .8em; box-sizing: border-box; border: 1px solid currentColor; border-radius: 50%; }
+.book .fact-status .fs-dots i.on { background: currentColor; }
+.book .book-mark { margin-left: 8px; }
+.book-nw { white-space: nowrap; }
+.book-howto h2 { font-size: 22.5pt; margin-bottom: 14px; }
+.book-howto h3 { font-size: 13pt; margin: 22px 0 6px; }
+.book-howto p { font-size: 11pt; line-height: 1.55; }
+.book-legend { list-style: none; margin: 8px 0 0; padding: 0; display: grid; grid-template-columns: max-content 1fr; gap: 6px 14px; align-items: center; font-size: 10.5pt; break-inside: avoid; }
+.book-legend .fact-status, .book-legend .book-mark { margin-left: 0; justify-self: start; }
+.book-legend dt, .book-legend dd { margin: 0; }
+.book-legend dd { color: #4a4438; }
+.book-proof { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 10.5pt; break-inside: avoid; }
+.book-proof th { text-align: left; font: 600 9pt/1.3 ${SANS}; color: #5c5546; padding: 4px 8px 4px 0; border-bottom: 1px solid #b8ae99; }
+.book-proof td { padding: 5px 8px 5px 0; border-bottom: 1px solid #e6dfd0; vertical-align: middle; }
+.book-proof .r { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.book-proof .fact-status { margin-left: 0; }
 .book-story { margin-top: 10px; text-align: justify; hyphens: auto; }
 .book-story h4 { font-size: 12pt; margin: 8px 0 4px; }
 .book-story h4 .book-story-title { font-weight: 400; font-style: italic; color: #4a4438; }
@@ -126,6 +170,23 @@ a { color: inherit; }
 .book-clip { break-inside: avoid; margin: 8px 0; }
 .book-clip img { display: block; max-width: 100%; max-height: 60mm; object-fit: contain; }
 .book-clip figcaption { font-size: 9.5pt; color: #4a4438; margin-top: 3px; }
+/* The person's own images and documents (spec 166 C33): a grid of three, a tile never split over two pages */
+.book-mats-block { margin-top: 10px; }
+.book-mats-block .book-sub { break-after: avoid; page-break-after: avoid; }
+.book-mats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 6px; align-items: start; }
+.book-mat { margin: 0; break-inside: avoid; page-break-inside: avoid; min-width: 0; }
+.book-mat--wide { grid-column: span 2; }
+.book-mat img { display: block; max-width: 100%; max-height: 60mm; object-fit: contain; border-radius: 2px; }
+.book-mat figcaption { font-size: 9.5pt; color: #4a4438; margin-top: 3px; overflow-wrap: anywhere; }
+.book-mat .pp-gal-kind { display: block; font: 600 8pt ${SANS}; letter-spacing: .04em; text-transform: uppercase; color: #8a5528; }
+.book-mat .pp-gal-cap { display: block; }
+.book-mat .pp-gal-sub { display: block; color: #5c5546; font-size: 9pt; }
+.book-docs { list-style: none; margin: 6px 0 0; padding: 0; font-size: 10.5pt; }
+.book-doc { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; margin: 0 0 3px; break-inside: avoid; page-break-inside: avoid; overflow-wrap: anywhere; min-width: 0; }
+.book-doc-ic { font: 700 7.5pt ${SANS}; color: #fff; background: #8a5528; border-radius: 2px; padding: 1px 4px; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+.book-doc-name { min-width: 0; }
+.book-doc-meta { color: #5c5546; font-size: 9.5pt; }
+.book-pair .book-mats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .book-photo { width: 34mm; float: right; margin: 0 0 6px 12px; border-radius: 4px; }
 /* The couple's photo (spec 107 §8): the column's width above the couple's events. */
 .book-photo--couple { width: auto; float: none; margin: 4mm 0; break-inside: avoid; page-break-inside: avoid; }
@@ -152,11 +213,14 @@ a { color: inherit; }
 .pp-row--hist { color: #6a5a3f; }
 .pp-row--hist .pp-m { color: #6a5a3f; }
 .pp-hist-text { margin: 0; font-size: 10.5pt; }
+.pp-hist-none { margin: 4pt 0 0; font-size: 9.5pt; color: #6a5a3f; }
 .pp-fig { margin: 6px 0; }
 .pp-fig img { display: block; max-width: 100%; max-height: 60mm; object-fit: contain; }
 .pp-fig figcaption { font-size: 9.5pt; color: #4a4438; }
 .pp-link { all: unset; }
 .pp-more-kids { color: #4a4438; }
+/* The relation to the person in the timeline's rows (spec 164 §12): the notes' muted colour. */
+.ev-rel { color: #4a4438; font-weight: 400; }
 ${PERSON_PAGE_CHART_CSS}
 .pp-chart { font-family: ${SANS}; }
 /* The chart's legend: its items apart (the app's page spaces them under .pp, which the book has not). */
@@ -271,15 +335,24 @@ ${STORY_COMPARE_CSS}
     .book-lineage-text { padding-left: calc(var(--lv, 0) * 12px) !important; }
     .book-pair { grid-template-columns: minmax(0, 1fr); }
     .book-clips { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .book-mats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .book-mat--wide { grid-column: 1 / -1; }
     .book-index, .book-sources.is-long { column-count: 1; }
     .book-house-person, .book-house-history { padding-left: 6px; margin-left: 0; }
     .book-house-rows { grid-template-columns: 64px minmax(0, 1fr); gap: 1px 8px; }
     .pp-row { grid-template-columns: 52px 18px minmax(0, 1fr); }
+    .book-howto h2 { font-size: 22px; }
+    .book-legend { gap: 6px 10px; }
+    .book-proof th, .book-proof td { padding-right: 6px; }
 }
 @media (max-width: 1024px) and (max-height: 500px) and (orientation: landscape) { .book-title-page { min-height: auto; padding: 24px 0; } }
 
 @page { size: A4; margin: 20mm 22mm 22mm; @bottom-center { content: counter(page); font: 10pt 'Strom Serif', Georgia, serif; color: #5c5546; } }
 @page front { @bottom-center { content: none; } @top-left { content: none; } }
+/* The fan's page turned (spec 169 §3, D2): A4 landscape in the middle of the portrait book; a browser without named
+   pages prints the same section on a portrait page, the fan scaled to the type area's width. */
+.book-fan { page: fan; }
+@page fan { size: A4 landscape; margin: 16mm 22mm 16mm; @bottom-center { content: counter(page); font: 10pt 'Strom Serif', Georgia, serif; color: #5c5546; } }
 @media print {
     body { background: #fff; font-size: 12pt; }
     .book { max-width: none; }
@@ -290,6 +363,12 @@ ${STORY_COMPARE_CSS}
     a { text-decoration: none; }
     .book-source-scan a[data-print]::after { content: attr(data-print); }
     .book-source-scan a[data-print] span { display: none; }
+    .book-fan { break-inside: avoid; }
+    .book-fan h2 { font-size: 18pt; break-after: avoid; }
+    .book-fan-meta { margin-bottom: 4mm; break-after: avoid; }
+    .book-fan-fig svg { max-height: 146mm; }
+    .book-fan-zoom, .book-fan-hint, .book-fan-tap { display: none !important; }
+    .book-fan a { pointer-events: none; }
 }
 
 /* The selection indicator (src/ui/sel-css.ts), last: the story comparison's tabs */

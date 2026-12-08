@@ -753,6 +753,11 @@ export const appModeMethods = uiModule({
         SettingsManager.setOutputHouseLocation(value !== 'hide');
     },
 
+    /** Settings → Data → Fact reliability in outputs (spec 167 §4): the outputs' switch "Fact reliability" starts from it. */
+    setOutputReliability(on: boolean): void {
+        SettingsManager.setOutputReliability(on);
+    },
+
     /** Settings → Data → Protecting living people in outputs (spec 151 §10): the mode the outputs start with. */
     setOutputPrivacy(value: string): void {
         if ((PRIVACY_ORDER as readonly string[]).includes(value)) SettingsManager.setOutputPrivacy(value as PrivacyMode);
@@ -800,6 +805,8 @@ export const appModeMethods = uiModule({
     /** Titles of the name on cards and in lists: the view is drawn again (card names, their widths). */
     toggleShowTitles(enabled: boolean): Promise<void> {
         SettingsManager.setShowTitles(enabled);
+        // The later choice wins over an author's default (spec 166 C23).
+        DataManager.dropAuthorNames('titlesShown');
         return redrawUnderOverlay(() => TreeRenderer.renderAsync());
     },
 
@@ -812,6 +819,8 @@ export const appModeMethods = uiModule({
     /** Settings > Surname display: redraw everything that shows names. */
     setSurnameDisplay(display: SurnameDisplay): Promise<void> {
         SettingsManager.setSurnameDisplay(display);
+        // The later choice wins over an author's default (spec 166 C23).
+        DataManager.dropAuthorNames('surnameDisplay');
         this.syncSurnameDisplaySetting();
         const drawn = redrawUnderOverlay(() => TreeRenderer.renderAsync());
         this.refreshSearch();

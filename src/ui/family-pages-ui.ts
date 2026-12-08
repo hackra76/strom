@@ -24,14 +24,26 @@ import { strings, getCurrentLanguage } from '../strings.js';
 import { HouseId, PartnershipId, PersonId, StromData } from '../types.js';
 import { BookSelectionSpec } from '../book-options.js';
 import { PAGE_SET_SPLIT_BYTES, PageSet, PageSetOptions, SetPage, buildPageSet, pageSetFileName, pageSetImages, pageSetLivingNames } from '../family-pages.js';
+import { citationMainShown } from '../citation-gates.js';
 import type { PrivacyMode } from '../privacy.js';
-import { loadBookMemory, type StorageLike } from '../book-memory.js';
+import type { OutputMarkOptions } from '../reliability.js';
+import type { StorageLike } from '../book-memory.js';
+import { defaultOutputPrivacy } from '../output-privacy-default.js';
 import { SettingsManager } from '../settings.js';
 import { webPictureEmbedder } from '../web-pictures.js';
 import { ZipBlobSink, ZipWriter } from '../zip.js';
 import { spoolFor, type SpoolFile } from '../spool.js';
 import { imageFileBytes, standInImage, textBlobWithImages, treeWithPoolStandIns } from '../image-standin.js';
-import { buildPageSetFilesAsync, buildPageSetHtmlAsync, forgetRenderedPage, pageSetZipName, pageSetRenderedPages, renderPage, renderPageBar, renderPageSearch } from '../family-pages-html.js';
+import {
+    buildPageSetFilesAsync, buildPageSetHtmlAsync, forgetRenderedPage, pageSetAncestorsFan, pageSetAncestorsFanSvg, pageSetAncestorsFanTarget, pageSetZipName,
+    pageSetRenderedPages, renderPage, renderPageBar, renderPageSearch,
+} from '../family-pages-html.js';
+import { FanZoom, fanZoomModifier } from '../fan-zoom.js';
+import { fanNameZoomPpu, fanScreenSizes, fanYears } from '../fan-labels.js';
+import { openFanContextMenu, coarsePointer, type FanContextMenu } from './fan-menu.js';
+import { findRelationship } from '../kinship.js';
+import { shownNameFull } from '../person-name.js';
+import { isMobile } from '../breakpoints.js';
 import { protectedHouseIndex } from '../person-page.js';
 import { loadBookHouseResearch } from '../book-house-research.js';
 import type { HouseResearch } from '../house-bridge.js';
@@ -54,6 +66,7 @@ import { pageSetImageIds } from '../page-images.js';
 import { poolImagesChars, treeImageChars } from '../memory-limit.js';
 import { forEachImagePlace } from '../image-intern.js';
 import { treeWithStandIns, withFamilyPageImages } from './family-pages-images.js';
+import { reliabilityMarksOn } from './person-reliability-ui.js';
 
 /**
  * A page of a set in the window: the set by its selection, the page by its
@@ -101,11 +114,24 @@ let historyOf: () => SetHistory = () => null;
 const payloadIds = new WeakMap<object, number>();
 let payloadNo = 0;
 
-function bindHistory(ui: { personPageHistory?: (id: PersonId) => { payload: HistoryPayload; env: PersonHistoryEnv } | undefined }): void {
+function bindHistory(ui: {
+    personPageHistory?: (id: PersonId) => { payload: HistoryPayload; env: PersonHistoryEnv } | undefined;
+    outputMarkOptionsNow?: () => OutputMarkOptions;
+}): void {
     historyOf = () => {
         const first = Object.keys(DataManager.getData().persons)[0] as PersonId | undefined;
         return (first && ui.personPageHistory?.(first)) || null;
     };
+    // The window is the app's: its person pages mark the facts as the person page's window does (spec 167 §3).
+    marksOf = () => reliabilityMarksOn() && ui.outputMarkOptionsNow ? ui.outputMarkOptionsNow() : null;
+}
+
+/** The window's facts' marks now (null: off, Settings › the person card's reliability, or no app bound). */
+let marksOf: () => OutputMarkOptions | null = () => null;
+
+/** The marks' part of the cache key: off, or what decides the steps. */
+function marksKey(m: OutputMarkOptions | null): string {
+    return m ? `m${+m.researchTree}${+m.originFeature}${+!!m.treeOriginWord}${+m.treeHasSources}` : '';
 }
 
 /** The history's part of the cache key: the payload's identity, the kinds shown, the queued hidings. */
@@ -118,7 +144,8 @@ function historyKey(h: SetHistory): string {
 
 /**
  * The window's protection of the living (spec 151 §5, B3): prefilled from the
- * tree's book and pages (`strom.book.{treeId}`), else the Settings' default;
+ * mode chosen for the tree's book and pages (defaultOutputPrivacy, spec 166
+ * K1.5), else the Settings' default;
  * a change in the window's bar is the window's alone (never written there).
  * The window and its print show the pages under it.
  */
@@ -126,8 +153,7 @@ let winPrivacy: PrivacyMode = 'initials';
 
 /** The mode a new window starts with, and where it came from. */
 export function windowPagesPrivacyPreset(storage: StorageLike | null, treeId: string | null): { mode: PrivacyMode; origin: 'tree' | 'settings' } {
-    const kept = loadBookMemory(storage, treeId)?.privacy;
-    return kept ? { mode: kept, origin: 'tree' } : { mode: SettingsManager.getOutputPrivacy(), origin: 'settings' };
+    return defaultOutputPrivacy('familyPages', treeId, storage);
 }
 
 /** The window's mode (the person page window sets it before it draws a set's page). */
@@ -149,7 +175,7 @@ export function windowSetLiving(set: PageSet): number {
  * the lines' timelines; kept until the tree changes.
  */
 export function windowSetCacheKey(spec: BookSelectionSpec, privacy: PrivacyMode = winPrivacy, history: SetHistory = historyOf()): string {
-    return `${DataManager.getCurrentTreeId() ?? ''}|${getCurrentLanguage()}|${privacy}|${JSON.stringify(spec)}|${historyKey(history)}`;
+    return `${DataManager.getCurrentTreeId() ?? ''}|${getCurrentLanguage()}|${privacy}|${JSON.stringify(spec)}|${historyKey(history)}|${marksKey(marksOf())}`;
 }
 const cacheKey = (spec: BookSelectionSpec, history?: SetHistory): string => windowSetCacheKey(spec, windowMode(), history);
 
@@ -220,9 +246,14 @@ export function windowPageSet(spec: BookSelectionSpec): PageSet {
     const data = DataManager.getData();
     const shown = imageLoads.view(data);
     // Pooled images as stand-ins: a page drawn gets the images it shows put in (family-pages-images.ts).
+    const marks = marksOf();
     const set = buildPageSet(treeWithStandIns(shown), spec, {
         lang: getCurrentLanguage(), privacy: winPrivacy, families: 'pages', timelines: true, history, houseResearch: winHouses.research,
+        // Each fact's mark and the key on the introduction, as the person page's window has them (spec 167 §3).
+        ...(marks ? { groups: { reliability: true }, marks } : {}),
         ...(shown !== data ? { imageWait: pageImageWait } : {}),
+        // A fact's main citation ★ as the person page has it (spec 166 B-N5).
+        ...(citationMainShown() ? { citationMain: true } : {}),
     }, { treeName: treeName() });
     if (shown !== data) waitingSets.add(set);
     cache.set(key, set);
@@ -296,8 +327,8 @@ function selectionTreeTarget(spec: BookSelectionSpec): string {
     if (spec.kind === 'rods') return spec.rods.length ? `rod:${spec.rods[0]}` : '';
     if (spec.kind === 'tree') return '';
     if (spec.kind === 'persons') return spec.ids.length ? personTreeTarget(spec.ids[0]) : '';
-    if (spec.kind === 'gift') return personTreeTarget(spec.personId);
-    if (spec.kind === 'house') return '';
+    if (spec.kind === 'gift' || spec.kind === 'family') return personTreeTarget(spec.personId);
+    if (spec.kind === 'house' || spec.kind === 'list') return '';
     return personTreeTarget(spec.person);
 }
 
@@ -729,6 +760,16 @@ function preparingHtml(lang: string, token: string): string {
 
 let preparing = 0;
 
+/** The zoom of the fan over "Ancestors of" (spec 169 §5), the shown page's; its sector's open menu. */
+let ancFanZoom: FanZoom | null = null;
+let ancFanMenu: FanContextMenu | null = null;
+let ancFanIgnoreTapUntil = 0;
+
+function closeAncFanMenu(): void {
+    ancFanMenu?.close();
+    ancFanMenu = null;
+}
+
 export const familyPagesMethods = uiModule({
     /**
      * The pages' window (§2.4): always over the whole tree, at the page a
@@ -846,12 +887,93 @@ export const familyPagesMethods = uiModule({
         if (page?.kind === 'house' && page.id) this.windowHouseResearch(overlay, ref, set, page.slug, page.id as HouseId);
         const root = scroller.querySelector<HTMLElement>('.sp-appset');
         if (root) { wireRodPicker(root); wireTreePages(root); wireRodTimelines(root); }
+        this.watchPagesAncestorsFan(scroller, ref, set, slug);
         const anchor = ref.anchor;
         if (anchor) {
             // Once: the block of a small line on "Other families" (the window's own scroll afterwards).
             delete ref.anchor;
             requestAnimationFrame(() => scroller.querySelector<HTMLElement>(`#${CSS.escape(anchor)}`)?.scrollIntoView({ block: 'start' }));
         }
+    },
+
+    /**
+     * The fan over "Ancestors of" (spec 169 §5): the person page's fan zoom
+     * (watchPersonPageFan) — the wheel with Ctrl/⌘, else the hint; one finger
+     * scrolls the page until the fan is zoomed in; drawn again for each scale —
+     * and a click, tap, long press or right click on an ancestor with a page
+     * in the set opens their menu, its item their page.
+     */
+    watchPagesAncestorsFan(scroller: HTMLElement, ref: SetRef, set: PageSet, slug: string): void {
+        ancFanZoom?.destroy();
+        ancFanZoom = null;
+        closeAncFanMenu();
+        const surface = scroller.querySelector<HTMLElement>('.sp-anc-fan .pp-anc-fan[data-fan-zoom]');
+        const fan = surface ? pageSetAncestorsFan(set, slug) : null;
+        if (!surface || !fan) return;
+        const hint = surface.querySelector<HTMLElement>('[data-fan-zoom-hint]');
+        if (hint?.dataset.mac && fanZoomModifier() === '⌘') hint.textContent = hint.dataset.mac;
+        const reserveEl = surface.querySelector<HTMLElement>('[data-fan-zoom-reserve]');
+        const menu = (target: Element | null, point: { x: number; y: number }, style: 'sheet' | 'context', client?: { x: number; y: number }): void => {
+            const sector = target?.closest?.<SVGElement>('[data-fan-person]');
+            const pid = sector?.dataset.fanPerson as PersonId | undefined;
+            if (!sector || !pid || sector.dataset.fanKind !== 'anc') return;
+            const to = pageSetAncestorsFanTarget(set, slug, pid);
+            const person = fan.model.data.persons[pid];
+            if (!to || !person) return;
+            closeAncFanMenu();
+            const S = strings.fan;
+            const hidden = !!fan.protect?.(person);
+            const num = Number(sector.dataset.fanAhnentafel) || null;
+            const rel = findRelationship(fan.model.data, fan.model.focus.id, pid)?.term[getCurrentLanguage()] ?? '';
+            const title = hidden ? S.living : shownNameFull(person);
+            const sub = [rel, hidden ? '' : fanYears(person), num ? S.number(num) : ''].filter(Boolean).join(' · ');
+            const go = (): void => this.openFamilyPagesTarget(ref, to);
+            if (style === 'sheet') {
+                this.presentMenuSheet(title, [
+                    { rows: [{ label: S.personPage, run: go, id: 'fan-menu-page' }] },
+                    { divider: true, rows: [{ label: S.menuCancel, run: () => { /* closes */ }, id: 'fan-menu-cancel' }] },
+                ], { subtitle: sub, overlayClass: 'fan-menu-sheet' });
+                return;
+            }
+            const r = surface.getBoundingClientRect();
+            ancFanMenu = openFanContextMenu({ title, sub, items: [{ id: 'page', label: S.personPage }] }, client ?? { x: r.left + point.x, y: r.top + point.y }, {
+                esc,
+                run: () => { closeAncFanMenu(); go(); },
+                dismiss: (refocus, outside) => {
+                    if (outside && surface.contains(outside)) ancFanIgnoreTapUntil = performance.now() + 700;
+                    closeAncFanMenu();
+                    if (refocus) (sector.closest<SVGElement>('[tabindex]') ?? surface).focus({ preventScroll: true });
+                },
+            });
+        };
+        const zoom = new FanZoom({
+            surface, mode: 'page', bounds: fan.model.bounds, controls: surface,
+            namePpu: fanNameZoomPpu(fan.model.sectors, fanScreenSizes(isMobile()).min),
+            reserve: reserveEl ? { el: reserveEl, floor: Number(reserveEl.dataset.fanZoomReserve) || 0 } : null,
+            onTap: (target, point) => {
+                if (performance.now() < ancFanIgnoreTapUntil) return;
+                menu(target, point, coarsePointer() || isMobile() ? 'sheet' : 'context');
+            },
+            onLongPress: (target, point) => menu(target, point, 'sheet'),
+            onContextMenu: (target, point, e) => menu(target, point, 'context', { x: e.clientX, y: e.clientY }),
+            onHint: (visible) => { if (hint) hint.hidden = !visible; },
+            onViewChange: () => redraw(),
+        });
+        ancFanZoom = zoom;
+        const redraw = (): void => {
+            if (ancFanZoom !== zoom) return;
+            if (!surface.isConnected) { zoom.destroy(); ancFanZoom = null; closeAncFanMenu(); return; }
+            const svg = surface.querySelector('svg.fan-svg');
+            const { W, H } = zoom.size();
+            if (!svg || !W || !H) return;
+            const vb = zoom.viewBox();
+            const tpl = document.createElement('template');
+            tpl.innerHTML = pageSetAncestorsFanSvg(set, slug, { ppu: vb.ppu, viewport: vb, phone: isMobile() });
+            const next = tpl.content.firstElementChild;
+            if (next) svg.replaceWith(next);
+            zoom.applyNow();
+        };
+        redraw();
     },
 
     /**

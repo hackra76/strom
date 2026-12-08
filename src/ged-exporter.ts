@@ -25,7 +25,7 @@
 import { allMedia, mediaSourceIds, personMediaIndex, placeKey as mediaPlaceKey, placePartnershipId, treeMedia } from './media.js';
 import { researchHeaderLines, ResearchHeaderInfo, TitlesInGedcom } from './research-link.js';
 import { isPurePlaceholder } from './single-parent.js';
-import { StromData, Person, Partnership, CoupleEvent, EventParticipant, Source, PersonId, OriginalIds, PartnershipId, LifeEventType, LifeEvent, ParticipantRole, PlaceGeo, Story, ParentChildRelType, MediaOriginal, Attachment, MaterialKind, MediaPlace, AlsoChildOf, FactStatus, ResearchFactOrigin, ResearchFactWas } from './types.js';
+import { StromData, Person, Partnership, PortraitSource, CoupleEvent, EventParticipant, Source, PersonId, OriginalIds, PartnershipId, LifeEventType, LifeEvent, ParticipantRole, PlaceGeo, Story, ParentChildRelType, MediaOriginal, Attachment, MaterialKind, MediaPlace, AlsoChildOf, FactStatus, ResearchFactOrigin, ResearchFactWas } from './types.js';
 import { coupleSides } from './model-values.js';
 import { APP_VERSION } from './version.js';
 import { normalizeSha256 } from './sha256.js';
@@ -41,7 +41,8 @@ import { gedcomAge } from './recorded-age.js';
 import { isGedcomDateFormOf } from './gedcom-date-form.js';
 import { canonicalDate } from './dates.js';
 import { applyContentOptions, ContentOptions, privacyFileMode, type PrivacyMark } from './privacy.js';
-import { gedcomHouseRecords, gedcomHouseSpan } from './ged-houses.js';
+import { gedcomHouseLat, gedcomHouseLong, gedcomHouseRecords, gedcomHouseSpan } from './ged-houses.js';
+import { CROPS_MARK, gedcomCropLines, gedcomListItems, gedcomNoErrItems, gedcomViewItems, type GedcomRefsOut, LIST_RECORD, LISTS_MARK, NOTERR_RECORD, NOTERRS_MARK, VIEW_RECORD, VIEWS_MARK, workingCopySha } from './ged-lists.js';
 import { lineageOverridesOf } from './lineage.js';
 import { citeLines, ExtraHolder, FactHolder, factImportTags, gedcomHtmlText, importedValueOf, IMPORT_TAG, joinedEventKey, joinedNoteBack, type JoinedRecord, joinedRecords, mediaDateValue, notedBack, NotedStructure, notedStructures, withoutCiteLines, withoutJoinedNotes, withoutNotedLines, XID_TAG } from './import-origin.js';
 import { CONFIRMED_TAG, EID_TAG, factResearchEid, factVerifyInfo } from './verify.js';
@@ -54,6 +55,56 @@ import { isPoolRef, poolIdOf } from './image-ref.js';
 import { imageMetaOf } from './image-meta.js';
 import { sameImageSync } from './image-equal.js';
 import { marriageOrder } from './marriage-order.js';
+
+/** The research's trace for one person (gift-research-trace.ts). */
+export interface GedcomTraceEdge {
+    missing: string;
+    scope?: string;
+    hypos: { id: string; joins: { person: string; variants?: string[] }[] }[];
+}
+
+export interface GedcomTracePerson {
+    /** NOTE texts, each its own NOTE. */
+    notes: string[];
+    edge?: GedcomTraceEdge;
+    island?: { size: number; hypos: { id: string; join: string; variants?: string[] }[] };
+}
+
+export interface GedcomResearchTrace {
+    persons: Map<PersonId, GedcomTracePerson>;
+}
+
+/** The trace's research marks: values the research reads back (one word, ids, letters). */
+const TRACE_WORD = /^[A-Za-z0-9_-]{1,40}$/;
+const TRACE_ID = /^[HP]\d{1,7}$/;
+const TRACE_VAR = /^[A-Z]{1,3}$/;
+
+/** Write one person's trace (see GedcomExportOptions.researchTrace). */
+function pushResearchTrace(lines: string[], t: GedcomTracePerson): void {
+    for (const note of t.notes) if (note.trim()) pushNote(lines, 1, note);
+    if (t.edge && TRACE_WORD.test(t.edge.missing)) {
+        lines.push(`1 _STROM_EDGE ${t.edge.missing}`);
+        if (t.edge.scope && TRACE_WORD.test(t.edge.scope)) lines.push(`2 _SCOPE ${t.edge.scope}`);
+        for (const h of t.edge.hypos) {
+            if (!TRACE_ID.test(h.id)) continue;
+            lines.push(`2 _HYPO ${h.id}`);
+            for (const j of h.joins) {
+                if (!TRACE_ID.test(j.person)) continue;
+                lines.push(`3 _JOIN ${j.person}`);
+                for (const v of j.variants ?? []) if (TRACE_VAR.test(v)) lines.push(`4 _VAR ${v}`);
+            }
+        }
+    }
+    if (t.island && t.island.size >= 1) {
+        lines.push(`1 _STROM_ISLAND ${Math.floor(t.island.size)}`);
+        for (const h of t.island.hypos) {
+            if (!TRACE_ID.test(h.id) || !TRACE_ID.test(h.join)) continue;
+            lines.push(`2 _HYPO ${h.id}`);
+            lines.push(`3 _JOIN ${h.join}`);
+            for (const v of h.variants ?? []) if (TRACE_VAR.test(v)) lines.push(`3 _VAR ${v}`);
+        }
+    }
+}
 
 /** What to leave out of a GEDCOM export (the export dialog's Content section). */
 export interface GedcomExportOptions {
@@ -120,6 +171,13 @@ export interface GedcomExportOptions {
      */
     researchNote?: (src: string) => string;
     /**
+     * The research's trace of a file of the extended cut (spec 163 K1.6):
+     * under the people it names, a NOTE with the hypothesis for other
+     * programs and the research's own `1 _STROM_EDGE` / `1 _STROM_ISLAND`
+     * with the hypotheses and joins only (no tasks, no waiting).
+     */
+    researchTrace?: GedcomResearchTrace;
+    /**
      * "Back to {prog}" (spec 066 K3.2): the import (StromData.imports id) the
      * file goes back to. People and families from that program's files get
      * their original xref where it is safe, and their id lines (`_UID`, `RIN`,
@@ -176,6 +234,20 @@ export interface GedcomExportOptions {
      * would read it as a residence with no place, the app keeps it itself.
      */
     contacts?: boolean;
+    /**
+     * The app's own records (spec 168 U3, src/ged-lists.ts): the lists of
+     * people (`_STROM_LIST`), the saved views (`_STROM_VIEW`), each
+     * portrait's crop (`_STROM_CROP`) and their header marks. For the app's
+     * full file and a research whose bridge says `app.records`. Never with
+     * `privacy` or `backTo` (O4), whatever this says.
+     */
+    appRecords?: boolean;
+    /**
+     * The "not an error" marks as `_STROM_NOTERR` with their header mark (the
+     * app's full file only: the research keeps them by `/quality`). Never
+     * with `privacy` or `backTo`.
+     */
+    noErrMarks?: boolean;
 }
 
 /**
@@ -722,6 +794,17 @@ function chunkValue(text: string): string[] {
     return chunks;
 }
 
+/**
+ * A value written as it is (spec 168 U3 `_DATA`): no GEDCOM escaping (the
+ * reader takes the raw lines and joins them before reading the JSON), long
+ * ones cut on whole characters into `CONC` lines one level deeper.
+ */
+export function pushRawValue(lines: string[], level: number, tag: string, text: string): void {
+    const chunks = chunkValue(text);
+    lines.push(`${level} ${tag} ${chunks[0]}`);
+    for (let i = 1; i < chunks.length; i++) lines.push(`${level + 1} CONC ${chunks[i]}`);
+}
+
 /** Emit `level TAG value` with CONC continuations for over-long values. */
 function pushWrapped(lines: string[], level: number, tag: string, text: string): void {
     const chunks = chunkValue(escapeGedcomText(text));
@@ -1187,14 +1270,37 @@ export function exportToGedcom(data: StromData, treeName?: string, options: Gedc
     // keep their xref where it is safe; every other xref is made around them.
     const back = backToXrefs(data, options.backTo);
     const writeContacts = options.contacts ?? !options.research;
+    // The app's own records (spec 168 U3): never in a protected output or "Back to {prog}" (O4).
+    const appRecords = !!options.appRecords && !options.privacy && !options.backTo;
+    const noErrMarks = !!options.noErrMarks && !options.privacy && !options.backTo;
+    /** The tree's ids as the file's xrefs inside the app's records' JSON (src/ged-lists.ts). */
+    const refsOut: GedcomRefsOut = {
+        person: id => personIdMap.get(id as PersonId),
+        family: id => partnershipIdMap.get(id as PartnershipId),
+        isTreeId: id => Object.prototype.hasOwnProperty.call(data.persons, id) || Object.prototype.hasOwnProperty.call(data.partnerships, id),
+    };
+    /** A crop's source in the file: the original's hash, else the working copy's, or the couple's xref; null when none. */
+    const cropSourceOf = (src: PortraitSource): { sha?: string; dataSha?: string; family?: string } | null => {
+        if (src.partnershipId) {
+            const family = partnershipIdMap.get(src.partnershipId);
+            return family ? { family } : null;
+        }
+        const att = src.attachmentId ? data.media?.[src.attachmentId] : undefined;
+        if (!att) return null;
+        const sha = normalizeSha256(att.original?.sha256);
+        if (sha) return { sha };
+        if (att.originalOnly) return null;
+        const dataSha = (options.mediaRef ? normalizeSha256(options.mediaRef.dataSha(att.dataUrl)) : null) ?? workingCopySha(att.dataUrl);
+        return dataSha ? { dataSha } : null;
+    };
     /** A person or a family of that program's files ("Back to {prog}"). */
     const isBackRecord = (holder: FactHolder): boolean =>
         (!!holder.importId && back.imports.has(holder.importId)) || (holder.originalIds ?? []).some(e => back.imports.has(e.from));
     /** Xrefs in use, without the @ signs (people, families, sources, repositories and the submitter share them). */
     const taken = new Set<string>(['SUBM1', ...back.reserved]);
-    const counters: Record<string, number> = { I: 1, F: 1, S: 1, R: 1, M: 1, H: 1 };
+    const counters: Record<string, number> = { I: 1, F: 1, S: 1, R: 1, M: 1, H: 1, L: 1, V: 1, N: 1 };
     /** The next free `@{prefix}n@`. */
-    const freshXref = (prefix: 'I' | 'F' | 'S' | 'R' | 'M' | 'H'): string => {
+    const freshXref = (prefix: 'I' | 'F' | 'S' | 'R' | 'M' | 'H' | 'L' | 'V' | 'N'): string => {
         let n = counters[prefix];
         while (taken.has(`${prefix}${n}`)) n++;
         counters[prefix] = n + 1;
@@ -1481,6 +1587,13 @@ export function exportToGedcom(data: StromData, treeName?: string, options: Gedc
     if (options.privacy) lines.push(...privacyHeaderLines(options.privacy));
     else lines.push(...researchHeaderLines(withDeletedSourcesMissing(options.research, data)));
     lines.push(STROM_SEX_U_LINE);
+    // The app's own records the file carries whole (spec 168 U3): a reader merges them item by item.
+    if (appRecords) {
+        lines.push(`1 ${LISTS_MARK} Y`);
+        for (const d of data.personListsDropped ?? []) lines.push(`2 _DROP ${d}`);
+        lines.push(`1 ${VIEWS_MARK} Y`, `1 ${CROPS_MARK} Y`);
+    }
+    if (noErrMarks) lines.push(`1 ${NOTERRS_MARK} Y`);
 
     // The files the tree's facts came from (spec 066): one record per loaded
     // file, named by its id under every record and fact still as it gave it.
@@ -1838,9 +1951,15 @@ export function exportToGedcom(data: StromData, treeName?: string, options: Gedc
             pushStatus(lines, person.marriedNameStatus);
         }
         // Other spellings as further NAME lines — the first one above stays the
-        // primary, which is what every reader expects.
+        // primary, which is what every reader expects. Each is "also known as"
+        // (NAME_TYPE aka, spec 166 C21): the tree keeps no kind of a variant (a
+        // register's spelling, a nickname, a name after the farm are one list),
+        // and without a TYPE another program may read it as a second person's
+        // name or the birth one. The import reads it back into the variants.
         for (const variant of person.nameVariants ?? []) {
+            if (!variant.trim()) continue;
             pushWrapped(lines, 1, 'NAME', variant);
+            lines.push('2 TYPE aka');
         }
 
         // Sex: M, F, or U for a sex the records do not give.
@@ -1937,6 +2056,8 @@ export function exportToGedcom(data: StromData, treeName?: string, options: Gedc
 
         if (noted.note) pushNote(lines, 1, noted.note);
         pushNoted(noted.structures.filter(st => !notedBirth.includes(st) && !notedDeath.includes(st) && !notedName.includes(st)), false);
+        const trace = options.researchTrace?.persons.get(personId);
+        if (trace) pushResearchTrace(lines, trace);
 
         // Life events. OCCU carries its detail as the tag value; the rest use
         // level-2 DATE/PLAC/NOTE. 'custom'/'military' have no dedicated tag and
@@ -2065,6 +2186,8 @@ export function exportToGedcom(data: StromData, treeName?: string, options: Gedc
         // Media: portrait first (marked), then attachments (pushMedia above).
         if (person.photo) {
             pushMedia(person.photo, person.photoOriginalName ?? '', 'photo', undefined, undefined, undefined, undefined, person.photoDate);
+            // Where the portrait was cut from (spec 168 U3 §5): under its OBJE, the source by its hash or its couple.
+            if (appRecords && person.photoSource) lines.push(...gedcomCropLines(2, person.photoSource, cropSourceOf(person.photoSource)));
         }
         for (const att of mediaByPerson.get(personId) ?? []) {
             // The portrait's own record (data v25): written once, as the portrait above.
@@ -2672,7 +2795,41 @@ export function exportToGedcom(data: StromData, treeName?: string, options: Gedc
             }
             if (r.name) pushWrapped(lines, 1, 'NAME', r.name);
             for (const s of r.same) lines.push(`1 _SAME ${xrefOf.get(s)}`);
+            // Spec 170 U3: what else a person said, in the shape Strom Research confirmed.
+            for (const k of r.notSame) pushWrapped(lines, 1, '_NOTSAME', k);
+            if (r.location) {
+                lines.push('1 _LOC', `2 LATI ${gedcomHouseLat(r.location.lat)}`, `2 LONG ${gedcomHouseLong(r.location.lng)}`, `2 _HOW ${r.location.how}`);
+            }
+            if (r.hideLocation) lines.push('1 _HIDE_LOC Y');
+            for (const id of r.reveal) lines.push(`1 _REVEAL ${id}`);
             pushWrapped(lines, 1, '_STROM_KEY', r.key);
+        }
+    }
+
+    // ==================== THE APP'S OWN RECORDS ====================
+    // Lists of people, saved views (spec 168 U3, src/ged-lists.ts): each
+    // with its id and time, its JSON as written (`_DATA`, cut on whole
+    // characters, no @@), a deletion as `_DEL Y`.
+    if (appRecords) {
+        for (const [prefix, tag, items] of [['L', LIST_RECORD, gedcomListItems(data, refsOut)], ['V', VIEW_RECORD, gedcomViewItems(data, refsOut)]] as const) {
+            for (const item of items) {
+                lines.push(`0 ${freshXref(prefix)} ${tag}`);
+                pushWrapped(lines, 1, '_STROM_ID', item.id);
+                lines.push(`1 _UPD ${item.upd}`);
+                if (item.data === undefined) lines.push('1 _DEL Y');
+                else pushRawValue(lines, 1, '_DATA', item.data);
+            }
+        }
+    }
+    // The "not an error" marks (the app's own file: the research keeps them by /quality).
+    if (noErrMarks) {
+        for (const m of gedcomNoErrItems(data, refsOut)) {
+            lines.push(`0 ${freshXref('N')} ${NOTERR_RECORD}`);
+            pushWrapped(lines, 1, 'TYPE', m.kind);
+            for (const x of m.persons) lines.push(`1 _PERS ${x}`);
+            if (m.subject) pushWrapped(lines, 1, '_SUBJ', m.subject);
+            lines.push(`1 _AT ${m.at}`);
+            if (m.by) lines.push(`1 _BY ${m.by}`);
         }
     }
 

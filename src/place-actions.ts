@@ -6,8 +6,10 @@
  * Pure: the UI (ui/map-ui.ts, ui/person-modal.ts) draws what these say.
  */
 
-import type { PlaceIdentity } from './place-identity.js';
+import { placeSureText, type PlaceIdentity } from './place-identity.js';
 import type { PlacesResearchAccess } from './places-bridge.js';
+import type { Language } from './strings.js';
+import type { PlaceGeo } from './types.js';
 import { canCheck, hasWhyHere } from './places-dialog.js';
 
 // ==================== MAP BAR ====================
@@ -39,6 +41,16 @@ export interface MapBarState {
 }
 
 /**
+ * The places the map's bulk "Find N places on the map" takes: those without a
+ * location the map has not looked up yet. One it did not find (D2, `placesMissed`)
+ * is a person's step (Search differently, Place by hand) or the research's, never
+ * asked again in bulk; N counts without it.
+ */
+export function mapPlacesToFind<T extends { key: string }>(missing: readonly T[], missed: Readonly<Record<string, unknown>> | undefined): T[] {
+    return missed ? missing.filter(p => !missed[p.key]) : [...missing];
+}
+
+/**
  * The bar's actions. Before the map's lookup: look them up on the map, in the
  * research (spec 058) and Places. After it, with places it did not find: Look
  * up in the research, "? N to confirm", Places. The research's step stands
@@ -63,28 +75,40 @@ export interface MapBubbleResearch {
     check: boolean;
     /** Check in the research. */
     checkResearch: boolean;
-    /** "Why here ›" (a place the research identified). */
+    /** "Why here ›": every located place, whoever gave the location (§6). */
     whyHere: boolean;
+    /**
+     * The sentence of how sure the location is, by its source (§1, §6); null for the research's own
+     * locations (the caller says the research's why) and for a place without a location.
+     */
+    sure: string | null;
     /** "Check in the research works on the computer with the research." instead of the step. */
     note: boolean;
 }
 
-/** What the bubble of a located place adds to its people (§7). */
-export function mapBubbleResearch(id: PlaceIdentity, access: PlacesResearchAccess): MapBubbleResearch {
+/** What the bubble of a located place adds to its people (§7); `geo`: its location in the tree (a kept check). */
+export function mapBubbleResearch(id: PlaceIdentity, access: PlacesResearchAccess, lang: Language, geo?: PlaceGeo): MapBubbleResearch {
     const check = id.state === 'check';
     // Check: a check mark, or a location the map's own lookup found.
     const offers = canCheck(id) && (check || id.origin === 'map');
     return {
         check,
         checkResearch: offers && access === 'ok',
-        whyHere: id.origin === 'research' && hasWhyHere(id),
+        whyHere: id.located && hasWhyHere(id),
+        sure: placeSureText(id, lang, geo),
         note: offers && access !== 'ok' && access !== 'none',
     };
 }
 
 // ==================== PERSON CARD ====================
 
-export type PlaceMenuAction = 'answer' | 'find' | 'look' | 'lookAgain' | 'unqueue' | 'places' | 'house';
+/**
+ * A step of the place menu (§7): answer in Waiting, find on the map, look up / check in the research, remove from
+ * the queue, open in Places; for a location to check: show it on the map, keep it, change it; place it by hand;
+ * the event's house of the tree.
+ */
+export type PlaceMenuAction = 'answer' | 'find' | 'look' | 'lookAgain' | 'unqueue' | 'places' | 'house'
+    | 'show' | 'keep' | 'change' | 'check' | 'hand';
 
 export interface PlaceMenuItem {
     action: PlaceMenuAction;
@@ -96,25 +120,31 @@ export interface PlaceMenuItem {
 
 export interface PlaceMenu {
     items: PlaceMenuItem[];
-    /** "Look up in the research works on the computer with the research." under the items. */
+    /** Where the research's steps go instead (§9) under the items: another computer, a phone, an older research. */
     note: boolean;
 }
 
-/** Does the person card mark this place with its state (no location yet)? */
+const RESEARCH_ACTIONS: ReadonlySet<PlaceMenuAction> = new Set(['look', 'lookAgain', 'unqueue', 'check']);
+
+/**
+ * Does the person card mark this place with its state badge? A place without a location in any state
+ * (not looked up, not found by the map, queued, worked on, to confirm, undetermined) and a location to check ("!").
+ */
 export function placeMenuBadge(id: PlaceIdentity): boolean {
-    return !id.located && (id.state === 'none' || id.state === 'queued' || id.state === 'running'
+    if (id.state === 'check') return true;
+    return !id.located && (id.state === 'none' || id.state === 'missed' || id.state === 'queued' || id.state === 'running'
         || id.state === 'confirm' || id.state === 'undet');
 }
 
 /**
- * The menu of a place without a location on the person card (§8), by its
- * state; `house`: the row's event is at a house of the tree (its history item last). The research's steps only with the research here; any other research access
- * says where they go instead (not for a place waiting for an answer).
+ * The place menu on the person card (§7), by the place's state: only the steps that go. `house`: the row's event is
+ * at a house of the tree (its history item last). The research's steps only with the research here; any other
+ * research access says where they go instead (not for a place waiting for an answer).
  */
 export function placeMenu(id: PlaceIdentity, access: PlacesResearchAccess, house = false): PlaceMenu {
     const res = access === 'ok';
     const item = (action: PlaceMenuAction, primary = false): PlaceMenuItem =>
-        ({ action, primary, research: action === 'look' || action === 'lookAgain' || action === 'unqueue' });
+        ({ action, primary, research: RESEARCH_ACTIONS.has(action) });
     let items: PlaceMenuItem[];
     let researchStep = false;
     switch (id.state) {
@@ -123,18 +153,25 @@ export function placeMenu(id: PlaceIdentity, access: PlacesResearchAccess, house
             break;
         case 'queued':
             researchStep = true;
-            items = res ? [item('unqueue'), item('places', true)] : [item('places', true)];
+            items = [...(res ? [item('unqueue')] : []), item('places', true)];
             break;
         case 'running':
             items = [item('places', true)];
             break;
         case 'undet':
             researchStep = true;
-            items = res ? [item('places', true), item('lookAgain'), item('find')] : [item('places', true), item('find')];
+            items = [item('places', true), ...(res ? [item('lookAgain')] : []), item('find'), item('hand')];
             break;
+        case 'check': {
+            // A location a person decided is never the research's to check (canCheck).
+            const check = canCheck(id);
+            researchStep = check;
+            items = [item('show'), item('keep', true), item('change'), ...(res && check ? [item('check')] : []), item('places')];
+            break;
+        }
         default:
             researchStep = true;
-            items = res ? [item('find', true), item('look'), item('places')] : [item('find', true), item('places')];
+            items = [item('find', true), ...(res ? [item('look')] : []), item('hand'), item('places')];
     }
     // The event's house of the tree (spec 030 §5): its history, last.
     if (house) items.push(item('house'));

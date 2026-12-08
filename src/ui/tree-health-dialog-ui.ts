@@ -22,17 +22,28 @@ import { SettingsManager } from '../settings.js';
 import { placeMenuVertically } from './menu-place.js';
 import { normalizeModal } from './modal-skeleton.js';
 import { HEALTH_ERRORS_ID } from './tree-health-errors-ui.js';
-import { HEALTH_ERRORS_FILE_CSS, healthLivingNames } from '../tree-health-file.js';
+import { HEALTH_ERRORS_FILE_CSS, healthLivingReplacements } from '../tree-health-file.js';
+import { countLivingPersons } from '../privacy.js';
+import { privacyCountText } from './privacy-block.js';
 import { researchActionLabel, researchBridgeActionLabel } from './research-open-mark.js';
 import { directionPersonIds } from './research-directions-ui.js';
 import { liveSession } from './research-ui.js';
 import { uiModule } from './module.js';
-import { HEALTH_OVERLAY_ID, healthResearchPart, healthBridgeOf, type HealthRun } from './tree-health-ui.js';
+import { HEALTH_OVERLAY_ID, healthResearchPart, healthBridgeOf, openHealthRun, type HealthRun } from './tree-health-ui.js';
 import { hasNumberedHouse } from '../houses.js';
 import { guardEdit } from './browse-mode-ui.js';
+import { onResearchCameUp } from './research-came-up.js';
+
+// Spec 172 §7 (M6): switched on from the mark, the open choice shows the research's rows and AI checks, and an
+// open report takes in only the research's part (its rows and steps), without running the check again.
+onResearchCameUp(function (rid) {
+    this.healthDialogResearchCameUp(rid);
+});
 
 export const HEALTH_DIALOG_ID = 'tree-health-dlg';
 const POP_ID = 'tree-health-pop';
+/** The frame a report is printed from (printHealthReport). */
+export const HEALTH_PRINT_FRAME_ID = 'tree-health-print';
 
 export interface HealthDialogOptions {
     /** The tree to check (default: the open one). */
@@ -124,6 +135,7 @@ main{max-width:860px;margin:0 auto}h1{font-family:Georgia,serif;font-size:26px;m
 .kst-fd--error>.tov-dot{background:var(--kf-error);border:0}.kst-fd--warning>.tov-dot{background:var(--kf-warning);border:0}.kst-fd-text p{margin:0}.kst-fd-state{grid-column:2;display:flex;flex-wrap:wrap;gap:4px 10px}
 .kst-fd-fix,.kst-fd-meta,.kst-fd-state,.kst-run-meta{color:var(--kf-muted);font-size:13px}.kst-fd-meta{display:flex;gap:10px}.kst-proof{font-size:13px;color:var(--kf-muted);margin-top:4px}.kst-proof q{font-family:Georgia,serif;color:var(--kf-ink)}
 .kst-id,.kst-grp-code{font-family:ui-monospace,Menlo,monospace;font-size:12px}.kst-run-t{margin:0}.bar{display:none}
+@media print{:root{color-scheme:light;--kf-bg:#fff;--kf-ink:#2b2620;--kf-muted:#6b6257;--kf-faint:#8b8174;--kf-line:#eee5d6;--kf-rule:#ddd3c2;--kf-error:#b3261e;--kf-warning:#b7791f;--kf-trace:#5b7a99}body{padding:0}h2,.kst-grp-h{break-after:avoid}}
 @media(max-width:640px){body{padding:20px 16px}main{overflow-wrap:anywhere}.kst-src{grid-template-columns:minmax(0,2fr) minmax(0,3fr)}}
 ${HEALTH_ERRORS_FILE_CSS}`;
 
@@ -152,6 +164,19 @@ export const treeHealthDialogMethods = uiModule({
         this.pushDialog(HEALTH_DIALOG_ID);
         overlay.querySelector<HTMLElement>('[data-kdlg="go"]')?.focus({ preventScroll: true });
         void this.healthDialogAiRead();
+    },
+
+    /** The research of a tree came up (spec 172 §7): the open choice and the open report of that tree take it in. */
+    healthDialogResearchCameUp(researchId: string): void {
+        const ofTree = (treeId: string): boolean =>
+            TreeManager.getTreeMetadata(treeId as TreeId)?.research?.id.toLowerCase() === researchId.toLowerCase();
+        const st = dlg;
+        if (st && ofTree(st.treeId) && document.getElementById(HEALTH_DIALOG_ID)) {
+            this.healthDialogRedraw(true);
+            void this.healthDialogAiRead();
+        }
+        const r = openHealthRun();
+        if (r && ofTree(r.treeId)) void this.healthResearchPartRun(r);
     },
 
     /** The AI part's state of the dialog: whether it can start here, and why not. */
@@ -318,12 +343,17 @@ export const treeHealthDialogMethods = uiModule({
             confirm: h.srcConfirm, waiting: h.srcWaiting, lines: h.srcLines, fixes: h.srcFixes, originals: h.srcOriginals,
             decide: h.srcDecide, edges: h.srcEdges, material: h.srcMaterial, consistency: h.srcConsistency, growth: h.srcGrowth,
         };
-        const names = part === 'ok' ? [app[0], app[1], ...RESEARCH_HEALTH_ROWS.map(id => researchRows[id]), ...app.slice(2)] : app;
-        const why = !meta.research ? h.builtinsMore : part === 'old' ? h.builtinsWhyOld : part === 'off' ? h.builtinsWhyOff : '';
+        // Off (spec 172 §7): the research's rows named, greyed; the mark in the header says why, no sentence here.
+        const withResearch = part === 'ok' || part === 'off';
+        const names: Array<{ name: string; off: boolean }> = withResearch
+            ? [app[0], app[1]].map(name => ({ name, off: false }))
+                .concat(RESEARCH_HEALTH_ROWS.map(id => ({ name: researchRows[id], off: part === 'off' })), app.slice(2).map(name => ({ name, off: false })))
+            : app.map(name => ({ name, off: false }));
+        const why = !meta.research ? h.builtinsMore : part === 'old' ? h.builtinsWhyOld : '';
         const builtins = `<section class="kst-sec" data-kdlg-sec="builtins">
                 <div class="kst-sec-h"><h3 class="kst-sec-t">${esc(h.builtinsTitle)}</h3></div>
                 <p class="kst-muted">${esc(h.builtinsNote)}</p>
-                <div class="kst-builtins">${names.map(n => `<span>${esc(n)}</span>`).join('')}</div>
+                <div class="kst-builtins">${names.map(n => `<span${n.off ? ' class="is-off"' : ''}>${esc(n.name)}</span>`).join('')}</div>
                 ${why ? `<p class="kst-faint">${esc(why)}</p>` : ''}</section>`;
         // AI checks (U4): the catalogue, or why there are none.
         const aiReady = this.healthDialogAiGate().ready;
@@ -340,7 +370,7 @@ export const treeHealthDialogMethods = uiModule({
         const people = h.dlgPersons(meta.personCount);
         return `<div class="modal modal--lg kst-dlg" role="dialog" aria-modal="true" aria-labelledby="kst-dlg-title">
             <div class="modal-header">
-                <h2 id="kst-dlg-title">${esc(h.title)}</h2>
+                <h2 id="kst-dlg-title">${esc(h.title)}</h2>${meta.research ? this.researchLiveBadgeSlotHtml(st.treeId, h.researchOffWhy) : ''}
                 <button type="button" class="close-btn" data-kdlg="cancel" aria-label="${esc(h.cancel)}">&times;</button>
             </div>
             <div class="modal-content">
@@ -374,13 +404,17 @@ export const treeHealthDialogMethods = uiModule({
             : focused?.hasAttribute('data-kdlg-changed') ? '[data-kdlg-changed]'
             : focused?.dataset.kdlg ? `[data-kdlg="${focused.dataset.kdlg}"]` : null;
         const scroll = el.querySelector<HTMLElement>('.modal-content')?.scrollTop ?? 0;
+        // The mark "Research off" keeps its place and state across redraws (switched on: reserved until the dialog closes).
+        const badge = el.querySelector<HTMLElement>('.modal-header > .research-live--badge');
         el.innerHTML = this.healthDialogHtml();
+        if (badge) el.querySelector('.modal-header > .research-live--badge')?.replaceWith(badge);
         normalizeModal(el.querySelector('.modal') as HTMLElement);
         this.healthDialogEstimate();
         if (!keep) return;
         const content = el.querySelector<HTMLElement>('.modal-content');
         if (content) content.scrollTop = scroll;
         if (key) el.querySelector<HTMLElement>(key)?.focus({ preventScroll: true });
+        else if (focused && badge?.contains(focused) && focused.isConnected) focused.focus({ preventScroll: true });
     },
 
     wireTreeHealthDialog(overlay: HTMLElement): void {
@@ -539,19 +573,23 @@ export const treeHealthDialogMethods = uiModule({
         })), h.olderNone);
     },
 
-    /** "Save HTML" (§7): the report as one file; living people's names as the output settings say. */
-    saveHealthReportHtml(r: HealthRun): void {
+    /**
+     * The report as one document (§7): what "Save HTML" writes and "Print" prints (spec 151: every print
+     * goes out protected, O2 of the review of 4 Dec 2026). The living named as the mode of Settings ›
+     * outputs names them, and a line with that mode and how many living people the report has (N12).
+     */
+    healthReportFile(r: HealthRun): { html: string; fileName: string } | null {
         const h = strings.health;
         const overlay = document.getElementById(HEALTH_OVERLAY_ID);
         const main = overlay?.querySelector<HTMLElement>('.kst-main');
-        if (!main) return;
+        if (!main) return null;
         const copy = main.cloneNode(true) as HTMLElement;
         // Data issues by its own template (091): groups, severities, a finding a line, names as text.
         const errors = copy.querySelector<HTMLElement>(`#${HEALTH_ERRORS_ID}`);
         if (errors) {
             errors.removeAttribute('id');
             errors.className = 'kst-errors';
-            errors.innerHTML = this.healthErrorsFileHtml(r.result, r.data, r.treeId);
+            errors.innerHTML = this.healthErrorsFileHtml(r.result, r.data, r.treeId, SettingsManager.getOutputPrivacy());
         }
         copy.querySelectorAll('button, .tov-disabled-hint, .kst-ro').forEach(el => {
             // A person's name stays as text; the rest of the buttons go.
@@ -565,22 +603,32 @@ export const treeHealthDialogMethods = uiModule({
             } else el.remove();
         });
         copy.querySelectorAll('[hidden]').forEach(el => el.removeAttribute('hidden'));
-        // The living (spec 091 §7, output settings): their names out of the file.
-        const living = this.healthLivingNames(r.data);
+        // The living (spec 091 §7, spec 151): named as the mode of Settings › outputs names them.
+        const mode = SettingsManager.getOutputPrivacy();
         let body = copy.innerHTML;
         const textEsc = (t: string): string => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-        for (const name of living) body = body.split(textEsc(name)).join('…');
+        for (const [name, shown] of healthLivingReplacements(r.data, mode)) body = body.split(textEsc(name)).join(textEsc(shown));
         const day = r.report.at.slice(0, 10);
         const title = h.fileName(r.treeName, day).replace(/\.html$/, '');
         const sub = overlay?.querySelector('.kst-sub')?.textContent ?? '';
+        const living = countLivingPersons(r.data);
         const html = healthReportFileHtml(title, `<main><h1>${esc(h.title)}</h1><p class="sub">${esc(sub)}</p>
-            ${living.length ? `<p class="kst-muted">${esc(h.livingHidden)}</p>` : ''}${body}</main>`, FILE_CSS, getCurrentLanguage());
+            ${living ? `<p class="kst-muted kst-pv">${privacyCountText(living, mode)}</p>` : ''}${body}</main>`, FILE_CSS, getCurrentLanguage());
+        return { html, fileName: h.fileName(r.treeName.replace(/[\\/:*?"<>|]/g, '-'), day) };
+    },
+
+    /** "Save HTML" (§7): the report as one file (healthReportFile). */
+    saveHealthReportHtml(r: HealthRun): void {
+        const h = strings.health;
+        const file = this.healthReportFile(r);
+        if (!file) return;
+        const { html } = file;
         try {
             const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
             const url = URL.createObjectURL(blob);
             const a = document.createElement('a');
             a.href = url;
-            a.download = h.fileName(r.treeName.replace(/[\\/:*?"<>|]/g, '-'), day);
+            a.download = file.fileName;
             a.rel = 'noopener';
             document.body.appendChild(a);
             a.click();
@@ -590,9 +638,37 @@ export const treeHealthDialogMethods = uiModule({
         } catch { /* the browser refused the download */ }
     },
 
-    /** The names of living people to leave out of a saved report: the mode of Settings › outputs (spec 151 S11.3). */
-    healthLivingNames(data: StromData): string[] {
-        return healthLivingNames(data, SettingsManager.getOutputPrivacy());
+    /**
+     * "Print" (§7, spec 151 O2): the protected document of "Save HTML", printed from a frame of its own
+     * (never the window with the full names under it). The frame goes after the print.
+     */
+    printHealthReport(r: HealthRun): void {
+        const file = this.healthReportFile(r);
+        if (!file) return;
+        document.getElementById(HEALTH_PRINT_FRAME_ID)?.remove();
+        const frame = document.createElement('iframe');
+        frame.id = HEALTH_PRINT_FRAME_ID;
+        frame.setAttribute('aria-hidden', 'true');
+        frame.tabIndex = -1;
+        frame.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0';
+        frame.addEventListener('load', () => {
+            const w = frame.contentWindow;
+            if (!w) { frame.remove(); return; }
+            w.addEventListener('afterprint', () => setTimeout(() => frame.remove(), 0), { once: true });
+            w.focus();
+            w.print();
+        }, { once: true });
+        frame.srcdoc = file.html;
+        document.body.appendChild(frame);
+    },
+
+    /** The window's line of what Print and Save HTML do with the living (N12): '' without living people. */
+    healthPrivacyLineHtml(data: StromData): string {
+        const living = countLivingPersons(data);
+        if (!living) return '';
+        const p = strings.privacy;
+        return `<p class="kst-pv">${strings.health.outputsLine(privacyCountText(living, SettingsManager.getOutputPrivacy()))}`
+            + ` · ${esc(p.originSettings(p.originSettingsLink))}</p>`;
     },
 
     /** The phone's "…" of the report (§8): Older reports, Save HTML, Check again…. */

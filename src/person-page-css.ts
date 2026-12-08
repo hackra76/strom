@@ -13,7 +13,7 @@ import { SEL_LIGHT_DECLS, SEL_RULES_CSS } from './ui/sel-css.js';
 export const PERSON_PAGE_LIGHT_TOKENS = [
     '--surface: #fffdf8', '--surface-2: #f6f2ea', '--surface-modal: #fbf8f1', '--card-bg-2: #f6f1e6',
     '--text: #2b2822', '--text-light: #5c5546', '--text-faint: #746c5c',
-    '--border: #ddd4c2', '--divider: #ece5d6',
+    '--border: #ddd4c2', '--divider: #ece5d6', '--line-color: #b8ae99',
     '--primary: #3f6b4f', '--primary-soft: #e6efe8', '--on-primary: #ffffff',
     '--accent-text: #8a5528', '--hover-bg: #f3eee2',
     '--hist-bg: #f5f1e7', '--hist-mark: #746c5c', '--hist-place: #3d7a8c', '--hist-local: #b5772a',
@@ -103,6 +103,14 @@ const PERSON_PAGE_FAN_CSS = `
   [data-theme="dark"] .pp-anc-sw { background: var(--sw, transparent); border-color: rgba(0, 0, 0, 0.18); }
   .pp-anc-legend { color: #444; }
 }
+`;
+
+/** The key of the marks (spec 167 §1): a page's, the family pages' introduction's, the gift's cover page's. */
+const PP_MARKS_CSS = `.pp .pp-marks { margin: 0; font-size: 12.5px; line-height: 1.5; color: var(--text-light); }
+.pp .pp-marks-items { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 6px 0 0; padding: 0; list-style: none; }
+.pp .pp-marks-items li { display: inline-flex; align-items: center; gap: 6px; }
+.pp .pp-marks-items .fact-status { margin: 0; }
+.pp .pp-marks-items .fs-legend-conflict { margin: 6px 0 0; }
 `;
 
 /** The page's content rules (`.pp-*`), for the window and the file alike. */
@@ -319,6 +327,7 @@ button.pp-chip, a.pp-chip { cursor: pointer; }
 /* The page's border-box would shrink the drawn sizes (the diamond's 5 px are its inside, as in the card). */
 .pp-mk-o::before { box-sizing: content-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
 .pp-hist { padding: 8px 12px; border-radius: 8px; background: var(--hist-bg); font-size: 14.5px; }
+.pp .pp-hist-none { margin: 10px 0 0; font-size: 13px; color: var(--text-faint); }
 .pp-hist-meta { display: flex; flex-wrap: wrap; gap: 2px 10px; margin-top: 4px; font-size: 12px; color: var(--text-faint); }
 .pp-hist-kind { text-transform: uppercase; letter-spacing: 0.06em; font-weight: 600; }
 .pp-hist-meta a { color: inherit; }
@@ -333,9 +342,11 @@ button.pp-chip, a.pp-chip { cursor: pointer; }
 .pp-row--part .pp-mk { color: var(--text-faint); }
 .pp-row--part .pp-t { border-bottom: 1px dashed var(--border); }
 .pp-part-role { font-weight: 500; color: var(--text-light); }
+/* The relation to the person in the timeline's rows (spec 164 §12): muted, the text's font, before the name. */
+.pp .ev-rel { color: var(--text-light); font-family: var(--font-sans); font-weight: 400; }
 .pp .pp-part-open { font: inherit; font-weight: 500; color: var(--text-light); background: none; border: 0; padding: 0; cursor: pointer; text-align: left; text-decoration: underline dotted; text-underline-offset: 3px; }
 @media (hover: hover) { .pp .pp-part-open:hover { color: var(--primary); } }
-.pp-no-history .pp-row--hist, .pp-no-history .pp-legend, .pp-no-history .pp-legend-kinds, .pp-no-kids .pp-row--kid { display: none; }
+.pp-no-history .pp-row--hist, .pp-no-history .pp-hist-none, .pp-no-history .pp-legend, .pp-no-history .pp-legend-kinds, .pp-no-kids .pp-row--kid { display: none; }
 .pp-no-kids .pp-seg:not(.pp-seg--own):not(.pp-seg--hist), .pp-no-history .pp-seg:not(.pp-seg--own):not(.pp-seg--kid),
 .pp-no-history.pp-no-kids .pp-seg:not(.pp-seg--own) { display: none; }
 .pp-fig { display: grid; grid-template-columns: minmax(0, 1fr); margin: 10px 0 4px; max-width: 460px; }
@@ -388,6 +399,27 @@ span.pp-gal-thumb { cursor: default; }
 .pp-src-title { font-size: 15px; font-weight: 600; overflow-wrap: anywhere; }
 .pp-src-sup { font-size: 13.5px; color: var(--text-light); overflow-wrap: anywhere; }
 .pp-src-ref { font-size: 12.5px; color: var(--text-faint); overflow-wrap: anywhere; }
+/* The person's sources (spec 166 B-N5): a fact's main citation ★, the reliability as a tag, "Mark as main" after "Open source". */
+.pp-src-main { color: var(--accent-text); }
+.pp-src-q { display: inline-block; padding: 0 6px; border-radius: var(--r-tag, 3px); background: var(--surface-2); color: var(--text-light); font-size: 11.5px; font-weight: 600; line-height: 1.5; vertical-align: 1px; overflow-wrap: normal; }
+.pp-src-cite { white-space: nowrap; }
+/* Each fact's mark (spec 167 §2): the pill after the value, glued to its last word (.pp-nw); the whole wraps when it does not fit. */
+.pp .fact-status { margin: 0 0 0 6px; vertical-align: 2px; font-family: var(--font-sans); letter-spacing: 0; text-transform: none; }
+.pp .pp-name .fact-status { vertical-align: 0.35em; margin-left: 10px; font: 600 11px/1 var(--font-sans); }
+.pp .sp-famcard-t .fact-status { margin-left: 6px; vertical-align: 1px; }
+.pp-nw { white-space: nowrap; }
+@media (max-width: 640px) { .pp .pp-facts .pp-nw, .pp .pp-name .pp-nw { white-space: normal; } }
+.pp .pp-origin { margin: 10px 0 0; font-size: 13px; line-height: 1.45; color: var(--text-light); }
+.pp .pp-origin .fact-status { margin: 0 6px 0 0; }
+/* The key of the marks at the end of a saved page; in the window for print only. */
+${PP_MARKS_CSS}.pp .pp-print-only { display: none; }
+@media print {
+  .pp .pp-print-only { display: block; }
+  .pp .pp-sec--marks { break-inside: avoid; }
+}
+.pp-src-acts { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 20px; }
+.pp-src-acts .pp-act { margin-top: 0; text-align: left; }
+@media (pointer: coarse) { .pp-src-acts .pp-act { min-height: 44px; } }
 .pp-src-body { padding: 0 0 12px; display: flex; flex-direction: column; gap: 8px; font-size: 14px; }
 .pp-transcript { font-family: var(--font-serif); font-size: 15px; white-space: pre-line; overflow-wrap: anywhere; }
 .pp-translation > summary { display: flex; align-items: center; gap: 6px; min-height: 32px; width: fit-content; max-width: 100%; list-style: none; cursor: pointer; }
@@ -507,7 +539,7 @@ span.pp-gal-thumb { cursor: default; }
   .pp-body { overflow: visible !important; height: auto !important; }
   .pp { font-size: 11pt; gap: 18pt; max-width: none; }
   .pp .shared-line { font-size: 10pt; }
-  .pp-aka, .pp-dt, .pp-hist-meta, .pp-src-sup, .pp-src-ref, .pp-foot, .pp-fig figcaption, .pp-fig-scan { font-size: 10pt; }
+  .pp-aka, .pp-dt, .pp-hist-meta, .pp-hist-none, .pp-src-sup, .pp-src-ref, .pp-foot, .pp-fig figcaption, .pp-fig-scan { font-size: 10pt; }
   #pp-sec-timeline { break-before: page; }
   .pp-ft-link .pp-ft-name, .pp-chip-link .pp-chip-name { color: var(--text); }
   .pp-row, .pp-fig, .pp-src { break-inside: avoid; }
@@ -619,6 +651,31 @@ html.no-js .pp-fig { max-width: 100%; }
 `;
 
 /**
+ * The fact's pill of a saved page (spec 167 §1): the app's rules (index.html, `.fact-status`), an
+ * inert span without fill, dark tones on paper. The window has them from the app.
+ */
+const FACT_STATUS_FILE_CSS = `
+.fact-status { display: inline-flex; align-items: center; gap: 4px; position: relative; box-sizing: border-box; height: 20px; margin: 0 0 0 6px; padding: 0 7px; border-radius: var(--r-tag, 3px); font-size: 11px; font-weight: 600; line-height: 1; vertical-align: 1px; white-space: nowrap; background: var(--surface-2); color: var(--text-light); border: 1px solid var(--border); }
+.fact-status-import { border: 1px dashed var(--text-light); }
+.fact-status-human { border: 1px solid var(--text-light); color: var(--text); }
+.fact-status-none { border: 1px dotted var(--line-color); background: transparent; color: var(--text-faint); }
+.fact-status .fs-check { font-size: 10px; line-height: 1; }
+.fact-status .fs-dots { display: inline-flex; gap: 2px; }
+.fact-status .fs-dots i { display: block; width: 6px; height: 6px; box-sizing: border-box; border-radius: 50%; border: 1px solid currentColor; background: transparent; }
+.fact-status .fs-dots i.on { background: currentColor; }
+.fact-status--out { background: transparent; }
+@media (max-width: 640px) { .fact-status { font-size: 10.5px; height: 18px; padding: 0 6px; } }
+@media (min-width: 641px) and (max-width: 1024px) { .fact-status { margin-left: 5px; } }
+@media print {
+  .fact-status { background: transparent !important; color: var(--text) !important; border-color: var(--text-light) !important; }
+  .fact-status-none { border-color: var(--text-faint) !important; color: var(--text-light) !important; }
+}
+`;
+
+/** The pills and the key of the marks for an output outside the person page (the gift's cover page, spec 167 §4). */
+export const OUTPUT_MARKS_CSS = FACT_STATUS_FILE_CSS + PP_MARKS_CSS;
+
+/**
  * The whole <style> content of the saved file: the embedded font faces (as the
  * app supplies them; empty = the fallback fonts), the light tokens on :root
  * (no prefers-color-scheme: the file is always "paper"), the frame and the page,
@@ -628,7 +685,7 @@ html.no-js .pp-fig { max-width: 100%; }
 export function personPageFileCss(fontCss = '', moreCss = ''): string {
     // A font face never ends the <style> element early.
     const fonts = fontCss.replace(/<\//g, '<\\/');
-    return `${fonts}\n:root { ${PERSON_PAGE_LIGHT_TOKENS} ${PERSON_PAGE_VIZ_LIGHT_TOKENS} ${FONT_STACKS} ${SEL_LIGHT_DECLS} color-scheme: light; }\n${FILE_FRAME_CSS}${PERSON_PAGE_CSS}${moreCss}${SEL_RULES_CSS}`;
+    return `${fonts}\n:root { ${PERSON_PAGE_LIGHT_TOKENS} ${PERSON_PAGE_VIZ_LIGHT_TOKENS} ${FONT_STACKS} ${SEL_LIGHT_DECLS} color-scheme: light; }\n${FILE_FRAME_CSS}${FACT_STATUS_FILE_CSS}${PERSON_PAGE_CSS}${moreCss}${SEL_RULES_CSS}`;
 }
 
 /**

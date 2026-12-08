@@ -27,7 +27,7 @@
  * not counted.
  */
 
-import { PartnershipId, PersonId, Position, StromData, Partnership } from './types.js';
+import { PartnershipId, Person, PersonId, Position, StromData, Partnership } from './types.js';
 import type { Connection, SpouseLine, OmittedEdge } from './layout/pipeline/types.js';
 import { parseFlexDate, displayYear } from './dates.js';
 import { isDiagramStandIn } from './layout/pipeline/placeholders.js';
@@ -195,6 +195,63 @@ export function marriagesLatestFirst(data: StromData, personId: PersonId): Partn
     const dated = all.filter(id => parseFlexDate(data.partnerships[id]?.startDate));
     const undated = all.filter(id => !parseFlexDate(data.partnerships[id]?.startDate));
     return [...dated.reverse(), ...undated.reverse()];
+}
+
+/**
+ * The person's unions in `tree` (`options` as marriageOrder) in the valid
+ * order `source` gives them (spec 166 C16): an output renders a protected
+ * tree where privacy may have taken the wedding dates the order reads
+ * (stripPartnershipDetails), so it takes the order of the tree before
+ * protection, the one the poster's pills count by. A union `source` does
+ * not know keeps its place after the others.
+ */
+export function marriageOrderFrom(source: StromData, tree: StromData, personId: PersonId, options: MarriageOrderOptions = {}): PartnershipId[] {
+    const ids = marriageOrder(tree, personId, options);
+    return source === tree ? ids : inMarriageOrder(source, personId, ids, id => id);
+}
+
+/**
+ * Every union of the person in the valid order (marriageOrder, the "?"
+ * stand-in families after the marriages), then any the person lists that
+ * the order leaves out, in data order: a whole list of a person's families
+ * (the lineage's families, a CSV row, a list of links). `source` as in
+ * marriageOrderFrom.
+ */
+export function unionsInOrder(data: StromData, personId: PersonId, source: StromData = data): PartnershipId[] {
+    const listed = data.persons[personId]?.partnerships ?? [];
+    const ids = inMarriageOrder(data, personId, listed, id => id).filter((id, i, all) => all.indexOf(id) === i);
+    return source === data ? ids : inMarriageOrder(source, personId, ids, id => id);
+}
+
+/**
+ * An output's own copy of a person (`copy`, its `partnerships` a list of its
+ * own) made to hold the order of the unions `source` gives (spec 166 C16):
+ * the list rearranged in it and marked as set (marriageOrderManual), so the
+ * copy keeps the order once privacy took the dates it is read from. Only for
+ * a copy an output renders, never for a tree that is stored.
+ */
+export function holdMarriageOrder(copy: Person, source: StromData): void {
+    if (copy.partnerships.length < 2 || !source.persons[copy.id]) return;
+    const order = inMarriageOrder(source, copy.id, copy.partnerships, id => id);
+    const marriages = marriageOrder(source, copy.id);
+    copy.partnerships = order;
+    if (marriages.length >= 2) copy.marriageOrderManual = true;
+}
+
+/**
+ * The person's partners in the order of the marriages (unionsInOrder), each
+ * once; `ids` given: only those, the ones no union names after them in the
+ * order of `ids`.
+ */
+export function partnersInMarriageOrder(data: StromData, personId: PersonId, ids?: readonly PersonId[]): PersonId[] {
+    const out: PersonId[] = [];
+    for (const uid of unionsInOrder(data, personId)) {
+        const u = data.partnerships[uid];
+        const other = u ? (u.person1Id === personId ? u.person2Id : u.person1Id) : undefined;
+        if (other && !out.includes(other) && (!ids || ids.includes(other))) out.push(other);
+    }
+    if (ids) for (const id of ids) if (!out.includes(id)) out.push(id);
+    return out;
 }
 
 /** A union's dates as an edit not yet saved has them (the relationships editor's session). */
@@ -721,6 +778,15 @@ export function inBirthOrder(data: StromData, ids: readonly PersonId[]): PersonI
         .map(e => e.id);
 }
 
+/** Each child's first partnership in the data's order holding it (siblingGroups' own family, for a whole render). */
+export function firstUnionOfChild(data: StromData): Map<PersonId, Partnership> {
+    const out = new Map<PersonId, Partnership>();
+    for (const u of Object.values(data.partnerships)) {
+        for (const c of u.childIds) if (!out.has(c)) out.set(c, u);
+    }
+    return out;
+}
+
 /**
  * `ids` (siblings of the person) by the union they were born to: the full
  * siblings first, then for each parent (the person's order of parents) the
@@ -728,12 +794,14 @@ export function inBirthOrder(data: StromData, ids: readonly PersonId[]): PersonI
  * Empty groups are left out; siblings of no such union close the list in a
  * group of their own (no parent). Each group by birth (inBirthOrder).
  */
-export function siblingGroups(data: StromData, personId: PersonId, ids: readonly PersonId[]): SiblingGroup[] {
+export function siblingGroups(data: StromData, personId: PersonId, ids: readonly PersonId[],
+    childUnions?: ReadonlyMap<PersonId, Partnership>): SiblingGroup[] {
     const person = data.persons[personId];
-    if (!person) return [];
+    // No siblings, no groups (without a pass over the tree's partnerships, spec 160 U2).
+    if (!person || ids.length === 0) return [];
     const left = new Set(ids);
     const take = (kids: readonly PersonId[]): PersonId[] => inBirthOrder(data, ids.filter(id => kids.includes(id) && left.delete(id)));
-    const own = Object.values(data.partnerships).find(u => u.childIds.includes(personId));
+    const own = childUnions ? childUnions.get(personId) : Object.values(data.partnerships).find(u => u.childIds.includes(personId));
     const out: SiblingGroup[] = [];
     const full = take(own?.childIds ?? []);
     if (full.length) out.push({ full: true, parentId: null, partnerId: null, ids: full });

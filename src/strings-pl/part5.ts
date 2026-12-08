@@ -109,9 +109,6 @@ export const plPart5: Pick<StringsType, 'danger' | 'emptyStates' | 'relationship
     // Buttons
     card: {
         // The custom card's lines (src/card-fields.ts).
-        dateAbout: 'ok.',
-        dateAfter: 'po',
-        dateBefore: 'przed',
         moreMarriages: (n: number) => `+${n}`,
         ttBaptized: (d: string, sex: string | undefined) => `${sex === 'female' ? 'ochrzczona' : sex === 'male' ? 'ochrzczony' : 'chrz.'} ${d}`,
         // At-a-glance signals (tooltip, aria): evidence, story, what waits.
@@ -264,17 +261,19 @@ export const plPart5: Pick<StringsType, 'danger' | 'emptyStates' | 'relationship
         all: 'Wszystkie wybory…',
         aria: (label: string, n: number) => `Zakres: wybór ${label}, ${nPl(n, 'osoba', 'osoby', 'osób')}`,
         sheetSec: { map: 'Zakres mapy', timeline: 'Zakres osi czasu', table: 'Zakres tabeli' },
+        clearFamily: (name: string) => `Wyczyść wybór Rodzina: ${name}`,
+        clearFamilyTitle: 'Wyczyść wybór (wróć do poprzedniego)',
         highlighted: (label: string) => `Wybór: ${label} wyróżniony`,
     },
     selection: {
         button: 'Wybór',
         pickLabel: 'Wybór osób',
-        prefix: { rod: 'Ród', ancestors: 'Przodkowie:', descendants: 'Potomkowie:', line: 'Linia:', list: 'Lista:' },
+        prefix: { rod: 'Ród', ancestors: 'Przodkowie:', descendants: 'Potomkowie:', line: 'Linia:', list: 'Lista:', family: 'Rodzina:' },
         search: 'Szukaj rodu, osoby, listy…',
         none: 'Brak wyboru',
         noneSub: 'całe drzewo',
         secRods: 'Rody',
-        secPerson: 'Przodkowie i potomkowie',
+        secPerson: 'Osoba',
         secPersons: 'Osoby',
         secLines: 'Linie badań',
         secLists: 'Listy osób',
@@ -294,6 +293,9 @@ export const plPart5: Pick<StringsType, 'danger' | 'emptyStates' | 'relationship
         menuRod: (r: string) => `Ród ${r}`,
         menuAnc: 'Przodków',
         menuDes: 'Potomków',
+        menuFam: 'Rodzinę',
+        famRow: (n: string) => `Rodzina: ${n}`,
+        edit: 'Edytuj…',
         clear: 'Wyczyść wybór',
         row: 'Wybór',
         sheetTitle: 'Wybór',
@@ -329,6 +331,7 @@ export const plPart5: Pick<StringsType, 'danger' | 'emptyStates' | 'relationship
         menuOtherPartners: '∞ Pozostali partnerzy',
         hiddenSiblingsTooltip: 'Rodzeństwo',
         hiddenParentsTooltip: 'Rodzice',
+        parentsOtherLine: 'Tu nienarysowani: rodziny są spokrewnione przez kilka linii.',
         hiddenChildrenTooltip: 'Dzieci',
         placeShowHint: 'Kliknięcie pokazuje je tutaj; widok pozostaje.',
         childrenShownTooltip: 'Dzieci pokazane tutaj',
@@ -706,6 +709,75 @@ export const plPart5: Pick<StringsType, 'danger' | 'emptyStates' | 'relationship
         cancel: 'Anuluj',
         clear: 'Wyczyść wyszukiwanie',
         resultCount: (n: number) => nPl(n, 'osoba', 'osoby', 'osób'),
+        /** The toolbar's field searches the whole tree (spec 165 §1); `placeholder` stays the dialogs' person picker. */
+        placeholderTree: 'Szukaj w drzewie…',
+        shortcutAriaTree: 'Naciśnij /, aby szukać w drzewie',
+        fulltextHint: 'Szuka w osobach, opowieściach, notatkach, domach, źródłach…',
+        fulltextSyntax: 'Kilka słów = wszystkie. "Wyrażenie" w cudzysłowie.',
+        filtersPersonsOnly: 'Filtry dotyczą osób',
+        scopeNote: 'Zakres dotyczy osób i ich tekstów',
+        ft: {
+            group: {
+                person: 'Osoby', house: 'Domy', story: 'Opowieści', note: 'Notatki', couple: 'Związki', source: 'Źródła',
+                media: 'Materiały', research: 'Hipotezy i sprzeczności', place: 'Miejsca', list: 'Linie i listy', inres: 'W badaniach',
+            },
+            groupHead: (l: string, n: number) => `${l} · ${n}`,
+            more: (n: number) => `Pokaż wszystkie (${n})`,
+            all: (n: number) => `Wszystkie wyniki (${n}) ›`,
+            pending: 'Trwa dalsze wyszukiwanie…',
+            edit: 'Edytuj ›',
+            panelTitle: 'Wyniki wyszukiwania',
+            panelSub: (q: string, n: number) => `„${q}” · ${nPl(n, 'wynik', 'wyniki', 'wyników')}`,
+            searchAll: 'Szukaj wszędzie ›',
+            resultsSummary: (p: string, n: number) => `${p} · łącznie ${n}`,
+            inclResearch: 'wraz z badaniami',
+            researchPending: 'Trwa wyszukiwanie w badaniach…',
+            researchFailed: 'Badania nie odpowiedziały.',
+            treeOnly: 'Wyszukiwanie tylko w drzewie.',
+            researchOff: 'Wyszukiwanie tylko w drzewie; badanie jest wyłączone.',
+            openInResearch: 'Otwórz w badaniach',
+            inQueue: 'W kolejce ›',
+            files: (n: number) => `W plikach badań: ${nPl(n, 'wiersz', 'wiersze', 'wierszy')} › strom grep`,
+            res: { task: 'Zadania', search: 'Wyszukiwania', input: 'Wejścia i transkrypcje', lesson: 'Lekcje', session: 'Sesje' },
+            field: {
+                occupation: 'Zawód', text: 'tekst', title: 'tytuł', note: 'notatka', transcript: 'transkrypcja', repository: 'archiwum',
+                callNumber: 'sygnatura', caption: 'wycinek', mediaNote: 'opis', why: 'dlaczego', place: 'miejsce',
+                address: 'dom / adres', cause: 'przyczyna',
+                what: 'co', question: 'pytanie', story: 'opowieść', timeline: 'historia',
+            },
+            hypo: (id: string) => `Hipoteza ${id}`,
+            conflict: (id: string) => `Sprzeczność ${id}`,
+            searched: 'Przeszukano',
+            waiting: 'Czeka',
+            line: 'Linia',
+            list: (n: number) => `Lista · ${n}`,
+            pair: (a: string, b: string) => `${a} i ${b}`,
+            allTypes: 'Wszystko',
+            typesAria: 'Szukaj w typach',
+            typesNone: (n: number) => `W wybranych typach nic. W pozostałych: ${n}`,
+            searchAllTypes: 'Szukaj we wszystkich typach',
+            typesBadge: (n: number) => nPl(n, 'typ', 'typy', 'typów'),
+            typesBadgeTitle: (list: string) => `Szukane tylko w: ${list}`,
+            min3: 'Pozostałe typy od 3 znaków',
+            nothing: (q: string) => `Nic nie znaleziono dla „${q}”`,
+            narrowElsewhere: (s: string, parts: string) => `${s} nic. W całym drzewie: ${parts}.`,
+            scopeLine: 'W linii prostej',
+            scopeView: 'W widoku',
+            countOf: (type: string, n: number): string => {
+                switch (type) {
+                    case 'house': return nPl(n, 'dom', 'domy', 'domów');
+                    case 'story': return nPl(n, 'opowieść', 'opowieści', 'opowieści');
+                    case 'note': return nPl(n, 'notatka', 'notatki', 'notatek');
+                    case 'couple': return nPl(n, 'związek', 'związki', 'związków');
+                    case 'source': return nPl(n, 'źródło', 'źródła', 'źródeł');
+                    case 'media': return nPl(n, 'materiał', 'materiały', 'materiałów');
+                    case 'research': return nPl(n, 'hipoteza lub sprzeczność', 'hipotezy lub sprzeczności', 'hipotez lub sprzeczności');
+                    case 'place': return nPl(n, 'miejsce', 'miejsca', 'miejsc');
+                    case 'list': return nPl(n, 'linia lub lista', 'linie lub listy', 'linii lub list');
+                    default: return nPl(n, 'osoba', 'osoby', 'osób');
+                }
+            },
+        },
     },
 
     // Search scope (spec 137 K1): the whole tree, a person's direct line, the people in view.

@@ -98,7 +98,8 @@ test.describe('search scope: desktop', () => {
         await p.segment('line').click();
         // Josef is Marie's father: an in-law, not Jan's line.
         await p.input.fill('Josef');
-        await expect(p.empty).toHaveText(/Nobody in the direct line\. 1 match in the whole tree\./);
+        // The search of the tree counts the whole tree by type (spec 165 §4, frame 4.5).
+        await expect(p.empty).toHaveText(/Nothing in the direct line\. In the whole tree: 1 person\./);
         await expect(p.items).toHaveCount(0);
         await p.input.press('Enter');
         await expect(p.segment('tree')).toHaveAttribute('aria-checked', 'true');
@@ -195,8 +196,9 @@ test.describe('search scope: phone', () => {
             for (const s of await p.segments.all()) expect(Math.round((await s.boundingBox())!.height)).toBeGreaterThanOrEqual(44);
             const dd = (await p.dropdown.boundingBox())!;
             if (vp.width < vp.height) {
-                expect(Math.round(dd.x)).toBe(8);
-                expect(Math.round(dd.width)).toBe(vp.width - 16);
+                // The search of the tree upright: the list across the whole width (spec 165 §6).
+                expect(Math.round(dd.x)).toBe(0);
+                expect(Math.round(dd.width)).toBe(vp.width);
             } else {
                 expect(dd.width).toBeLessThanOrEqual(440);
                 expect(dd.x + dd.width).toBeLessThanOrEqual(vp.width);

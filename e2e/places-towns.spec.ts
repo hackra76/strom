@@ -145,20 +145,23 @@ test.describe('the Places dialog with towns and houses', () => {
         await expect(row(page, 'hlinsko')).toBeVisible();
     });
 
-    test('Find on the map: the attach note, the town when the house is not found, the offer for the other numbers, one undo', async ({ page }) => {
+    test('Find on the map: who searches, the town when the house is not found, the offer for the other numbers, one undo', async ({ page }) => {
         const asked = await stubGeocoder(page, { [TOWN]: [VILLAGE] });
         await seedTowns(page);
-        // Opened on a house of the group: the group opens and that row's search is ready.
+        // Opened on a house of the group without a location: the group opens with the house's search; Search asks the map (§4).
         await open(page, key(`${TOWN} čp. 4`));
         const r = row(page, key(`${TOWN} čp. 4`));
         await expect(r.locator('.place-search')).toBeVisible();
-        await expect(r.locator('.place-attach-note')).toContainText('Only the location is attached; the entry in the tree stays as it is.');
+        await expect(r.locator('.place-search-who')).toContainText('the entry in the tree does not change.');
+        await expect(r.locator('.place-attach-note')).toHaveCount(0);
         await expect(r.locator('.place-query')).toHaveValue(`${TOWN} čp. 4`);
+        // Opened on it, the map was not asked yet.
+        expect(asked).toEqual([]);
         await r.locator('.place-search-go').click();
 
         // Nothing under the whole name: the town is asked for and attached by the town.
         await shown(page, r.locator('.place-bytown'));
-        await expect(r.locator('.place-bytown')).toHaveText(`⌖ Located by the town of ${TOWN}`);
+        await expect(r.locator('.place-bytown')).toHaveText(`● Located by the town of ${TOWN}`);
         // Every form of the name first (here: without diacritics), then the town.
         expect(asked).toEqual([`${TOWN} čp. 4`, 'Belokamen cp. 4', TOWN]);
         const offer = r.locator('.place-offer');
@@ -186,15 +189,16 @@ test.describe('the Places dialog with towns and houses', () => {
 
     test('a hand search lists kind and region; a town for a single house place says so and the card goes by itself', async ({ page }) => {
         // The sentence's time runs on Playwright's clock (installed by `seedTowns`).
-        await stubGeocoder(page, {
-            'Kopřivná': [
-                { lat: '49.3', lon: '16.2', display_name: 'Kopřivná, Okres Testov, Kraj Testov, Česko', addresstype: 'village' },
-                { lat: '49.31', lon: '16.21', display_name: 'Kopřivná, Malá Strana, Okres Testov, Česko', addresstype: 'road' },
-            ],
-        });
+        const answers: Record<string, Hit[]> = {};
+        await stubGeocoder(page, answers);
         await seedTowns(page);
         await open(page, key('Kopřivná čp. 7'));
         const r = row(page, key('Kopřivná čp. 7'));
+        // Opened on it, its search opens without asking the map; searched by hand under the town's name.
+        answers['Kopřivná'] = [
+            { lat: '49.3', lon: '16.2', display_name: 'Kopřivná, Okres Testov, Kraj Testov, Česko', addresstype: 'village' },
+            { lat: '49.31', lon: '16.21', display_name: 'Kopřivná, Malá Strana, Okres Testov, Česko', addresstype: 'road' },
+        ];
         await r.locator('.place-query').fill('Kopřivná');
         await r.locator('.place-search-go').click();
         const hits = r.locator('.place-candidate');
@@ -204,7 +208,7 @@ test.describe('the Places dialog with towns and houses', () => {
         await expect(hits.nth(1).locator('.place-candidate-sub')).toContainText('street');
         await hits.nth(0).click();
 
-        await expect(r.locator('.place-bytown')).toHaveText('⌖ Located by the town of Kopřivná');
+        await expect(r.locator('.place-bytown')).toHaveText('● Located by the town of Kopřivná');
         // No other house of Kopřivná: only the first sentence, and it goes by itself.
         const offer = r.locator('.place-offer');
         await expect(offer).toHaveText('✓ Location attached to Kopřivná čp. 7, by town.');
@@ -331,7 +335,7 @@ test.describe('the Places dialog with towns and houses', () => {
         })).toEqual(['Kopřivná', '7']);
     });
 
-    test('the geocoding run attaches a house place by its town and its toast opens the places without a location', async ({ page }) => {
+    test('the geocoding run attaches a house place by its town and its toast opens what is to decide', async ({ page }) => {
         await page.route('**://tile.openstreetmap.org/**', route => route.fulfill({
             status: 200, contentType: 'image/png',
             body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64'),
@@ -354,14 +358,15 @@ test.describe('the Places dialog with towns and houses', () => {
             window.Strom.UI.dismissUndoToast();
             document.querySelectorAll('.toast, .family-offer').forEach(t => t.remove());
         });
-        await page.getByRole('button', { name: 'Look up 2 places', exact: true }).click();
+        await page.getByRole('button', { name: 'Find 2 places on the map', exact: true }).click();
 
-        const t = toast(page, 'Found 1 place, 1 of them by town. 1 place not found.');
+        const t = toast(page, 'The map found 1 place, 1 of them by town. It did not find 1 place.');
         await shown(page, t);
         expect((await geos(page))[key(`${TOWN} čp. 4`)]?.byTown).toBe(TOWN);
-        await t.getByRole('button', { name: 'Places' }).click();
+        // Not found by the map: a person's turn (§6), Review › opens Places on what is to decide.
+        await t.getByRole('button', { name: 'Review ›' }).click();
         await expect(modal(page)).toBeVisible();
-        await expect(modal(page).locator('.places-chip[data-filter="none"]')).toHaveAttribute('aria-pressed', 'true');
+        await expect(modal(page).locator('.places-chip[data-filter="decide"]')).toHaveAttribute('aria-pressed', 'true');
         await expect(row(page, 'lhota u nikde')).toBeVisible();
         await expect(row(page, key(`${TOWN} čp. 4`))).toBeHidden();
     });
@@ -433,7 +438,9 @@ for (const theme of ['light', 'dark'] as const) {
                 await open(page, `town:${key(BIG_TOWN)}`);
                 // Two towns of the name, the nearest taken: the app's check marks it, with that sentence in the row.
                 await expect(row(page, k('čp. 1'))).toHaveAttribute('data-state', 'check');
-                await expect(row(page, k('čp. 1')).locator('.place-pin-text')).toBeVisible();
+                await expect(row(page, k('čp. 1')).locator('.place-pin-text:not(.place-sure)')).toBeVisible();
+                // How sure, under the label (§1): an older location, nobody confirmed it.
+                await expect(row(page, k('čp. 1')).locator('.place-sure')).toBeVisible();
 
                 // The offer card (as after a hand search found the town).
                 await page.evaluate(({ k2, town }) => {
@@ -456,6 +463,11 @@ for (const theme of ['light', 'dark'] as const) {
                             if (!e.offsetParent) continue;
                             if (e.scrollWidth - e.clientWidth > 0) out.push(`${s} ${e.closest<HTMLElement>('[data-key]')?.dataset.key ?? ''}: ${e.scrollWidth} > ${e.clientWidth}`);
                         }
+                    }
+                    // The state and source badges wrap inside themselves (§10).
+                    for (const e of document.querySelectorAll<HTMLElement>('#places-modal .place-state, #places-modal .place-origin')) {
+                        if (!e.offsetParent) continue;
+                        if (e.scrollWidth > e.clientWidth + 1) out.push(`${e.className} ${e.closest<HTMLElement>('[data-key]')?.dataset.key ?? ''}: ${e.scrollWidth} > ${e.clientWidth}`);
                     }
                     const m = document.querySelector('#places-modal .places-modal')!.getBoundingClientRect();
                     if (m.left < -0.5 || m.right > window.innerWidth + 0.5) out.push(`dialog ${m.left}..${m.right} of ${window.innerWidth}`);

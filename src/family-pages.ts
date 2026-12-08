@@ -14,14 +14,16 @@
 import { personMedia, personMediaCount } from './media.js';
 import { HouseId, Partnership, PartnershipId, Person, PersonId, StromData } from './types.js';
 import { personSourceIds } from './model-values.js';
+import { OutputMarkOptions, reliabilityOptionsOf } from './reliability.js';
+import { treeHasAnySource } from './evidence-level.js';
 import { PrivacyMode } from './privacy.js';
 import { getStringsForLang, Language } from './strings.js';
-import { yearOf } from './dates.js';
+import { lifeYears, widenYearSpan, yearOf, type YearSpan } from './dates.js';
 import { letterAtStart } from './index-letter.js';
 import { placeAliasMap, variantGroupKey } from './place-groups.js';
 import { placeKey } from './places.js';
 import { findHouse, houseNamedTitle } from './houses.js';
-import { shownNameOrEmpty, shownNameParts } from './person-name.js';
+import { shownGivenOrSurname, shownNameOrEmpty, shownNameParts } from './person-name.js';
 import { feminineForm, isGapOnlyName } from './surnames.js';
 export { isGapOnlyName };
 import { asciiSlug } from './filenames.js';
@@ -30,6 +32,7 @@ import {
     LineageIndex, Rod, RodId, Selection, otherFamilyRods, rodGenerations, rodNameForms, rodOfPersonForCrumbs, rods as allRods, selection, spouseRodOf,
 } from './lineage.js';
 import { BookSelectionSpec, lineageSpec } from './book-model.js';
+import { listOutputTitle } from './book-options.js';
 import { sortRods } from './rods-overview.js';
 import { PERSON_PAGE_DEFAULT_PRIVACY, ProtectedPersonPageTree, dataUrlImageSize, personPageFileName, protectPersonPageTree, protectedHouseOutputs, type PersonPageOptions } from './person-page.js';
 import { housePageTitle } from './house-page.js';
@@ -110,8 +113,16 @@ export interface PageSetOptions {
     sources?: boolean;
     /** The stories of persons and couples (default true). */
     stories?: boolean;
-    /** What the person pages carry (1102 §4.4, default all on); `sources` and `stories` here win over the fields above. */
+    /**
+     * What the person pages carry (1102 §4.4, default all on but `reliability`, off unless the caller gives the
+     * default of Settings, spec 167 §3); `sources` and `stories` here win over the fields above.
+     */
     groups?: Partial<PageSetGroups>;
+    /**
+     * How the facts' marks are worked out when the set has them (`groups.reliability`, spec 167 §3; the app's
+     * outputMarkOptionsNow); none: from the tree alone (no bridge, not the research's tree).
+     */
+    marks?: OutputMarkOptions;
     /** A timeline page for every line with a page (1102 §5, default false: the dialog's "Timelines", the window on). */
     timelines?: boolean;
     /**
@@ -124,6 +135,14 @@ export interface PageSetOptions {
     now?: Date;
     /** The app's window while the tree's images come (spec 116 §5, PersonPageOptions.imageWait); never a file. */
     imageWait?: PersonPageOptions['imageWait'];
+    /** A fact's main citation ★ on the person pages (PersonPageOptions.citationMain, spec 166 B-N5); default none. */
+    citationMain?: boolean;
+    /**
+     * The living as a gift's package shows them (spec 166 D4): its pages are built on data the package already
+     * protected, `full` living people in full and `others` by the package's mode for the other living. The
+     * footer then says that, not the sentence of the set's own mode.
+     */
+    livingShown?: { full: number; others: number; mode: PrivacyMode };
     /**
      * The houses (spec 145 T6): pages of their own linked with the people
      * (default), only a mention of the house without its pages, or none at all.
@@ -152,9 +171,11 @@ export interface PageSetGroups {
     sources: boolean;
     materials: boolean;
     pdf: boolean;
+    /** Each fact's reliability mark on the person pages and the key on the introduction (spec 167 §3). */
+    reliability: boolean;
 }
 
-export const PAGE_SET_GROUP_KEYS: readonly (keyof PageSetGroups)[] = ['history', 'childEvents', 'stories', 'sources', 'materials', 'pdf'];
+export const PAGE_SET_GROUP_KEYS: readonly (keyof PageSetGroups)[] = ['history', 'childEvents', 'stories', 'sources', 'materials', 'pdf', 'reliability'];
 
 export interface PageSetContext {
     /** A reduced copy of an image for 'small' (made beforehand: the canvas is asynchronous). */
@@ -168,7 +189,9 @@ export interface PageSetContext {
 export interface PageSet {
     spec: BookSelectionSpec;
     options: Required<Pick<PageSetOptions, 'lang' | 'privacy' | 'families' | 'clips' | 'photos' | 'map' | 'sources' | 'stories' | 'timelines' | 'minimal' | 'houses'>> & { now: Date; groups: PageSetGroups }
-        & Pick<PageSetOptions, 'imageWait'>;
+        & Pick<PageSetOptions, 'imageWait' | 'citationMain' | 'livingShown'>
+        /** The facts' marks of the person pages (spec 167 §3); null: off, nothing of them anywhere in the set. */
+        & { marks: OutputMarkOptions | null };
     /** The research's history for the timelines (null: none). */
     history: { payload: HistoryPayload; env?: PersonHistoryEnv } | null;
     selection: Selection;
@@ -451,11 +474,15 @@ export function surnameFirst(p: Person): string {
     return [parts.surname.trim(), parts.given.trim()].filter(Boolean).join(' ') || shownNameOrEmpty(p) || '?';
 }
 
-/** "Josef and Anna": the first names, husband first (§3.2), plain text. */
+/**
+ * "Josef and Anna": the first names, husband first (§3.2), plain text — the
+ * given names the shown name has (a married name's own, spec 166 C20), titles
+ * aside; without one the shown surname.
+ */
 export function familyFirstNames(tree: StromData, u: Partnership, lang: Language): string {
     const and = getStringsForLang(lang).book.and;
     const ps = partnersOf(tree, u);
-    return ps.length ? ps.map(p => p.firstName?.trim() || p.lastName?.trim() || '?').join(` ${and} `) : '?';
+    return ps.length ? ps.map(p => shownGivenOrSurname(p)).join(` ${and} `) : '?';
 }
 
 /** "Josef Fíšek and Anna Kvapilová": the family page's title (§2.1), plain text. */
@@ -465,14 +492,9 @@ export function familyTitle(tree: StromData, u: Partnership, lang: Language): st
     return ps.length ? ps.map(p => shownNameOrEmpty(p) || '?').join(` ${and} `) : '?';
 }
 
-/** "1820–1894", "* 1952", "† 1890" or '' (from the protected tree). */
+/** "1820–1894", "~1880–1921", "* 1952", "† <1890" or '' (from the protected tree): the years with their uncertainty (spec 166 C19). */
 function yearsOf(p: Person | undefined): string {
-    if (!p) return '';
-    const b = yearOf(p.birthDate), d = yearOf(p.deathDate);
-    if (b !== null && d !== null) return `${b}–${d}`;
-    if (b !== null) return `* ${b}`;
-    if (d !== null) return `† ${d}`;
-    return '';
+    return p ? lifeYears(p.birthDate, p.deathDate) : '';
 }
 
 function roman(n: number): string {
@@ -546,17 +568,25 @@ export function buildPageSet(data: StromData, spec: BookSelectionSpec, opts: Pag
     const groups: PageSetGroups = {
         history: opts.groups?.history ?? true, childEvents: opts.groups?.childEvents ?? true, stories, sources,
         materials: opts.groups?.materials ?? true, pdf: opts.groups?.pdf ?? true,
+        // The facts' marks: the caller gives the default (Settings, the gift's choice); the module reads no setting.
+        reliability: opts.groups?.reliability ?? false,
     };
     const options: PageSet['options'] = {
         lang, privacy: opts.privacy ?? PERSON_PAGE_DEFAULT_PRIVACY, families: opts.families ?? 'pages',
         clips: opts.clips ?? 'full', photos: opts.photos ?? 'full', map: opts.map ?? true,
         sources, stories, groups, timelines: opts.timelines ?? false, minimal: opts.minimal ?? false, houses: opts.houses ?? 'pages',
-        now: opts.now ?? new Date(),
+        now: opts.now ?? new Date(), marks: null,
         ...(opts.imageWait ? { imageWait: opts.imageWait } : {}),
+        ...(opts.citationMain ? { citationMain: true } : {}),
+        ...(opts.livingShown ? { livingShown: opts.livingShown } : {}),
     };
     // Ancestors without a depth: the dialog's default (§4.1).
     if (spec.kind === 'ancestors' && spec.generations == null) spec = { ...spec, generations: PAGE_SET_ANCESTOR_GENERATIONS };
-    const prot = protectPersonPageTree(data, options.privacy, options.now);
+    const prot = protectPersonPageTree(data, options.privacy, options.now, options.lang);
+    // The facts' marks over the protected tree (spec 167 §3), as the book works them out.
+    if (groups.reliability) {
+        options.marks = opts.marks ?? { ...reliabilityOptionsOf(prot.tree, false, false), treeHasSources: treeHasAnySource(prot.tree) };
+    }
     if (!options.stories) {
         // Without stories: the protected copy loses them (the tree itself is untouched).
         for (const [id, p] of Object.entries(prot.tree.persons)) if (p.story) prot.tree.persons[id as PersonId] = { ...p, story: undefined };
@@ -604,10 +634,13 @@ export function buildPageSet(data: StromData, spec: BookSelectionSpec, opts: Pag
     } else if (spec.kind === 'descendants') {
         const name = startLeft(spec.person) ? '' : nameOf(tree, spec.person);
         intro = { slug: uniqueSlug(`potomci-${asciiSlug(name)}`, used), kind: 'branch', id: spec.person, title: name ? S.book.titleDescendants(name) : S.book.titleDescendantsOnly, crumbs: [] };
-    } else if (spec.kind === 'persons' || spec.kind === 'gift' || spec.kind === 'house') {
+    } else if (spec.kind === 'persons' || spec.kind === 'gift' || spec.kind === 'house' || spec.kind === 'family' || spec.kind === 'list') {
         // Chosen people (1102 §4.2): their introduction groups them by line; a person's family tree (spec 093 §10) the same, named after the person;
-        // a house's family (spec 030 §8, the book's pages) after the house.
+        // a house's family (spec 030 §8, the book's pages) after the house; a person's family after the person, a list by its name
+        // naming the living as the pages do (spec 166 O7, C29).
         const title = spec.kind === 'gift' ? (startLeft(spec.personId) ? S.book.titleGiftOnly : S.book.titleGift(nameOf(tree, spec.personId)))
+            : spec.kind === 'family' ? (startLeft(spec.personId) ? S.book.titleFamilyOnly : S.book.titleFamily(nameOf(tree, spec.personId)))
+            : spec.kind === 'list' ? listOutputTitle(data, spec.listId, options.privacy !== 'full' ? tree : undefined, lang) ?? F.selPersons
             : spec.kind === 'house' ? autoHouseTitle(tree, spec) : F.selPersons;
         intro = { slug: uniqueSlug(PAGE_SET_HUB_SLUG, used), kind: 'persons', title, crumbs: [] };
     } else if (whole) {
@@ -960,8 +993,13 @@ export function pageSetFileName(set: PageSet): string {
             stem = F.fileStem.persons;
             break;
         case 'gift':
-            // A person's family tree (spec 093 §10): named after the person, unless they are protected.
+        case 'family':
+            // A person's family tree (spec 093 §10) and family (spec 166 O7): named after the person, unless they are protected.
             stem = set.protectedTree.living.has(set.spec.personId) ? F.fileStem.persons : fileWords(intro?.title ?? '');
+            break;
+        case 'list':
+            // A list (spec 166 C29): by the introduction's title, its name as the pages show it.
+            stem = fileWords(intro?.title ?? '') || F.fileStem.persons;
             break;
         case 'tree':
             stem = fileWords(intro?.title ?? '') || F.fileStem.tree;
@@ -1005,7 +1043,9 @@ const SMALL_UNKNOWN_RATIO = 0.35;
 export interface PageSetImage { dataUrl: string; kind: RegistryImageKind; w?: number; h?: number; chars?: number }
 
 /**
- * The images the set's pages show, each once: portraits and image attachments (photos), excerpts of the cited sources (clips).
+ * The images the set's pages show, each once: portraits and image attachments (photos), the couples' photos of the
+ * family pages (spec 166 D-a: as family-pages-html shows them, none for a couple with a protected living partner),
+ * excerpts of the cited sources (clips).
  * A pooled image (its reference, or its stand-in) by its catalog entry: its volume and size, not the reference's few
  * characters (1127: a tree with its photos in the pool was estimated without them).
  */
@@ -1036,6 +1076,13 @@ export function pageSetImages(set: PageSet): PageSetImage[] {
             const u = tree.partnerships[uid];
             for (const s of [...(u?.sourceIds ?? []), ...(u?.divorceSourceIds ?? [])]) sources.add(s);
         }
+    }
+    for (const uid of set.familySlug.keys()) {
+        const u = tree.partnerships[uid];
+        if (!u?.photo) continue;
+        const partners = [u.person1Id, u.person2Id].filter(pid => !!realPerson(tree, pid));
+        if (partners.some(pid => isProtectedPerson(set.protectedTree, pid))) continue;
+        add(u.photo, 'photo');
     }
     for (const sid of sources) for (const x of tree.sources?.[sid]?.excerpts ?? []) add(x.dataUrl, 'clip', x.width, x.height);
     return out;
@@ -1143,11 +1190,12 @@ export function estimatePageSetSize(set: PageSet, opts: { clips?: ImageChoice; p
 }
 
 /** A place of the set's people (§3.5 the index of places): who has a dated record there, and when. */
-export interface SetPlaceRow {
+export interface SetPlaceRow extends YearSpan {
     /** placeKey of the name (the same grouping as rodPlaceSpans). */
     key: string;
     /** The spelling used most. */
     name: string;
+    /** The first and the last year there (YearSpan: each as its record shows it, "~1798", spec 166 C19). */
     from: number;
     to: number;
     /** The people with a record there, by birth. */
@@ -1165,21 +1213,20 @@ export interface SetPlaceRow {
 export function pageSetPlaces(set: Pick<PageSet, 'protectedTree' | 'selection' | 'personSlug' | 'options'>): SetPlaceRow[] {
     const tree = set.protectedTree.tree;
     const shown = (id: PersonId | undefined | null): boolean => !!id && set.personSlug.has(id);
-    const acc = new Map<string, { names: Map<string, number>; keys: Map<string, number>; from: number; to: number; ids: Set<PersonId> }>();
+    const acc = new Map<string, { names: Map<string, number>; keys: Map<string, number>; span: YearSpan; ids: Set<PersonId> }>();
     // A place's spellings are one row (§4 of spec 034): by its research record or Unify's other names.
     const ctx = { data: tree, aliases: placeAliasMap(tree) };
     const note = (place: string | undefined, date: string | undefined, who: PersonId): void => {
         const name = place?.trim();
-        const year = yearOf(date);
-        if (!name || year === null) return;
+        const one = widenYearSpan(null, date);
+        if (!name || !one) return;
         const own = placeKey(name) || name.toLowerCase();
         const key = variantGroupKey(own, ctx) ?? own;
         let a = acc.get(key);
-        if (!a) { a = { names: new Map(), keys: new Map(), from: year, to: year, ids: new Set() }; acc.set(key, a); }
+        if (!a) { a = { names: new Map(), keys: new Map(), span: one, ids: new Set() }; acc.set(key, a); }
         a.keys.set(own, (a.keys.get(own) ?? 0) + 1);
         a.names.set(name, (a.names.get(name) ?? 0) + 1);
-        a.from = Math.min(a.from, year);
-        a.to = Math.max(a.to, year);
+        a.span = widenYearSpan(a.span, date)!;
         a.ids.add(who);
     };
     for (const id of set.selection.personIds) {
@@ -1210,7 +1257,7 @@ export function pageSetPlaces(set: Pick<PageSet, 'protectedTree' | 'selection' |
         .map(({ key, name, keys, a }) => ({
             key, name,
             ...(keys.length ? { alsoKeys: keys } : {}),
-            from: a.from, to: a.to,
+            ...a.span,
             personIds: [...a.ids].sort((x, y) => born(x) - born(y) || nameOf(tree, x).localeCompare(nameOf(tree, y), lang)),
         }))
         .sort((x, y) => y.personIds.length - x.personIds.length || x.from - y.from || x.name.localeCompare(y.name, lang));

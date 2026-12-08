@@ -11,6 +11,7 @@ import {
     RESEARCH_BRIDGE_ACTIONS, RESEARCH_BRIDGE_MARKS, researchBridgeMark, setResearchDeviceState, researchDeviceAllows,
     researchDeviceMark, deviceAllows, deviceActionOfBridgeWrite, noteResearchDeviceRefused, researchDeviceLinkAllows,
     researchDeviceAgentLink, DEVICE_AGENT_START, DEVICE_AGENT_BRIDGE, houseImportLink, houseSearchLink, houseChatLink, noteResearchDeviceActions,
+    findFeature,
 } from '../research-link.js';
 import { researchActionLabel, researchBridgeActionLabel, researchBridgeAgentLabel, researchLinkFlags } from '../ui/research-open-mark.js';
 import { syncActionMark } from '../ui/research-sync-ui.js';
@@ -157,6 +158,9 @@ describe('the map of research actions to their marks', () => {
         // Stop one run and the most runs at once (spec 126 U10): through the bridge, no terminal, no new agent: nothing.
         expect(RESEARCH_BRIDGE_MARKS['run-stop']).toBe('none');
         expect(RESEARCH_BRIDGE_MARKS['run-limit']).toBe('none');
+        // Deciding in the app and "Pair and send" (spec 174 U4 §7, D2): sealed through the bridge, the code in the research's window.
+        for (const a of ['conflict-decide', 'hypothesis-decide', 'decide-bulk', 'here-pair'] as const) expect(RESEARCH_BRIDGE_MARKS[a]).toBe('none');
+        expect(researchBridgeActionLabel(strings.conflict.pairSend, 'here-pair')).toBe(strings.conflict.pairSend);
         expect(researchBridgeActionLabel(strings.materials.agentSort.sort, 'run-stop')).not.toContain('research-ai-badge');
         const sort = researchBridgeActionLabel(strings.materials.agentSort.sort, 'material-sort');
         expect(sort).toContain('research-ai-badge');
@@ -185,6 +189,32 @@ describe('the map of research actions to their marks', () => {
         expect(RESEARCH_BRIDGE_MARKS['audit-decide']).toBe('none');
         expect(researchBridgeActionLabel(strings.health.runStop, 'health-stop')).toBe(strings.health.runStop);
         expect(researchBridgeActionLabel(strings.health.fAccept, 'audit-decide')).toBe(strings.health.fAccept);
+        // Places queued for the research to look up or check (DEV mista-dohledani §4): the AI badge alone; out of the queue: nothing.
+        expect(RESEARCH_BRIDGE_MARKS['places-queue']).toBe('bridgeAgent');
+        expect(RESEARCH_BRIDGE_MARKS['places-check']).toBe('bridgeAgent');
+        expect(RESEARCH_BRIDGE_MARKS['places-unqueue']).toBe('none');
+        const look = researchBridgeActionLabel(strings.places.onMap.lookResearchShort, 'places-queue');
+        expect(look).toContain('research-ai-badge');
+        expect(look).not.toContain('research-open-mark');
+    });
+
+    it('marks the search of the tree\'s ways into the research (spec 165 §7): a record shown and its files searched open its terminal', () => {
+        const show = researchSchemeUrl('open', { tree: TREE, show: 'i0031' });
+        expect(show).toBe(`strom-research://open?tree=${TREE}&show=I0031`);
+        const grep = researchSchemeUrl('open', { tree: TREE, grep: '  mlynář "Hrotek" & syn ' });
+        expect(grep).toBe(`strom-research://open?tree=${TREE}&grep=${encodeURIComponent('mlynář "Hrotek" & syn')}`);
+        for (const url of [show!, grep!]) {
+            expect(researchUrlMark(url)).toBe('terminal');
+            expect(researchLinkFlags(url)).toEqual({ research: true, ai: false });
+        }
+        // A query the research refuses, an id it cannot read, or both at once: no link.
+        expect(researchSchemeUrl('open', { tree: TREE, grep: 'x'.repeat(201) })).toBeNull();
+        expect(researchSchemeUrl('open', { tree: TREE, grep: 'a\u0007b' })).toBeNull();
+        expect(researchSchemeUrl('open', { tree: TREE, grep: '   ' })).toBeNull();
+        expect(researchSchemeUrl('open', { tree: TREE, show: 'T08 15' })).toBeNull();
+        expect(researchSchemeUrl('open', { tree: TREE, show: 'T0815', grep: 'mlynář' })).toBeNull();
+        // The plain link stays as it was.
+        expect(researchSchemeUrl('open', { tree: TREE })).toBe(`strom-research://open?tree=${TREE}`);
     });
 });
 
@@ -202,6 +232,8 @@ describe('on a device of the home network (spec 094 §6)', () => {
         expect(researchUrlMark(researchSchemeUrl('chat', { tree: TREE })!)).toBe('none');
         expect(researchLinkFlags(researchSchemeUrl('open', { tree: TREE })!)).toEqual({ research: false, ai: false });
         expect(researchBridgeActionLabel(strings.verify.start, 'verify')).toBe(strings.verify.start);
+        // The search of the tree never asks the research on a device (the gateway refuses /find: spec 165 §7).
+        expect(findFeature(['find'])).toBe(false);
     });
 
     it('allows only the actions of the table: the tree\'s own through the bridge, decisions the gateway announced', () => {
@@ -429,6 +461,12 @@ describe('on a device of the home network (spec 094 §6)', () => {
         noteResearchDeviceRefused('work');
         expect(researchDeviceAgentLink(url('work', { workDo: 'loop' }))).toBe(false);
         expect(researchDeviceMark('work')).toBe('hidden');
+    });
+
+    it('outside the device mode the search of the tree asks the research that says find', () => {
+        expect(findFeature(['find', 'house'])).toBe(true);
+        expect(findFeature(['house'])).toBe(false);
+        expect(findFeature(null)).toBe(false);
     });
 
     it('outside the device mode changes nothing: every action allowed, every mark its own', () => {

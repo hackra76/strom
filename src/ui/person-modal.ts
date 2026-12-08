@@ -66,6 +66,7 @@ import { suggestMarriedSurname, MarriedSurnameSuggestion } from '../married-sugg
 import { isValidDateInput, normalizeDateInput, formatDateForInput, yearOf } from '../dates.js';
 import { autoGrowAll } from './autogrow.js';
 import { computePersonLifeline, LifelinePoint } from '../timeline.js';
+import { kinPointHtml, kinCoupleEventHtml, twinNames, type KinRowCtx } from '../chronology-kin.js';
 import { lifelineGlyph } from '../lifeline-glyphs.js';
 import { buildLineages, rodLabels, RodId } from '../lineage.js';
 import { familyFirstNames, familyHasWindowPage } from '../family-pages.js';
@@ -87,6 +88,8 @@ import {
     photoChanged, canRecropPhoto, personPhotoKey,
 } from './person-photo-model.js';
 import { guardEdit } from './browse-mode-ui.js';
+import { selectionPersonIds } from '../view-selection.js';
+import { selectionIndex } from './view-selection-ui.js';
 
 /**
  * Delete person sits in the footer, except on a phone (T24): there the footer
@@ -459,7 +462,7 @@ export const personModalMethods = uiModule({
             + `<div class="pm-rod-menu" role="menu" aria-label="${esc(menuLabel)}" hidden>`
             // Person page first (1 Dec 2026), the person's houses when more than one, then 026 §7, 1102 §3.2:
             // Show in tree · Family line page · Family page (…) · Family book… · Pages for selected people… · Edit… · Start…
-            + item('person', strings.personPage.menu) + houseItems
+            + item('person', strings.personPage.menu) + this.personModalFamilyItem(saved ? person!.id : null) + houseItems
             + (value ? item('show', getSelectedRod() === value.row.rodId ? strings.selection.clear : R.showInTree) + item('page', strings.familyPages.rodPage) + famHtml + item('book', R.book)
                 + item('selpages', strings.familyPages.selPersonsAction)
                 + item('edit', R.edit, locked) + item('split', R.split, locked)
@@ -471,6 +474,21 @@ export const personModalMethods = uiModule({
             el.addEventListener('click', (e) => this.onPersonModalRodClick(e));
             el.addEventListener('keydown', (e) => this.onPersonModalRodKey(e));
         }
+    },
+
+    /**
+     * "Family" under the person page in ⋯ (spec 166 C30): the card menu's and
+     * the person page's action, selecting the person's family (circle 1) in
+     * the view under the dialog; only when there is someone besides the person.
+     */
+    personModalFamilyItem(personId: PersonId | null): string {
+        if (!personId) return '';
+        const { index } = selectionIndex();
+        const ids = selectionPersonIds(index.data, index, { kind: 'family', personId });
+        if (!ids || ids.size - (ids.has(personId) ? 1 : 0) <= 0) return '';
+        return `<button type="button" role="menuitem" class="pm-rod-item pm-rod-item--fam" data-rod-act="person-family">`
+            + `<span class="pm-rod-item-t">${this.escapeHtml(strings.personPage.familySel)}</span>`
+            + `<span class="pm-rod-item-n" aria-hidden="true">${ids.size}</span></button>`;
     },
 
     /** A click in the row: a lineage's name, the ⋯ button or an item of its menu. */
@@ -506,6 +524,12 @@ export const personModalMethods = uiModule({
             this.closePersonModalRodMenu();
             const house = itemEl.dataset.house;
             this.leavePersonModalThen(() => house ? this.openHouse(house) : this.showPersonPage(personId));
+            return;
+        }
+        if (itemEl.dataset.rodAct === 'person-family') {
+            // As the card's menu and the person page (spec 166 C30): the dialog closes, the family selected in the view under it.
+            this.closePersonModalRodMenu();
+            this.leavePersonModalThen(() => this.selectPersonFamily(personId, { ring: 1 }, 'person'));
             return;
         }
         const rodId = el.dataset.rod as RodId | undefined;
@@ -1171,8 +1195,14 @@ export const personModalMethods = uiModule({
         const focusKey = (document.activeElement as HTMLElement | null)?.closest?.('#pm-lifeline-body [data-hfocus]')?.getAttribute('data-hfocus');
         // An address at a house of the tree is the link to the house (spec 030 §5).
         const houseOf = this.eventHouseFinder();
+        // Another person's row says what they are to the person (spec 164 §12).
+        const data = DataManager.getData();
+        const kin: KinRowCtx = {
+            data, xId: id, lang: getCurrentLanguage(), S: strings, esc: t => this.escapeHtml(t),
+            twins: twinNames(points, data), nameHtml: (pid, name) => this.lifelinePersonHtml(name, pid),
+        };
         const rows = points.map(pt => {
-            const desc = this.lifelineDescription(pt);
+            const desc = this.lifelineDescription(pt, kin);
             let extra = eventDetailLineHtml(pt.details, true, address => {
                 const house = houseOf(pt.place, address);
                 return house ? this.houseLinkHtml(house, address) : null;
@@ -1212,7 +1242,7 @@ export const personModalMethods = uiModule({
         }
         // A name or a place inside a row is its own link (T17); it must not
         // also open the row's couple event.
-        const fromLink = (e: Event): boolean => !!(e.target as HTMLElement).closest('.pm-lifeline-link, .pm-place-badge, .pm-house-link');
+        const fromLink = (e: Event): boolean => !!(e.target as HTMLElement).closest('.pm-lifeline-link, .pm-place-badge, .pm-place-menu-btn, .pm-house-link');
         body.querySelectorAll<HTMLElement>('.pm-lifeline-row.is-link').forEach(row => {
             const open = () => this.showEditCoupleEventModal(
                 row.dataset.partnershipId as PartnershipId, row.dataset.eventId ?? '');
@@ -1236,12 +1266,20 @@ export const personModalMethods = uiModule({
                 this.leavePersonModalThen(() => this.openHouse(house));
             });
         });
-        // The state badge of a place without a location opens the same menu as its name.
+        // The state badge of a place without a location opens the same menu as its name; the "!" of a location to
+        // check is its own button that opens the menu (the name opens the map, §7).
+        body.querySelectorAll<HTMLButtonElement>('.pm-lifeline-place .pm-place-menu-btn').forEach(btn => {
+            btn.addEventListener('click', (e: MouseEvent) => {
+                e.stopPropagation();
+                if (btn.dataset.place !== undefined) this.openPlaceMenu(btn.dataset.place, btn);
+            });
+        });
         body.querySelectorAll<HTMLElement>('.pm-lifeline-place .pm-place-badge').forEach(badge => {
+            if (badge.closest('.pm-place-menu-btn')) return;
             badge.addEventListener('click', (e: MouseEvent) => {
                 e.stopPropagation();
                 const btn = badge.closest('.pm-lifeline-place')?.querySelector<HTMLButtonElement>('.pm-lifeline-link.is-place');
-                if (btn?.dataset.place !== undefined) this.openLifelinePlace(btn.dataset.place, btn);
+                if (btn?.dataset.place !== undefined && btn.getAttribute('aria-haspopup')) this.openLifelinePlace(btn.dataset.place, btn);
             });
         });
     },
@@ -1303,16 +1341,18 @@ export const personModalMethods = uiModule({
     /**
      * The "· place" of a life-timeline row: a link to the map, or — while
      * the place has no coordinates — to its menu, with the place's state as
-     * a small badge (§8). In a locked tree, where nothing can change, a place
-     * without coordinates stays plain text.
+     * a small badge (§8); a place with coordinates has the muted mark of its
+     * source after it, a location to check its "!" badge first (§7). In a
+     * locked tree, where nothing can change, a place without coordinates
+     * stays plain text.
      */
     lifelinePlaceHtml(place: string | undefined): string {
         if (!place) return '';
         const esc = this.escapeHtml(place);
         const hasGeo = this.lifelinePlace(place).hasGeo;
         if (!hasGeo && DataManager.isTreeLocked()) return ` <span class="pm-lifeline-place">· ${esc}</span>`;
-        const badge = hasGeo ? '' : this.lifelinePlaceBadge(place);
-        const menu = badge ? ' aria-haspopup="menu" aria-expanded="false"' : '';
+        const badge = this.lifelinePlaceBadge(place);
+        const menu = badge && !hasGeo ? ' aria-haspopup="menu" aria-expanded="false"' : '';
         return ` <span class="pm-lifeline-place">· <button type="button" class="pm-lifeline-link is-place" data-place="${esc}"${menu}>${esc}</button>${badge ? ` ${badge}` : ''}</span>`;
     },
 
@@ -1333,36 +1373,21 @@ export const personModalMethods = uiModule({
         if (head) head.setAttribute('aria-expanded', String(!collapsed));
     },
 
-    /** Localized description (HTML, escaped) for one life-timeline point. */
-    lifelineDescription(pt: LifelinePoint): string {
+    /** Localized description (HTML, escaped) for one life-timeline point; another person with the relation (spec 164 §12). */
+    lifelineDescription(pt: LifelinePoint, kin: KinRowCtx): string {
         const pm = strings.personModal;
         const place = this.lifelinePlaceHtml(pt.place);
-        const who = pt.relatedName ? this.lifelinePersonHtml(pt.relatedName, pt.relatedId) : '';
+        const text = kinPointHtml(kin, pt);
+        if (text !== null) return `${text}${pt.kind === 'child' ? '' : place}`;
         switch (pt.kind) {
             case 'birth':
                 return `${pm.lifelineBorn}${place}`;
             case 'death':
                 return `${pm.lifelineDied}${place}`;
-            case 'marriage':
-                return `${pt.relatedName ? pm.lifelineMarried(who) : pm.lifelineMarriedUnknown}${place}`;
-            case 'divorce':
-                if (pt.unmarried) {
-                    return `${pt.relatedName ? pm.lifelineRelationEnded(who) : pm.lifelineRelationEndedUnknown}${place}`;
-                }
-                return `${pt.relatedName ? pm.lifelineDivorced(who) : pm.lifelineDivorcedUnknown}${place}`;
-            case 'child':
-                return pt.relatedName ? pm.lifelineChild(who) : pm.lifelineChildUnknown;
-            case 'childEvent': {
-                // "Marie Nováková: marriage · Praha" — the child named first.
-                const types = pm.lifelineChildEventTypes;
-                const what = pt.childEvent === 'divorce' && pt.unmarried ? types.relationEnded
-                    : types[pt.childEvent ?? 'death'];
-                return `${pm.lifelineChildEvent((who || '?'), what)}${place}`;
-            }
             case 'coupleEvent': {
-                // "Banns — Marie Dvořáková · Dolní Lhota"; witnesses and house go below.
+                // "Banns — wife Marie Dvořáková · Dolní Lhota"; witnesses and house go below.
                 const label = this.escapeHtml(coupleEventLabel({ type: pt.coupleType ?? 'custom', customLabel: pt.customLabel }));
-                return `${pt.relatedName ? pm.lifelinePartnerEvent(label, who) : label}${place}`;
+                return `${kinCoupleEventHtml(kin, pt, label)}${place}`;
             }
             default: {
                 const label = pt.eventType === 'custom'

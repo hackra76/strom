@@ -1,9 +1,15 @@
 /**
- * The person's detail on the Timeline (spec 128 §2): pure model, fixed clock.
+ * The person's detail on the Timeline (spec 128 §2) and its Family section
+ * (spec 164 §2): pure model, fixed clock.
  */
 
-import { describe, it, expect } from 'vitest';
-import { computeTimelineDetail, personFamilyIds, type TimelineHistoryItem, type TimelineLocalItem } from '../timeline.js';
+import { describe, it, expect, afterEach } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { computeTimelineDetail, computeTimelineFamily, type TimelineHistoryItem, type TimelineLiving, type TimelineLocalItem } from '../timeline.js';
+import { livingPersonIds } from '../privacy.js';
+import { buildLineages } from '../lineage.js';
+import { setLanguage, strings } from '../strings.js';
 import { timelineRowTops, timelineRowAt } from '../timeline-chart.js';
 import { StromData, PersonId, PartnershipId, Person, Partnership, Gender } from '../types.js';
 
@@ -81,17 +87,6 @@ describe('computeTimelineDetail', () => {
         expect(own).toEqual(['1843 birth 0', '1867 marriage 23', '1868 child 25', '1901 death 58']);
     });
 
-    it('lists the kin two and three generations away whose life met the person\'s', () => {
-        const det = computeTimelineDetail(family(), 'm', { now: NOW })!;
-        expect(det.contemporaries.map(w => [w.rel, w.personId, w.diedAtAge ?? null, w.knewYears ?? null])).toEqual([
-            ['greatGrandparent', 'gg', 3, null],
-            ['grandparent', 'g', 6, null],
-            ['grandchild', 'gc1', null, 7],
-            ['grandchild', 'gc2', null, 1],
-        ]);
-        expect(det.contemporaries.find(w => w.personId === 'g')!.estimated).toBe(true);
-    });
-
     it('keeps the history during the life only, with the age at its year', () => {
         const ev = (id: string, year: number, year2?: number): TimelineHistoryItem =>
             ({ id, year, ...(year2 ? { year2 } : {}), kind: 'war', scope: 'region', text: id, persons: ['m'] } as TimelineHistoryItem);
@@ -119,9 +114,157 @@ describe('computeTimelineDetail', () => {
     });
 });
 
-describe('personFamilyIds', () => {
-    it('the person, parents, siblings, partners and children', () => {
-        expect(personFamilyIds(family(), 'm').sort()).toEqual(['c', 'f', 'm', 'mo', 'o', 's', 'w'].sort());
+describe('computeTimelineFamily (spec 164 §2)', () => {
+    const fam = (d: StromData, ring: 1 | 2 | 3 | 4 | 'all', opts: Parameters<typeof computeTimelineFamily>[4] = {}) =>
+        computeTimelineFamily(d, buildLineages(d), 'm' as PersonId, { ring }, { now: NOW, ...opts });
+    const groups = (f: ReturnType<typeof computeTimelineFamily>) =>
+        f.rings.map(r => [r.ring, r.groups.map(g => [g.key, g.members.map(m => m.personId)])]);
+
+    it('circle 1: parents, siblings, partners, children; the person not counted', () => {
+        const f = fam(family(), 1);
+        expect(groups(f)).toEqual([[1, [
+            ['parents', ['f', 'mo']], ['siblings', ['o', 's']], ['partners', ['w']], ['children', ['c']],
+        ]]]);
+        expect(f.count).toBe(6);
+    });
+
+    it('circle 2 adds the grandparents and the grandchildren, circle 3 the great-grandfather', () => {
+        expect(groups(fam(family(), 2)).map(r => r[0])).toEqual([1, 2]);
+        const two = fam(family(), 2).rings[1].groups.map(g => [g.key, g.members.map(m => m.personId)]);
+        expect(two).toEqual([['grandparents', ['g']], ['grandchildren', ['gc1', 'gc2', 'gc3']]]);
+        const three = fam(family(), 3);
+        expect(three.rings[2].groups.map(g => [g.key, g.members.map(m => m.personId)])).toEqual([['ggp', ['gg']]]);
+        expect(three.count).toBe(11);
+    });
+
+    it('each relative with the word, the years and the shared time', () => {
+        const f = fam(family(), 2);
+        const by = new Map(f.rings.flatMap(r => r.groups.flatMap(g => g.members)).map(m => [m.personId, m]));
+        expect(by.get('f' as PersonId)!.rel?.en).toBe('father');
+        expect(by.get('s' as PersonId)!.rel?.cs).toBe('sestra');
+        expect(by.get('g' as PersonId)!.rel?.de).toBe('Großvater');
+        expect(by.get('f' as PersonId)!.shared).toEqual({ kind: 'died', age: 27, approx: false });
+        expect(by.get('g' as PersonId)!).toMatchObject({ startYear: 1782, endYear: 1850, estimated: true });
+        expect(by.get('gc1' as PersonId)!.shared?.kind).toBe('born');
+        expect(by.get('gc3' as PersonId)!.shared).toEqual({ kind: 'never' });
+    });
+
+    it('a partner by the marriage: the wife, not "wife / partner"; without one the partner (N1 of 164 U2)', () => {
+        const wOf = (d: StromData) => fam(d, 1).rings[0].groups.find(g => g.key === 'partners')!.members[0].rel;
+        expect(wOf(family())).toEqual({ cs: 'manželka', en: 'wife', de: 'Ehefrau', pl: 'żona' });
+        const d = family();
+        (d.partnerships as Record<string, Partnership>)['u1'].status = 'partners';
+        expect(wOf(d)).toEqual({ cs: 'partnerka', en: 'partner', de: 'Partnerin', pl: 'partnerka' });
+    });
+
+    it('computes only the rows shown; the group keeps its total', () => {
+        let calls = 0;
+        const f = fam(family(), 2, { shown: () => 1, relOf: (_x, _y, compute) => { calls++; return compute(); } });
+        const gc = f.rings[1].groups.find(g => g.key === 'grandchildren')!;
+        expect(gc.total).toBe(3);
+        expect(gc.members.map(m => m.personId)).toEqual(['gc1']);
+        expect(f.count).toBe(10);
+        expect(calls).toBe(6);
+    });
+
+    it('a protected file\'s living relative: no years, no shared time; by the file\'s word, not the name (spec 166 K2.8)', () => {
+        const d = family();
+        const kid = person('k', 'K.', 'female', { lastName: 'L.', birthDate: '1990' });
+        link([d.persons['c' as PersonId]], [kid]);
+        d.persons[kid.id] = kid;
+        const living = livingPersonIds(d, NOW.getFullYear());
+        const kOf = (who?: TimelineLiving) => fam(d, 2, who ? { who } : {}).rings[1].groups.find(g => g.key === 'grandchildren')!.members.find(m => m.personId === 'k')!;
+        const k = kOf({ living, protectedFile: true });
+        expect(k).toMatchObject({ shielded: true, shared: null, living: true });
+        expect(k.startYear).toBeUndefined();
+        // The same initials in the own tree: a person like any other.
+        const own = kOf();
+        expect(own).toMatchObject({ shielded: false, living: true, startYear: 1990 });
+        expect(own.shared).not.toBeNull();
+        // A protected file with a full name ("Living person" under Hide names): protected all the same.
+        kid.firstName = 'Žijící osoba';
+        kid.lastName = '';
+        expect(kOf({ living, protectedFile: true })).toMatchObject({ shielded: true, shared: null });
+    });
+
+    it('no guess from the shape of a name decides "protected living" anywhere on the Timeline (spec 166 K2.8)', () => {
+        for (const file of ['timeline.ts', join('ui', 'timeline-detail-ui.ts')]) {
+            const src = readFileSync(join(__dirname, '..', file), 'utf-8');
+            expect(src, file).not.toContain('/^\\p{L}\\.?$/u');
+            expect(src, file).not.toMatch(/isLivingPerson\(/);
+        }
+    });
+
+    it('a relative without dates of their own but a child born long ago is not living (the bounds of the tree, spec 166 K2.8)', () => {
+        const d = family();
+        // No dates; a child born 1870 → born by 1858 at the latest.
+        const h = person('h', 'Ondřej', 'male');
+        const ch = person('hc', 'Vavřinec', 'male', { birthDate: '1870' });
+        link([h], [ch]);
+        d.persons[h.id] = h;
+        d.persons[ch.id] = ch;
+        expect(livingPersonIds(d, NOW.getFullYear()).has('h' as PersonId)).toBe(false);
+        expect(computeTimelineDetail(d, 'h', { now: NOW })!.living).toBe(false);
+    });
+
+    it('nobody else in the tree: no rings', () => {
+        const d = data([person('m', 'Matěj', 'male', { birthDate: '1843' })]);
+        expect(fam(d, 'all')).toEqual({ count: 0, rings: [] });
+    });
+});
+
+describe('the shared time said (spec 164 §2, K1.5)', () => {
+    afterEach(() => setLanguage('en'));
+
+    it('flowing sentences without the person\'s name, impersonal in four languages', () => {
+        const want: Record<'en' | 'cs' | 'de' | 'pl', string[]> = {
+            en: ['died when she was 31', '18 years together', 'at least 2 years together', 'died in the year he was born', 'born when he was ~4'],
+            cs: ['zemřel, když jí bylo 31 let', 'spolu 18 let', 'spolu nejméně 2 roky', 'zemřela v roce jeho narození', 'narodil se, když mu byly ~4 roky'],
+            de: ['starb, als sie 31 war', '18 Jahre gemeinsam', 'mindestens 2 Jahre gemeinsam', 'starb in seinem Geburtsjahr', 'geboren, als er ~4 war'],
+            pl: ['zmarł, gdy miała 31 lat', 'razem 18 lat', 'razem co najmniej 2 lata', 'zmarła w roku jego urodzenia', 'urodził się, gdy miał ~4 lata'],
+        };
+        const banned: Record<string, RegExp> = {
+            cs: /\b(vy|vás|váš|vaše|ty|tvůj|tvoje)\b|osobě/i, en: /\b(you|your)\b/i, de: /\b(Sie|Ihr|Ihre|du|dein)\b/, pl: /\b(ty|twój|pan|pani)\b/i,
+        };
+        for (const lang of ['en', 'cs', 'de', 'pl'] as const) {
+            setLanguage(lang);
+            const S = strings.timeline.shared;
+            const D = strings.timeline.detail;
+            expect([S.died('m', 'f', 31, false), S.together(18, false), S.atLeast(2), S.diedBirthYear('f', 'm'), S.born('m', 'm', 4, true)]).toEqual(want[lang]);
+            const all = [S.never, S.bothLiving, S.born('u', 'u', 5, false), S.died('u', 'u', 1, false), S.bornBirthYear('f', 'f'),
+                D.secFam, D.famShow, D.famSave, D.famNone, D.famMore(3), ...Object.values(D.famGroups),
+                strings.scope.clearFamily('Marie Lísková'), strings.scope.clearFamilyTitle];
+            for (const t of all) {
+                expect(t, `${lang}: ${t}`).toBeTruthy();
+                expect(banned[lang].test(t), `${lang}: ${t}`).toBe(false);
+            }
+        }
+    });
+});
+
+describe('the shared time beside a line on the axis (spec 164 §4)', () => {
+    afterEach(() => setLanguage('en'));
+
+    it('short notes in four languages as the design says them, impersonal', () => {
+        const want: Record<'en' | 'cs' | 'de' | 'pl', string[]> = {
+            en: ['18 yrs together', '† when she was 31', '* when he was ~4', '† in her birth year', 'never met', 'at least 2 yrs together', 'birth year unknown'],
+            cs: ['spolu 18 let', '† když jí bylo 31', '* když mu byly ~4', '† v roce jejího narození', 'nepotkali se', 'spolu nejméně 2 roky', 'rok narození neznámý'],
+            de: ['18 J. gemeinsam', '† als sie 31 war', '* als er ~4 war', '† in ihrem Geburtsjahr', 'nie begegnet', 'mind. 2 J. gemeinsam', 'Geburtsjahr unbekannt'],
+            pl: ['razem 18 lat', '† gdy miała 31', '* gdy miał ~4', '† w roku jej urodzenia', 'nie spotkali się', 'razem co najmniej 2 lata', 'rok urodzenia nieznany'],
+        };
+        const banned: Record<string, RegExp> = {
+            cs: /\b(vy|vás|váš|vaše|ty|tvůj|tvoje)\b|osobě/i, en: /\b(you|your)\b/i, de: /\b(Sie|Ihr|Ihre|du|dein)\b/, pl: /\b(ty|twój|pan|pani)\b/i,
+        };
+        for (const lang of ['en', 'cs', 'de', 'pl'] as const) {
+            setLanguage(lang);
+            const S = strings.timeline.shared.short;
+            expect([S.together(18, false), S.died('f', 31, false), S.born('m', 4, true), S.diedBirthYear('f'), S.never, S.atLeast(2), strings.timeline.noBirth]).toEqual(want[lang]);
+            const all = [S.bothLiving, S.bornBirthYear('u'), S.died('u', 1, false), strings.timeline.shared.hover('otec', 'Marie Lísková', 'x')];
+            for (const t of [...want[lang], ...all]) {
+                expect(t, `${lang}: ${t}`).toBeTruthy();
+                expect(banned[lang].test(t), `${lang}: ${t}`).toBe(false);
+            }
+        }
     });
 });
 

@@ -276,6 +276,23 @@ i z Tabeli**, w kolejności tabeli.
   i **Potomkowie osoby** ([A11.2](#A11.2)); **Menu osoby → Dodaj do listy › → Lista z rodziny tej osoby…** (szybki
   wybór **Najbliższa rodzina**, [A11.5](#A11.5)).
 - **Obowiązuje od:** aplikacja 3.32.0
+- **Od aplikacji 3.36.0:** nad szybkim wyborem jest wiersz **Krąg pokrewieństwa**: **Krąg 1** do **Krąg 4**
+  i **Wszyscy krewni** ([A6.3.5](A6-views.md#A6.3.5)). Z wybranym kręgiem warunek bierze osoby kręgu; osie **W górę**
+  i **W dół** pokazują pokolenia kręgu przygaszone, a **Wszerz** „według kręgu”. Zmiana którejkolwiek osi opuszcza
+  krąg i zaczyna od osi, które kręgowi w przybliżeniu odpowiadają:
+
+| Krąg | W górę | W dół | Wszerz |
+|---|---|---|---|
+| **Krąg 1** | 1 | 1 | + rodzeństwo |
+| **Krąg 2** | 2 | 2 | + rodzeństwo |
+| **Krąg 3** | 3 | 3 | + kuzyni do 1. stopnia |
+| **Krąg 4** | 4 | 4 | + kuzyni do 2. stopnia |
+| **Wszyscy krewni** | wszystkie | wszystkie | + kuzyni wszystkich stopni |
+
+- Wybór **Małżonkowie** zostaje, jaki był. Warunek słowami: „Rodzina: {osoba} · krąg 2”. Lista z kręgiem niesie
+  przybliżone osie ze sobą dla starszej wersji aplikacji.
+
+<!-- zdroj 3.36.0: app:2be36d6e src/ui/person-list-rule-family.ts familyAxesEditor (plr-ring nad rychlou volbou, ringChip, ringAll, na kruhu stepper muted a width 'ring' = byRing, change: familyWithRing → vlastní osy, spouses zachované) · src/lineage.ts ringApproxAxes, FAMILY_RINGS, familySet (spec.ring → ringSet) · src/person-list-rules.ts condLabel say.familyRing · strings.ts lists.rules.family.ringRow, ringChip, ringAll, byRing, say.familyRing · dirigent:spec/164 §5, O1 -->
 
 <!-- zdroj: app:src/lineage.ts familySet (seenUp, via v každém kroku, parentInRole, siblings osoby a předků v dosahu, cousins: potomci předků do degree + 1 v dosahu up, spouses / families: rodiče a sourozenci partnerů, zástupné ven, descentParents bez nevlastních a pěstounských), FAMILY_PRESETS, familyPresetOf · src/ui/person-list-rule-family.ts (FAMILY_GEN_MAX 10, FAMILY_COUSIN_MAX 5, pořadí rychlých voleb, nápověda slovy) · src/person-list-rules.ts customToRule (family → ancestors / descendants) · src/ui/person-list-add.ts LIST_FROM_FAMILY_ACTION (FAMILY_PRESETS.closest) · strings.ts lists.rules.family.*, preset.*, say.family, say.preset, contextMenu.listFromFamily · app:ffc7ff32, 007581af · spec 136 K1.1 -->
 
@@ -526,7 +543,8 @@ Niektóre widoki można zapisać jako listę: tylko tam, gdzie wybór osób ma s
 | Tabela › Osoby | **⋯** Tabeli lub menu **Widok** → **Zapisz jako listę osób…** | stała: osoby w kolejności wierszy Tabeli |
 | Tabela › Związki | **⋯** Tabeli → **Zapisz jako listę osób…** | stała: oboje partnerzy każdego związku, każda osoba raz |
 | wyniki wyszukiwania | **Wyniki do listy ›** ([A11.5](#A11.5)) | tylko stała |
-| wybór okna | **Wybór ▾**, stopka **Zapisz wybór jako listę…** (ród, przodkowie, potomkowie, linia badania; [A6.6.1](A6-views.md#A6.6.1)); do aplikacji 3.30.0 tylko ród: **Zapisz ród {ród} jako listę…** | automatyczna |
+| wybór okna | **Wybór ▾**, stopka **Zapisz wybór jako listę…** (ród, przodkowie, potomkowie, linia badania, od aplikacji 3.36.0 rodzina osoby; [A6.6.1](A6-views.md#A6.6.1)); do aplikacji 3.30.0 tylko ród: **Zapisz ród {ród} jako listę…** | automatyczna |
+| rodzina osoby na Osi czasu | sekcja **Rodzina** szczegółów osoby → **Zapisz jako listę…** ([A6.3.5](A6-views.md#A6.3.5)); od aplikacji 3.36.0 | automatyczna |
 | linia badania | **⋯** linii → **Zapisz jako listę…** | automatyczna |
 
 - Z Tabeli zapisują się osoby po filtrze i sortowaniu; tymczasowo pokazane wiersze nie. Przypięty wiersz poza filtrem
@@ -536,8 +554,12 @@ Niektóre widoki można zapisać jako listę: tylko tam, gdzie wybór osób ma s
   oferuje **Zapisz do listy {nazwa}**.
 - **Granice:** Wydarzenia, Źródła i widoki Rodzina, Potomkowie, Wachlarz, Oś czasu i Mapa nie zapisują się jako lista.
 - **Obowiązuje od:** aplikacja 3.30.0
+- **Od aplikacji 3.36.0:** rodzina osoby zapisuje się jako lista z jedynym warunkiem **Rodzina osoby** z tym samym
+  kręgiem albo osiami ([A11.2.6](#A11.2.6)); kreator reguły się nie pokazuje. Nazwa „Rodzina – {osoba} · krąg 2”,
+  zdanie „17 osób · Rodzina: {osoba} · krąg 2”. Lista automatyczna trzyma się reguły; stała bierze osoby, które
+  rodzina ma teraz.
 
-<!-- zdroj: app:src/ui/person-list-new-ui.ts (SAVE_ID person-list-save; zdroje table/unions/search/rod/line, pinOut, keepFilter) · src/ui/table-view/table-ui.ts saveTableAsList, saveTableRule (lists.saveRule), canSaveAsList · src/ui/rod-view.ts (rodView.saveList) · src/ui/research-directions-ui.ts:1127 directionSaveListItem · src/person-lists.ts rulePersonIds tableFilter (unions: p1, p2) · strings.ts lists.saveAs, save.*, saveRule, rodView.saveList, research.dirSaveList · app:e09dcacb, 68363dbe, 211323e8 · ZADANI_DEV §6 · spec 084 K1.4, K6.3 a · 3.31.0: src/ui/selection-picker-ui.ts saveListOptions (rod, line, selection = předci/potomci), person-list-new-ui.ts dynamic pro rod/line/selection, strings.ts selection.saveList (app:61873988, ZADANI_DEV_vyber-osob §2) -->
+<!-- zdroj: app:src/ui/person-list-new-ui.ts (SAVE_ID person-list-save; zdroje table/unions/search/rod/line, pinOut, keepFilter) · src/ui/table-view/table-ui.ts saveTableAsList, saveTableRule (lists.saveRule), canSaveAsList · src/ui/rod-view.ts (rodView.saveList) · src/ui/research-directions-ui.ts:1127 directionSaveListItem · src/person-lists.ts rulePersonIds tableFilter (unions: p1, p2) · strings.ts lists.saveAs, save.*, saveRule, rodView.saveList, research.dirSaveList · app:e09dcacb, 68363dbe, 211323e8 · ZADANI_DEV §6 · spec 084 K1.4, K6.3 a · 3.31.0: src/ui/selection-picker-ui.ts saveListOptions (rod, line, selection = předci/potomci), person-list-new-ui.ts dynamic pro rod/line/selection, strings.ts selection.saveList (app:61873988, ZADANI_DEV_vyber-osob §2) · 3.36.0: app:2be36d6e src/ui/person-list-new-ui.ts saveCustom (bez stavitele), familyListName (nameFamily + timeline.ring.short), věta persons + customLabel, createCustomPersonList auto = dynamic · src/ui/selection-picker-ui.ts saveListOptions family (selectionFamilyCond) · src/ui/timeline-detail-ui.ts saveTimelineFamily · strings.ts lists.new.nameFamily, timeline.detail.famSave · dirigent:spec/164 §7, K2.2 -->
 
 <a id="A11.7"></a>
 ## A11.7 Kiedy osoba doszła: Dodane w ostatnich 30 dniach
@@ -605,6 +627,9 @@ Listę można wyeksportować dwiema drogami: jako część drzewa (GEDCOM, kopia
 - Nazwy list zostają w eksporcie także z ochroną osób żyjących.
 - **Granice:** GEDCOM list nie niesie, nawet przy całym drzewie. Wyeksportowana strona HTML listy tylko pokazuje
   i otwiera w Tabeli.
+- **Od aplikacji 3.37.0:** eksport GEDCOM **Do udostępnienia innym** w trybie **Pełne dane** z całym drzewem niesie
+  listy w całości; plik wczytany z powrotem do Stromu je przywraca. Eksport listy lub części drzewa, eksport z ochroną
+  osób żyjących i **Z powrotem do {program}** nadal ich nie niosą ([S6.6](S6-tree-from-another-program.md#S6.6)).
 - **Obowiązuje od:** aplikacja 3.30.0
 
 <!-- zdroj: app:src/ui/import-export.ts exportableLists (jen s osobami, podle jména), scope 'list' (neplatný seznam → tree), exportScopeList, exportPersonListJSON (exportFocusedJSON), GEDCOM podstrom (:389), option.disabled scopeWholeOnly · src/subtree.ts:153 subsetForSubtree · src/person-lists-data.ts subsetForSubtree (pevný zúžit, prázdný ven, automatický celý) · src/ui/table-view/table-ui.ts:3215 exportPersonListCsv (leadColumnsOf: # a Hotovo, shownColumns persons, tableCsvFileName) · src/ui/person-list-hooks.ts exportRows (jen seznam s osobami) · strings.ts exportMenu.scopeLabel, scopeList, listPick, backupListDesc, gedcomListDesc, scopeWholeOnly, scopeView, lists.menu.export, export.ged, export.csv · app:33fa6cd4 · dirigent:MILAN.md 35 (4) jména seznamů v exportu zůstávají · 3.33.0: app:bda4fd2c src/ui/table-view/table-ui.ts exportPersonListCsv (panel, Nastavení), strings.ts table.exportListTitle -->
@@ -622,6 +647,10 @@ ma krok **Cofnij**.
   aplikacji 3.32.0 zachowana osoba przejmuje też odwołania własnych reguł.
 - **Drzewo z badania** zachowuje listy i dane „dodano” przy wczytaniu nowej wersji z badania, od aplikacji 3.32.0
   także własne reguły, pochodzenie list i czas zmiany osób.
+- **Od aplikacji 3.37.0 (badanie 1.42.0)** listy idą z wysłaniem do badania, a badanie zwraca je w każdej kolejnej
+  wersji drzewa, dlatego ma je też urządzenie ([S2.2.4](S2-edits-from-the-app.md#S2.2.4), [S5.18](S5-phone.md#S5.18)).
+  Przy wczytaniu wersji z badania listy są scalane pojedynczo: wygrywa nowsza zmiana, usunięcie obowiązuje także po
+  drugiej stronie, lista, której w wersji brakuje, zostaje.
 - Od aplikacji 3.32.0 (wersja danych 26) lista niesie też własną regułę i swoje pochodzenie (szablon), a osoba czas
   ostatniej zmiany (dla **Zmienione w okresie**).
   - Lista z własną regułą ma zapisane także osoby, które reguła znalazła przy ostatnim zapisie; aplikacja, która nie
@@ -635,4 +664,5 @@ ma krok **Cofnij**.
 - **Obowiązuje od:** aplikacja 3.30.0; 3.32.0: własna reguła, pochodzenie listy i czas zmiany osoby w danych (wersja
   danych 26)
 
+<!-- zdroj: app:0a1c0a22, c34a8e7a src/ged-lists.ts _STROM_LIST, mergeAppItems (_UPD, _DEL; chybějící nic nesmaže), src/data.ts personListsDeleted · src/ui/import-export.ts wholeFile · research:9e415881, 1d553cdc src/core/apprecords.ts lists.json · spec/168 K1.1, O4 -->
 <!-- zdroj: app:src/types.ts STROM_DATA_VERSION 22 (seznamy, addedAt; app:714a8ab2) · src/data.ts:436 sanitizePersonLists při načtení · src/person-lists-data.ts onPersonDeleted, onPersonsMerged, keepPersonListData · src/research-link.ts:1903 keepPersonListData · strings.ts lists.toast.personDeleted · src/tree-manager.ts isTreeNewer, src/data.ts isNewerData · app:714a8ab2 · ZADANI_DEV „Data a rozhraní“, §16a, §16b · 3.32.0: src/version.ts v26 (PersonList.custom, origin, customUnknown, Person.changedAt aditivně; vlastní pravidlo dynamic false s personIds), src/person-lists-data.ts sanitizeCustomRule (celé, nebo customUnknown), withCustomSnapshot, onPersonsMerged, keepPersonListData (custom, origin, changedAt), src/types.ts ListTemplate v nastavení · app:5b16c6fc, efc14cff · spec 136 K1.8 -->

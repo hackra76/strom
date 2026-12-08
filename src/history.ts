@@ -13,7 +13,7 @@
 
 import type { StromData, Person } from './types.js';
 import { placeKey } from './places.js';
-import { computePersonLifeline, type LifelinePoint, type TimelineHistoryItem, type TimelineLocalItem } from './timeline.js';
+import { computePersonLifeline, type LifelinePoint, type TimelineDetailHistoryInput, type TimelineHistoryItem, type TimelineLocalItem } from './timeline.js';
 import { yearOf } from './dates.js';
 import { isResidenceEventType } from './events.js';
 import { getStringsForLang, type Language } from './strings.js';
@@ -102,6 +102,46 @@ export interface HistoryPlaceRegion {
     to?: number;
 }
 
+/** What a task of history searches (spec 171 O5): a region, its years without events, added kinds, a place's own history. */
+export type HistoryTaskWhat = 'region' | 'gaps' | 'kinds' | 'place';
+/** The state of a living task of history (spec 171 K3.1): open in the queue, at work, set aside, waiting for a person. */
+export type HistoryTaskState = 'open' | 'doing' | 'parked' | 'waiting';
+
+/**
+ * A living task of history at its region or place (`regions[id].tasks`, `places[key].tasks`, feature
+ * `history.tasks`): the one at work first, then by their place in the whole queue.
+ */
+export interface HistoryTask {
+    /** The task ("T0123"). */
+    id: string;
+    what: HistoryTaskWhat;
+    state: HistoryTaskState;
+    /** Its place in the whole queue (1 = next); absent for a task set aside or waiting. */
+    pos?: number;
+    /** Its own place set by a person: next once, or after everything. */
+    own?: 'next' | 'last';
+    /** Set aside until (YYYY-MM-DD). */
+    until?: string;
+    /** Why it was set aside (the research's or a person's words). */
+    reason?: string;
+}
+
+/** The task a person dropped last where no task lives (spec 171 O4, `dropped`): planned again only by a person. */
+export interface HistoryDropped {
+    id: string;
+    /** When it was dropped (ISO). */
+    at: string;
+}
+
+/**
+ * What a queued task of history is about (`queue[].history`, feature `history.tasks`): a region's search, its years
+ * or kinds; a place's own history or kinds (`key`: the place's key in `GET /history` places); mapping the places.
+ */
+export type HistoryTaskLink =
+    | { what: 'region' | 'gaps' | 'kinds'; region: string }
+    | { what: 'place' | 'kinds'; place: string; key?: string }
+    | { what: 'places' };
+
 /** The state of a place's own history (R6 `places[x].history`). */
 export type HistoryPlaceHistory = 'none' | 'first' | 'running' | 'done' | 'empty' | 'waiting';
 
@@ -134,6 +174,12 @@ export interface HistoryPlace {
     at?: string;
     /** spec 035: a task searching kinds added to the search. */
     kindsFill?: HistoryKindsFill;
+    /** spec 171 (`history.tasks`): its living tasks (at work first, then by their place in the queue). */
+    tasks?: HistoryTask[];
+    /** spec 171 O4: the task a person dropped last, where none lives. */
+    dropped?: HistoryDropped;
+    /** spec 171 §2: how many researches on this computer read its catalogue (this one too). */
+    trees?: number;
 }
 
 export type HistoryRegionState = 'queued' | 'running' | 'done' | 'waiting' | 'covered' | 'skipped' | 'none';
@@ -166,6 +212,12 @@ export interface HistoryRegion {
     first?: boolean;
     /** spec 035: a task searching kinds added to the search. */
     kindsFill?: HistoryKindsFill;
+    /** spec 171 (`history.tasks`): its living tasks (at work first, then by their place in the queue). */
+    tasks?: HistoryTask[];
+    /** spec 171 O4: the task a person dropped last, where none lives. */
+    dropped?: HistoryDropped;
+    /** spec 171 §2: how many researches on this computer read its catalogue (this one too). */
+    trees?: number;
 }
 
 /** An event the user deleted on this computer (R4 `deleted`): what the row needs to be restored. */
@@ -220,6 +272,8 @@ export interface HistoryState {
     truncated?: boolean;
     /** P3: a session matching places to regions runs now — places matched so far, of how many (search stays "running"). */
     mapping?: { mapped: number; mappable: number };
+    /** spec 171 §3 (`history.tasks`): the task mapping the places to regions, while it lives. */
+    mappingTask?: { id: string; state: HistoryTaskState; pos?: number };
 }
 
 export interface HistoryPayload {
@@ -485,6 +539,7 @@ function parsePlace(v: unknown, known: Set<string>): HistoryPlace | null {
     if (at) out.at = at;
     const fill = parseKindsFill(v.kindsFill);
     if (fill) out.kindsFill = fill;
+    Object.assign(out, parseTaskParts(v));
     return out;
 }
 
@@ -531,7 +586,74 @@ function parseRegion(id: string, v: unknown): HistoryRegion | null {
     if (v.first === true) out.first = true;
     const fill = parseKindsFill(v.kindsFill);
     if (fill) out.kindsFill = fill;
+    Object.assign(out, parseTaskParts(v));
     return out;
+}
+
+const TASK_RE = /^T\d{1,9}$/;
+const TASK_WHAT: readonly string[] = ['region', 'gaps', 'kinds', 'place'];
+const TASK_STATES: readonly string[] = ['open', 'doing', 'parked', 'waiting'];
+const UNTIL_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+/** One task of `tasks`, or null (no valid id, an unknown kind or state). */
+function parseHistoryTask(v: unknown): HistoryTask | null {
+    if (!isObj(v) || typeof v.id !== 'string' || !TASK_RE.test(v.id)) return null;
+    if (typeof v.what !== 'string' || !TASK_WHAT.includes(v.what) || typeof v.state !== 'string' || !TASK_STATES.includes(v.state)) return null;
+    const out: HistoryTask = { id: v.id, what: v.what as HistoryTaskWhat, state: v.state as HistoryTaskState };
+    const pos = count(v.pos);
+    if (pos !== undefined && pos >= 1 && out.state !== 'parked' && out.state !== 'waiting') out.pos = pos;
+    if ((v.own === 'next' || v.own === 'last') && (out.state === 'open' || out.state === 'doing')) out.own = v.own;
+    if (out.state === 'parked') {
+        if (typeof v.until === 'string' && UNTIL_RE.test(v.until) && !Number.isNaN(Date.parse(v.until))) out.until = v.until;
+        const reason = str(v.reason, 600); // 300 code points at most
+        if (reason) out.reason = reason;
+    }
+    return out;
+}
+
+/**
+ * `tasks` of a region or a place (spec 171 K3.1): valid ones, each once, the one at work first, then by their place
+ * in the queue (those without one last, by id). Empty when none is valid.
+ */
+export function parseHistoryTasks(v: unknown): HistoryTask[] {
+    if (!Array.isArray(v)) return [];
+    const seen = new Set<string>();
+    const out: HistoryTask[] = [];
+    for (const raw of v.slice(0, 50)) {
+        const t = parseHistoryTask(raw);
+        if (!t || seen.has(t.id)) continue;
+        seen.add(t.id);
+        out.push(t);
+    }
+    return out.sort((a, b) => (a.state === 'doing' ? 0 : 1) - (b.state === 'doing' ? 0 : 1)
+        || (a.pos ?? Infinity) - (b.pos ?? Infinity) || a.id.localeCompare(b.id));
+}
+
+/** `tasks`, `dropped` (only where no task lives) and `trees` of a region or a place. */
+function parseTaskParts(v: Record<string, unknown>): { tasks?: HistoryTask[]; dropped?: HistoryDropped; trees?: number } {
+    const out: { tasks?: HistoryTask[]; dropped?: HistoryDropped; trees?: number } = {};
+    const tasks = parseHistoryTasks(v.tasks);
+    if (tasks.length) out.tasks = tasks;
+    else if (isObj(v.dropped) && typeof v.dropped.id === 'string' && TASK_RE.test(v.dropped.id)) {
+        const at = isoTime(v.dropped.at);
+        if (at) out.dropped = { id: v.dropped.id, at };
+    }
+    const trees = count(v.trees);
+    if (trees !== undefined && trees >= 1) out.trees = trees;
+    return out;
+}
+
+/** `queue[].history` (feature `history.tasks`): what a queued task of history is about, or null (not one, or invalid). */
+export function parseHistoryTaskLink(v: unknown): HistoryTaskLink | null {
+    if (!isObj(v)) return null;
+    if (v.what === 'places') return { what: 'places' };
+    if ((v.what === 'region' || v.what === 'gaps' || v.what === 'kinds') && typeof v.region === 'string' && HISTORY_REGION_RE.test(v.region))
+        return { what: v.what, region: v.region };
+    if ((v.what === 'place' || v.what === 'kinds') && typeof v.place === 'string' && HISTORY_PLACE_ID_RE.test(v.place)) {
+        const key = str(v.key, 500);
+        return { what: v.what, place: v.place, ...(key ? { key } : {}) };
+    }
+    return null;
 }
 
 /** An item of R4 `deleted` (the event's whole row, `id` as `event`, with `at`); null when it has no valid id. */
@@ -587,6 +709,12 @@ function parseState(v: unknown): HistoryState {
         const mapped = count(o.mapping.mapped);
         const mappable = count(o.mapping.mappable);
         if (mapped !== undefined && mappable !== undefined && mapped <= mappable) out.mapping = { mapped, mappable };
+    }
+    if (isObj(o.mappingTask) && typeof o.mappingTask.id === 'string' && TASK_RE.test(o.mappingTask.id)
+        && typeof o.mappingTask.state === 'string' && TASK_STATES.includes(o.mappingTask.state)) {
+        const state = o.mappingTask.state as HistoryTaskState;
+        const pos = count(o.mappingTask.pos);
+        out.mappingTask = { id: o.mappingTask.id, state, ...(pos !== undefined && pos >= 1 && (state === 'open' || state === 'doing') ? { pos } : {}) };
     }
     return out;
 }
@@ -921,6 +1049,8 @@ export function matchHistoryPlace(p: HistoryPayload, treePlace: string | undefin
 /** A dated point of a person's life with a place. */
 export interface ResidencePoint {
     year: number;
+    /** A period's last year (resided FROM 1901 TO 1910): the last record there. */
+    endYear?: number;
     sortKey: number;
     place: string;
 }
@@ -939,7 +1069,9 @@ const RESIDENCE_KINDS: ReadonlySet<LifelinePoint['kind']> = new Set(['birth', 'd
 export function residencePoints(points: readonly LifelinePoint[], birthPlace: string | undefined): ResidencePoint[] {
     const placed = (pt: LifelinePoint): boolean => RESIDENCE_KINDS.has(pt.kind) && typeof pt.place === 'string' && !!pt.place.trim();
     const kept = points.filter(pt => placed(pt) && (pt.kind !== 'event' || isResidenceEventType(pt.eventType)));
-    const out = kept.map(pt => ({ year: pt.year, sortKey: pt.sortKey, place: pt.place!.trim() }))
+    const out: ResidencePoint[] = kept.map(pt => ({
+        year: pt.year, ...(pt.endYear !== undefined && pt.endYear > pt.year ? { endYear: pt.endYear } : {}), sortKey: pt.sortKey, place: pt.place!.trim(),
+    }))
         .sort((a, b) => a.sortKey - b.sortKey);
     if (!kept.some(pt => pt.kind === 'birth')) {
         const born = birthPlace?.trim();
@@ -953,33 +1085,237 @@ export function residencePoints(points: readonly LifelinePoint[], birthPlace: st
 }
 
 /**
- * Where the person lived in year Y: the place of the dated point nearest to Y
- * (an equal distance takes the earlier point). Y right on points that change
- * the place (a move) gives both places: the old one and the new one.
+ * A person lived at a place, or in a region, so many years before the first
+ * record there and after the last (the research's LIVED_MARGIN,
+ * strom-research src/core/pastevents.ts: livedSpans, storyHistory): a place of
+ * death, the last record itself, keeps the place to the end of the life.
  */
-export function placesInYear(points: readonly ResidencePoint[], y: number): string[] {
-    if (!points.length) return [];
+export const LIVED_MARGIN = 5;
+
+/**
+ * A living person's last record in so many recent years: the person lives
+ * there still, the life reaches this year (the research's PRESENT_YEARS,
+ * strom-research src/core/pastevents.ts). The records of the living are mostly
+ * a birth or a marriage, often decades back; one generation holds those of the
+ * youngest people of a tree.
+ */
+export const PRESENT_YEARS = 30;
+
+/** History is looked for from this year at the earliest (the research's EARLIEST_YEAR). */
+export const HISTORY_EARLIEST_YEAR = 1600;
+
+/**
+ * The last year of a life (spec 166 K2.6, the research's rule): the year of
+ * death; for a person without a death (no date, not marked deceased) this
+ * year when the last record is one of the last PRESENT_YEARS, else the last
+ * record + LIVED_MARGIN (never after this year); a person marked deceased
+ * without a date ends at the last record. Null without any year.
+ */
+export function lifeEndYear(
+    death: number | null, last: number | null, deceased: boolean, now: number = new Date().getFullYear(),
+): number | null {
+    if (death !== null) return death;
+    if (last === null) return null;
+    if (deceased) return last;
+    return last >= now - PRESENT_YEARS ? Math.max(now, last) : Math.min(now, last + LIVED_MARGIN);
+}
+
+/** The person has no death: no date and not marked deceased (the life may reach this year, lifeEndYear). */
+export function hasNoDeath(person: Pick<Person, 'deathDate' | 'isDeceased'>): boolean {
+    return !person.deathDate?.trim() && person.isDeceased !== true;
+}
+
+/** How a life ends, for the years lived at a place (livedSpan). */
+export interface LifeEnd {
+    /** The year of death (null: none known). */
+    death: number | null;
+    /** Marked deceased (with or without a date). */
+    deceased: boolean;
+    /** This year (default the clock). */
+    now?: number;
+}
+
+/** The end of a person's life for livedSpan: the death's year, marked deceased, the clock. */
+export function lifeEndOf(person: Pick<Person, 'deathDate' | 'isDeceased'>, now?: number): LifeEnd {
+    return { death: yearOf(person.deathDate), deceased: !hasNoDeath(person), ...(now !== undefined ? { now } : {}) };
+}
+
+/** Years one lived somewhere, both ends in. */
+export interface LivedSpan {
+    from: number;
+    to: number;
+}
+
+/**
+ * The years a person lived at a place or in a region by the years of the
+ * records there (spec 166 K2.6, N9; the research's rule, strom-research
+ * src/core/pastevents.ts livedSpans and storyHistory's span): from the first
+ * record − LIVED_MARGIN to the last + LIVED_MARGIN; with a death never after
+ * it (a place of death keeps the place to it); a person without a death to
+ * this year when the last record is one of the last PRESENT_YEARS; marked
+ * deceased without a date: the last + LIVED_MARGIN. Within the years of a
+ * region's link (`bounds`), never before 1600 nor after this year. Null: no
+ * year, or nothing left within the bounds. Without `end`: as of a person
+ * whose death is not known (the last + LIVED_MARGIN).
+ */
+export function livedSpan(years: readonly number[], end?: LifeEnd, bounds?: { from?: number; to?: number }): LivedSpan | null {
+    if (!years.length) return null;
+    const now = end?.now ?? new Date().getFullYear();
+    const first = Math.min(...years);
+    const last = Math.max(...years);
+    let to = last + LIVED_MARGIN;
+    if (end && end.death !== null) to = Math.min(end.death, last + LIVED_MARGIN);
+    else if (end && !end.deceased && last >= now - PRESENT_YEARS) to = now;
+    const from = Math.max(HISTORY_EARLIEST_YEAR, bounds?.from ?? -Infinity, first - LIVED_MARGIN);
+    to = Math.min(now, bounds?.to ?? Infinity, to);
+    return from <= to ? { from, to } : null;
+}
+
+/** The years of a residence point: its year, and the last year of a period (resided FROM 1901 TO 1910). */
+function pointYears(p: ResidencePoint): number[] {
+    return p.endYear !== undefined && p.endYear > p.year ? [p.year, p.endYear] : [p.year];
+}
+
+/**
+ * Where the person lived in year Y (spec 166 N9, the research's rule): each
+ * place of the records whose years lived there (livedSpan of its records)
+ * hold Y, in the order of the first record of each; a person may live at two
+ * places in a year (a move, or records that alternate). `end`: how the life
+ * ends (a living person keeps a recent last place to this year).
+ */
+export function placesInYear(points: readonly ResidencePoint[], y: number, end?: LifeEnd): string[] {
     const out: string[] = [];
-    const add = (place: string) => {
-        if (!out.some(p => placeKey(p) === placeKey(place))) out.push(place);
-    };
-    const at = points.filter(p => p.year === y);
-    if (at.length) {
-        const before = [...points].reverse().find(p => p.year < y);
-        if (before) add(before.place);
-        for (const p of at) add(p.place);
-        // Only the place before Y and nothing changed at Y: just the place.
+    for (const [place, years] of yearsByPlace(points)) {
+        const s = livedSpan(years, end);
+        if (s && y >= s.from && y <= s.to) out.push(place);
+    }
+    return out;
+}
+
+/** The years of the records at each place (the first spelling met names it), in the order of the first record. */
+function yearsByPlace(points: readonly ResidencePoint[]): Map<string, number[]> {
+    const byKey = new Map<string, { place: string; years: number[] }>();
+    for (const p of points) {
+        const k = placeKey(p.place);
+        const cur = byKey.get(k);
+        if (cur) cur.years.push(...pointYears(p));
+        else byKey.set(k, { place: p.place, years: pointYears(p) });
+    }
+    return new Map([...byKey.values()].map(v => [v.place, v.years]));
+}
+
+/** Where a person lived, by the payload's places and regions (personLived). */
+export interface PersonLived {
+    /** By the payload's place key: the years of the person's own records there. */
+    place: Map<string, LivedSpan>;
+    /** By region id: the years of the records at the places of its links (within each link's years). */
+    region: Map<string, LivedSpan>;
+}
+
+/**
+ * The years a person lived at each of the payload's places and in each of
+ * their regions (the research's rule: a region's years come from the records
+ * at all its places — moving within a region keeps it, as livedSpans does).
+ * `keyOf`: the payload's key of a tree place (null: not in the payload).
+ */
+export function personLived(
+    points: readonly ResidencePoint[], p: HistoryPayload, keyOf: (place: string) => string | null, end?: LifeEnd,
+): PersonLived {
+    const placeYears = new Map<string, number[]>();
+    const regionYears = new Map<string, { years: number[]; lo: number; hi: number }>();
+    for (const pt of points) {
+        const key = keyOf(pt.place);
+        if (!key) continue;
+        const years = pointYears(pt);
+        const list = placeYears.get(key) ?? [];
+        list.push(...years);
+        placeYears.set(key, list);
+        for (const link of p.places[key]?.regions ?? []) {
+            const inside = years.filter(y => y >= (link.from ?? -Infinity) && y <= (link.to ?? Infinity));
+            if (!inside.length) continue;
+            const r = regionYears.get(link.id) ?? { years: [], lo: Infinity, hi: -Infinity };
+            r.years.push(...inside);
+            r.lo = Math.min(r.lo, link.from ?? -Infinity);
+            r.hi = Math.max(r.hi, link.to ?? Infinity);
+            regionYears.set(link.id, r);
+        }
+    }
+    const place = new Map<string, LivedSpan>();
+    for (const [key, years] of placeYears) {
+        const s = livedSpan(years, end);
+        if (s) place.set(key, s);
+    }
+    const region = new Map<string, LivedSpan>();
+    for (const [id, r] of regionYears) {
+        const s = livedSpan(r.years, end, { from: r.lo, to: r.hi });
+        if (s) region.set(id, s);
+    }
+    return { place, region };
+}
+
+/**
+ * The years an event of the payload's place `key` concerns a person who lived
+ * as `lived` says (the research's storyHistory): an event of a region by the
+ * years in that region, when it falls in the years the place belonged to it;
+ * the place's own history by the years at the place; a finding of the records
+ * by the years at the place and in its regions. A payload without the place's
+ * regions (an older research): the years at the place.
+ */
+export function livedSpansFor(lived: PersonLived, p: HistoryPayload, ev: Pick<HistoryEvent, 'from' | 'to' | 'scope' | 'region'>, key: string): LivedSpan[] {
+    const own = lived.place.get(key);
+    const links = p.places[key]?.regions;
+    const evTo = ev.to !== undefined && ev.to > ev.from ? ev.to : ev.from;
+    if (ev.scope === 'region' && ev.region && links?.length) {
+        const link = links.find(l => l.id === ev.region!.id);
+        if (link) {
+            if (ev.from > (link.to ?? Infinity) || evTo < (link.from ?? -Infinity)) return [];
+            const s = lived.region.get(link.id);
+            return s ? [s] : [];
+        }
+    }
+    if (ev.scope === 'local') {
+        const out = own ? [own] : [];
+        for (const l of links ?? []) { const s = lived.region.get(l.id); if (s) out.push(s); }
         return out;
     }
-    let before: ResidencePoint | undefined;
-    let after: ResidencePoint | undefined;
-    for (const p of points) {
-        if (p.year < y) before = p;
-        else if (p.year > y && !after) after = p;
+    return own ? [own] : [];
+}
+
+/**
+ * The first year of an event (a period: from its first year) within one of
+ * the spans and the life's bounds (`lo`, `hi`: null, none), or null: the
+ * person did not live there in its years.
+ */
+export function livedYearOf(spans: readonly LivedSpan[], ev: { from: number; to?: number }, lo: number | null = null, hi: number | null = null): number | null {
+    const evTo = ev.to !== undefined && ev.to > ev.from ? ev.to : ev.from;
+    let best: number | null = null;
+    for (const s of spans) {
+        const a = Math.max(ev.from, s.from, lo ?? -Infinity);
+        const b = Math.min(evTo, s.to, hi ?? Infinity);
+        if (a <= b && (best === null || a < best)) best = a;
     }
-    if (before && after) add(y - before.year <= after.year - y ? before.place : after.place);
-    else if (before) add(before.place);
-    else if (after) add(after.place);
+    return best;
+}
+
+/** A parent's dated points with a place and how the parent's life ends. */
+export interface ParentResidence {
+    points: ResidencePoint[];
+    end: LifeEnd;
+}
+
+/**
+ * The parents' dated points with a place, each parent's apart (the history of
+ * a person with no place of the own: by the parents' places; only the
+ * parents, not the grandparents). Parents without such a point are left out.
+ */
+export function parentResidences(data: StromData, person: Person, now?: number): ParentResidence[] {
+    const out: ParentResidence[] = [];
+    for (const pid of person.parentIds ?? []) {
+        const parent = data.persons[pid as keyof typeof data.persons] as Person | undefined;
+        if (!parent || parent.isPlaceholder) continue;
+        const pts = residencePoints(computePersonLifeline(data, pid), parent.birthPlace);
+        if (pts.length) out.push({ points: pts, end: lifeEndOf(parent, now) });
+    }
     return out;
 }
 
@@ -1101,6 +1437,8 @@ export interface LifelineHistoryItem {
     textLang: string;
     tip?: string;
     tipLang?: string;
+    /** The person has no place of the own: the event comes through a parent's place. */
+    byParents?: true;
 }
 
 /** A hidden item of the person (for "Hidden: n" in the card). */
@@ -1124,7 +1462,12 @@ export type HistoryCardState =
     /** 11: an incomplete result and a place of the person missing: nothing. */
     | { kind: 'silent' }
     /** 5: nothing found. */
-    | { kind: 'none' };
+    | { kind: 'none' }
+    /**
+     * Spec 172 §6 (M1): the research off and this device's copy missing or older than the research's last change
+     * (set by the caller): "The research completes the history of the person's places once it runs." with the mark.
+     */
+    | { kind: 'offline' };
 
 /** The kinds the card shows (§6, Settings → Person card; false: off). */
 export interface HistoryKinds {
@@ -1161,6 +1504,10 @@ export interface PersonHistoryEnv {
     searchOn?: boolean;
     /** `tree.state` of the research (`research`, `archive`, …) when known. */
     treeState?: string;
+    /** A person with no place of the own takes the parents' places (default true; false: a protected living person). */
+    parents?: boolean;
+    /** Where the parents' places are read (default the data given; the person page: the whole protected tree). */
+    parentsData?: StromData;
 }
 
 export interface PersonHistory {
@@ -1172,24 +1519,31 @@ export interface PersonHistory {
     placesPending: boolean;
     /** A place of the person is not in the payload at all. */
     placesMissing: boolean;
-    /** The person has dated points with a place. */
+    /** The person has dated points with a place (or, with `byParents`, a parent has). */
     hasPlaces: boolean;
+    /** The person has no place of the own: the history follows the parents' places. */
+    byParents?: true;
     /** The research search state the card goes by. */
     state: HistoryCardState;
     /** §5: regions not searched yet to offer instead of "still looking" (set by the caller: feature, bridge). */
     find?: HistoryFindRegion[];
     /** §6a: the last row for the person's main place's own history (set by the caller: feature, bridge). */
     placeRow?: HistoryPlaceRow;
+    /** spec 171 §6: with planning over the bridge one row for all the person's places instead (set by the caller). */
+    places?: HistoryPersonPlace[];
 }
 
-function lifeBounds(person: Person, points: readonly LifelinePoint[]): { birth: number | null; death: number | null; lo: number | null; hi: number | null } {
+function lifeBounds(person: Person, points: readonly LifelinePoint[], now?: number): { birth: number | null; death: number | null; lo: number | null; hi: number | null; end: LifeEnd } {
     const birth = yearOf(person.birthDate);
     const death = yearOf(person.deathDate);
     // A period (resided FROM 1901 TO 1910) counts up to its last year.
     const years = points.map(p => Math.max(p.year, p.endYear ?? p.year));
     const first = years.length ? Math.min(...years) : null;
     const last = years.length ? Math.max(...years) : null;
-    return { birth, death, lo: birth ?? first, hi: death ?? last };
+    const living = hasNoDeath(person);
+    const hi = death ?? lifeEndYear(null, last, !living, now);
+    // The years at each place by livedSpan: a living person keeps a recent last place to this year.
+    return { birth, death, lo: birth ?? first, hi, end: lifeEndOf(person, now) };
 }
 
 function ageLabel(lang: Language, ev: HistoryEvent, birth: number | null, death: number | null): string {
@@ -1228,10 +1582,14 @@ export function computePersonHistory(
         ({ items: [], hidden: [], placesPending: false, placesMissing: false, hasPlaces: false, state });
     if (!person) return empty({ kind: 'noPlace' });
     const points = computePersonLifeline(data, personId);
-    const residence = residencePoints(points, person.birthPlace);
-    if (!residence.length) return empty({ kind: 'noPlace' });
+    const own = residencePoints(points, person.birthPlace);
+    // No place of the own: the parents' places within the person's life; none either: no place.
+    const parents = !own.length && env.parents !== false ? parentResidences(env.parentsData ?? data, person) : [];
+    if (!own.length && !parents.length) return empty({ kind: 'noPlace' });
+    const residence = own.length ? own : parents.flatMap(x => x.points);
+    const byParents = parents.length > 0;
 
-    const { birth, death, lo, hi } = lifeBounds(person, points);
+    const { birth, death, lo, hi, end } = lifeBounds(person, points);
     const hiddenList = effectiveHidden(p, env.queue ?? []);
     const byId = new Map(p.events.map(e => [e.id, e]));
 
@@ -1263,18 +1621,13 @@ export function computePersonHistory(
             candidates.push({ ev, place: r.place, key });
         }
     }
-    // Each event once: the first place of the year it applies through that does not hide it.
-    const yearPlaces = new Map<number, string[]>();
-    const lived = (y: number) => {
-        let v = yearPlaces.get(y);
-        if (!v) { v = placesInYear(residence, y).map(placeKey); yearPlaces.set(y, v); }
-        return v;
-    };
+    // Each event once: the first place it applies through (the person lived there in its years, within the
+    // life: the research's rule, livedSpan) that does not hide it.
+    const keyOfPlace = (place: string): string | null => matched.get(placeKey(place)) ?? null;
+    const lived = own.length ? [personLived(own, p, keyOfPlace, end)] : parents.map(x => personLived(x.points, p, keyOfPlace, x.end));
     const byEvent = new Map<string, { ev: HistoryEvent; place: string; key: string }[]>();
     for (const c of candidates) {
-        if (lo !== null && c.ev.from < lo) continue;
-        if (hi !== null && c.ev.from > hi) continue;
-        if (!lived(c.ev.from).includes(placeKey(c.place))) continue;
+        if (livedYearOf(lived.flatMap(l => livedSpansFor(l, p, c.ev, c.key)), c.ev, lo, hi) === null) continue;
         const list = byEvent.get(c.ev.id) ?? [];
         if (!list.some(x => x.key === c.key)) list.push(c);
         byEvent.set(c.ev.id, list);
@@ -1292,6 +1645,7 @@ export function computePersonHistory(
             if (c.ev.to !== undefined && c.ev.to > c.ev.from) item.yearLabel = `${c.ev.from}–${c.ev.to}`;
             const tip = pickHistoryText(c.ev.tip?.text, lang, p.lang);
             if (tip) { item.tip = tip.text; item.tipLang = tip.lang; }
+            if (byParents) item.byParents = true;
             return item;
         };
         const open = list.find(c => !hidingFor(hiddenList, p, c.ev, c.key, person));
@@ -1321,7 +1675,7 @@ export function computePersonHistory(
     }
 
     const state = cardState(p, env, { items: items.length, hidden: hidden.length, placesPending, placesMissing, kindOff: kindOff > 0 });
-    return { items, hidden, placesPending, placesMissing, hasPlaces: true, state };
+    return { items, hidden, placesPending, placesMissing, hasPlaces: true, ...(byParents ? { byParents: true as const } : {}), state };
 }
 
 // ─── The Timeline's history row (spec 121 §0) ──────────────────────────────
@@ -1331,15 +1685,17 @@ export interface PersonResidence {
     residence: ResidencePoint[];
     lo: number | null;
     hi: number | null;
+    /** How the life ends (the years at each place, livedSpan). */
+    end: LifeEnd;
 }
 
 /** A person's residence and life bounds (what computePersonHistory reads first). */
-export function personResidence(data: StromData, personId: string): PersonResidence {
+export function personResidence(data: StromData, personId: string, now?: number): PersonResidence {
     const person = data.persons[personId as keyof typeof data.persons] as Person | undefined;
-    if (!person) return { residence: [], lo: null, hi: null };
+    if (!person) return { residence: [], lo: null, hi: null, end: { death: null, deceased: false } };
     const points = computePersonLifeline(data, personId);
-    const { lo, hi } = lifeBounds(person, points);
-    return { residence: residencePoints(points, person.birthPlace), lo, hi };
+    const { lo, hi, end } = lifeBounds(person, points, now);
+    return { residence: residencePoints(points, person.birthPlace), lo, hi, end };
 }
 
 /**
@@ -1367,6 +1723,13 @@ export interface TimelineHistoryEnv {
     kinds?: HistoryKinds;
     /** The persons' residences by id, kept by the caller while the data stays (filled here). */
     residences?: Map<string, PersonResidence>;
+    /**
+     * A person with no place of the own takes the parents' places (the
+     * person's detail; the history row of the whole axis does not).
+     */
+    parents?: boolean;
+    /** This year (default the clock): a living person's recent last place reaches it (livedSpan). */
+    now?: number;
 }
 
 export interface TimelineHistoryComputed {
@@ -1376,6 +1739,10 @@ export interface TimelineHistoryComputed {
     local: Map<string, TimelineLocalItem[]>;
     /** The regions of the row's events, the most events first (the options' list). */
     regionList: { id: string; name: string; count: number }[];
+    /** The persons whose events come through the parents' places (`parents` on). */
+    byParents: Set<string>;
+    /** The persons with no place to go by: none of the own (nor, with `parents`, of the parents). */
+    noPlace: Set<string>;
 }
 
 /**
@@ -1423,6 +1790,8 @@ export function computeTimelineHistory(
     const residences = env.residences ?? new Map<string, PersonResidence>();
     const row = new Map<string, { ev: HistoryEvent; persons: string[] }>();
     const local = new Map<string, TimelineLocalItem[]>();
+    const byParents = new Set<string>();
+    const noPlace = new Set<string>();
     const placeEvents = new Map<string, Set<string>>();
     const eventsOf = (key: string): Set<string> => {
         let set = placeEvents.get(key);
@@ -1434,38 +1803,37 @@ export function computeTimelineHistory(
         const person = data.persons[pid as keyof typeof data.persons] as Person | undefined;
         if (!person || person.isPlaceholder) continue;
         let res = residences.get(pid);
-        if (!res) { res = personResidence(data, pid); residences.set(pid, res); }
-        const { residence, lo, hi } = res;
-        if (!residence.length) continue;
+        if (!res) { res = personResidence(data, pid, env.now); residences.set(pid, res); }
+        const { lo, hi } = res;
+        const own = res.residence;
+        // No place of the own: the parents' places (only when asked), else nothing to go by.
+        const parents = !own.length && env.parents ? parentResidences(data, person, env.now) : [];
+        if (!own.length && !parents.length) { noPlace.add(pid); continue; }
+        if (parents.length) byParents.add(pid);
+        const residence = own.length ? own : parents.flatMap(x => x.points);
 
         // The person's places matched to the payload, each key with the tree's spellings that lead to it.
         const keys = new Map<string, string[]>();
-        for (const r of residence) {
-            const k = keyOf(r.place);
+        const payloadKey = (place: string): string | null => {
+            const k = keyOf(place);
             let key = matched.get(k);
-            if (key === undefined) { key = matchHistoryPlace(p, r.place); matched.set(k, key); }
+            if (key === undefined) { key = matchHistoryPlace(p, place); matched.set(k, key); }
+            return key;
+        };
+        for (const r of residence) {
+            const key = payloadKey(r.place);
             if (!key) continue;
             const spellings = keys.get(key) ?? [];
-            if (!spellings.some(s => keyOf(s) === k)) spellings.push(r.place);
+            if (!spellings.some(s => keyOf(s) === keyOf(r.place))) spellings.push(r.place);
             keys.set(key, spellings);
         }
         if (!keys.size) continue;
 
-        const yearPlaces = new Map<number, string[]>();
-        const lived = (y: number): string[] => {
-            let v = yearPlaces.get(y);
-            if (!v) { v = placesInYear(residence, y).map(keyOf); yearPlaces.set(y, v); }
-            return v;
-        };
-        // The first year of the event the person lived in the place (within the life), or null.
-        const livedYear = (ev: HistoryEvent, place: string): number | null => {
-            const k = keyOf(place);
-            const last = ev.to !== undefined && ev.to > ev.from ? ev.to : ev.from;
-            const from = lo !== null ? Math.max(ev.from, lo) : ev.from;
-            const to = hi !== null ? Math.min(last, hi) : last;
-            for (let y = from; y <= to; y++) if (lived(y).includes(k)) return y;
-            return null;
-        };
+        // The years lived at each place and in each region (the research's rule, livedSpan).
+        const lived = own.length ? [personLived(own, p, payloadKey, res.end)] : parents.map(x => personLived(x.points, p, payloadKey, x.end));
+        // The first year of the event the person lived where it applies through `key` (within the life), or null.
+        const livedYear = (ev: HistoryEvent, key: string): number | null =>
+            livedYearOf(lived.flatMap(l => livedSpansFor(l, p, ev, key)), ev, lo, hi);
 
         // Each event once per person: the candidates by key, the first one that does not hide it shows it.
         const seen = new Set<string>();
@@ -1486,12 +1854,10 @@ export function computeTimelineHistory(
                 let open: { place: string; key: string; year: number } | null = null;
                 for (const [k2, sp2] of keys) {
                     if (k2 !== key && !eventsOf(k2).has(id)) continue;
-                    for (const place of sp2) {
-                        const y = livedYear(ev, place);
-                        if (y === null) continue;
-                        if (hid.length && hidingFor(hid, p, ev, k2, person)) continue;
-                        if (!open || y < open.year) open = { place, key: k2, year: y };
-                    }
+                    const y = livedYear(ev, k2);
+                    if (y === null) continue;
+                    if (hid.length && hidingFor(hid, p, ev, k2, person)) continue;
+                    if (!open || y < open.year) open = { place: sp2[0], key: k2, year: y };
                 }
                 if (!open) continue;
                 if (ev.scope === 'region') {
@@ -1536,7 +1902,44 @@ export function computeTimelineHistory(
     for (const list of local.values()) list.sort((a, b) => a.year - b.year || order.get(a.id)! - order.get(b.id)!);
     const regionList = [...counts].map(([id, c]) => ({ id, ...c }))
         .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
-    return { events, local, regionList };
+    return { events, local, regionList, byParents, noPlace };
+}
+
+/** What the person's detail on the Timeline takes from the axis's history options. */
+export interface TimelineDetailHistoryEnv extends Omit<TimelineHistoryEnv, 'parents'> {
+    /** The axis's kind filter (spec 121 §5); its region filter is never passed: the detail goes by the person. */
+    axisKinds?: readonly string[];
+    /** The local history "on the life lines" is on. */
+    local?: boolean;
+}
+
+/**
+ * The history of one person's detail on the Timeline (Milan 4 Dec 2026): the
+ * events that concern the person — of the places the person lived in, in the
+ * years lived there, as the card picks them; with no place of the own, the
+ * parents' places (`by: 'parents'`); with none either, `by: 'noPlace'` alone.
+ * The axis's kind filter applies, its region filter does not (an axis
+ * narrowed to one country keeps the detail of a person of another); the
+ * local history only with the option "on the life lines". Pure.
+ */
+export function computeTimelineDetailHistory(
+    data: StromData, personId: string, p: HistoryPayload, lang: Language, env: TimelineDetailHistoryEnv = {},
+): TimelineDetailHistoryInput {
+    const { axisKinds, local: localOn, ...rest } = env;
+    const r = computeTimelineHistory(data, [personId], p, lang, { ...rest, parents: true });
+    if (r.noPlace.has(personId)) return { by: 'noPlace' };
+    const kinds = axisKinds ? new Set<string>(axisKinds) : null;
+    const events = r.events.filter(e => !kinds || kinds.has(e.kind));
+    const allLocal = localOn ? (r.local.get(personId) ?? []) : [];
+    const local = allLocal.filter(e => !kinds || kinds.has(e.kind));
+    // The axis's kind filter left out some of what the person card shows (spec 166 C24): the detail says so.
+    const axisHidden = r.events.length - events.length + allLocal.length - local.length;
+    return {
+        events,
+        ...(local.length ? { local } : {}),
+        ...(r.byParents.has(personId) ? { by: 'parents' as const } : {}),
+        ...(axisHidden > 0 ? { axisHidden } : {}),
+    };
 }
 
 /**
@@ -1661,7 +2064,7 @@ export interface HistoryMainPlace {
     key: string;
     /** The tree's spelling of the place. */
     name: string;
-    /** Years of the person's life spent there (by `placesInYear`). */
+    /** Years of the person's life spent there (by `livedSpan`). */
     years: number;
     /** The person's dated points there. */
     facts: number;
@@ -1673,7 +2076,7 @@ const MAIN_PLACE_MAX_YEARS = 150;
 /**
  * §6a.2: the person's place of the longest stay among the places the payload
  * knows — every year of the life (birth to death, else the first to the last
- * dated point) counts for the places `placesInYear` gives; a tie goes to more
+ * dated point) counts for the places the person lived at (livedSpan); a tie goes to more
  * of the person's facts there, then to the place met first. Null: no place.
  */
 export function historyMainPlace(data: StromData, personId: string, p: HistoryPayload): HistoryMainPlace | null {
@@ -1697,18 +2100,13 @@ export function historyMainPlace(data: StromData, personId: string, p: HistoryPa
         else out.set(key, { key, name: r.place, years: 0, facts: 1, first: i });
     });
     if (!out.size) return null;
-    const { lo, hi } = lifeBounds(person, points);
+    const { lo, hi, end } = lifeBounds(person, points);
     if (lo !== null && hi !== null) {
-        const end = Math.min(hi, lo + MAIN_PLACE_MAX_YEARS);
-        for (let y = lo; y <= end; y++) {
-            const seen = new Set<string>();
-            for (const place of placesInYear(residence, y)) {
-                const key = keyOf(place);
-                if (!key || seen.has(key)) continue;
-                seen.add(key);
-                const cur = out.get(key);
-                if (cur) cur.years++;
-            }
+        // The years of the life at each place (livedSpan, as the history goes by them).
+        const last = Math.min(hi, lo + MAIN_PLACE_MAX_YEARS);
+        for (const [key, span] of personLived(residence, p, keyOf, end).place) {
+            const cur = out.get(key);
+            if (cur) cur.years += Math.max(0, Math.min(last, span.to) - Math.max(lo, span.from) + 1);
         }
     }
     const best = [...out.values()].sort((a, b) => b.years - a.years || b.facts - a.facts || a.first - b.first)[0];
@@ -1740,6 +2138,34 @@ export function historyPlaceOfferable(place: HistoryPlace | undefined): boolean 
     if (!place?.id || place.skip || place.redo || place.state === 'unlocated') return false;
     if (place.state === 'pending' && !place.regions?.length) return false;
     return !place.history || place.history === 'none';
+}
+
+/** spec 171 §6: one of the person's places on the card's one row (the payload's key, the tree's spelling). */
+export interface HistoryPersonPlace {
+    key: string;
+    name: string;
+}
+
+/**
+ * spec 171 §6: all the person's places the payload knows, in the order of the
+ * person's axis (the first dated point there), each once; a place left out
+ * for the tree (`skip`) not.
+ */
+export function historyPersonPlaces(data: StromData, personId: string, p: HistoryPayload): HistoryPersonPlace[] {
+    const person = data.persons[personId as keyof typeof data.persons] as Person | undefined;
+    if (!person) return [];
+    const residence = residencePoints(computePersonLifeline(data, personId), person.birthPlace);
+    const matched = new Map<string, string | null>();
+    const out = new Map<string, HistoryPersonPlace & { at: number }>();
+    for (const r of residence) {
+        const k = placeKey(r.place);
+        if (!matched.has(k)) matched.set(k, matchHistoryPlace(p, r.place));
+        const key = matched.get(k);
+        if (!key || p.places[key]?.skip) continue;
+        const cur = out.get(key);
+        if (!cur || r.sortKey < cur.at) out.set(key, { key, name: cur?.name ?? r.place, at: Math.min(r.sortKey, cur?.at ?? Infinity) });
+    }
+    return [...out.values()].sort((a, b) => a.at - b.at).map(({ key, name }) => ({ key, name }));
 }
 
 export function historyPlaceRow(p: HistoryPayload, main: HistoryMainPlace | null, canOffer: boolean): HistoryPlaceRow | null {

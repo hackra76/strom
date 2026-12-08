@@ -11,7 +11,7 @@
  */
 
 import type { Person } from './types.js';
-import { parseFlexDate, displayYear, formatFlexDate } from './dates.js';
+import { formatFlexDate, lifeYears, parseFlexDate, shownYear } from './dates.js';
 import { shownNameParts, birthNoteText } from './person-name.js';
 import { strings } from './strings.js';
 
@@ -272,18 +272,26 @@ export function fanRadialRotation(mid: number): number {
 
 // ---------------------------------------------------------------- text
 
-/** A date as the fan writes it in full: "24. 8. 1762", an approximate year "asi 1712". */
+/**
+ * A date as the fan writes it in full: as the person's card does
+ * (formatFlexDate, spec 166 C18): "24. 8. 1762", an approximate year
+ * "kolem 1712".
+ */
 export function fanFullDate(value?: string): string {
-    const d = parseFlexDate(value);
-    if (!d) return value ?? '';
-    if (d.qualifier === '~' && d.day === undefined && d.month === undefined && !d.end) return `${strings.fan.about} ${d.year}`;
     return formatFlexDate(value);
 }
 
-/** Full dates: "24. 8. 1762 – 1. 3. 1821", born only "* 12. 4. 1988", died only "† 1821"; '' without dates. */
-export function fanFullDates(p: Person): string {
-    const b = p.birthDate ? fanFullDate(p.birthDate) : '';
-    const d = p.deathDate ? fanFullDate(p.deathDate) : '';
+/**
+ * Full dates: "24. 8. 1762 – 1. 3. 1821", born only "* 12. 4. 1988", died only "† 1821"; '' without dates.
+ * `short` (an output, as every output writes years, 1206): a date that is a year alone is written as the
+ * years are ("~1775", "<1850"), two such the years' own way ("~1775–1840").
+ */
+export function fanFullDates(p: Person, short = false): string {
+    const yearOnly = (v?: string) => { const x = parseFlexDate(v); return !x || x.month === undefined; };
+    if (short && yearOnly(p.birthDate) && yearOnly(p.deathDate)) return lifeYears(p.birthDate, p.deathDate);
+    const one = (v: string) => (short && yearOnly(v) ? shownYear(v) || fanFullDate(v) : fanFullDate(v));
+    const b = p.birthDate ? one(p.birthDate) : '';
+    const d = p.deathDate ? one(p.deathDate) : '';
     if (b && d) return `${b} – ${d}`;
     if (b) return `* ${b}`;
     if (d) return `† ${d}`;
@@ -292,12 +300,7 @@ export function fanFullDates(p: Person): string {
 
 /** Years: "1762–1821", "~1712–1771", born only "* 1988", died only "† 1821"; '' without dates. */
 export function fanYears(p: Person): string {
-    const b = displayYear(p.birthDate);
-    const d = displayYear(p.deathDate);
-    if (b && d) return b.includes('–') || d.includes('–') ? `${b} – ${d}` : `${b}–${d}`;
-    if (b) return `* ${b}`;
-    if (d) return `† ${d}`;
-    return '';
+    return lifeYears(p.birthDate, p.deathDate);
 }
 
 /**
@@ -386,6 +389,8 @@ export interface FitFanLabelOptions {
     repeat?: boolean;
     /** What the label writes besides the name (spec 118 §5); default years. */
     content?: FanContent;
+    /** An output's fan: full dates write a year alone as the years do ("~1775", fanFullDates). */
+    shortDates?: boolean;
     measure?: FanMeasure;
     /**
      * A drawing read by zooming in (an SVG file, 1129): where nothing fits at
@@ -427,14 +432,14 @@ interface Candidate {
     floor2: boolean;
 }
 
-function candidates(p: Person, repeat: boolean, content: FanContent): Candidate[] {
+function candidates(p: Person, repeat: boolean, content: FanContent, shortDates = false): Candidate[] {
     const parts = shownNameParts(p, '?');
     const given = parts.given.trim();
     const surname = parts.surname.trim();
     const full = `${given} ${surname}`.trim() || '?';
     const note = birthNoteText(parts.birthNote) || null;
     const rep = repeat ? '↻ ' : '';
-    const fd = fanFullDates(p) || null;
+    const fd = fanFullDates(p, shortDates) || null;
     const yr = fanYears(p) || null;
     const two = given && surname ? [rep + given, surname] : null;
     const ini = given && surname ? `${rep}${initials(given)} ${surname}` : null;
@@ -526,7 +531,7 @@ export function fitFanLabel(p: Person, box: FanLabelBox, opts: FitFanLabelOption
 
     const list: Candidate[] = opts.protect
         ? [{ lines: [strings.fan.living], sub: null, note: null, level: 4, floor2: false }]
-        : candidates(p, !!opts.repeat, opts.content ?? 'years');
+        : candidates(p, !!opts.repeat, opts.content ?? 'years', !!opts.shortDates);
 
     for (const c of list) {
         const lo = c.floor2 ? Math.max(min, base - 2) : min;

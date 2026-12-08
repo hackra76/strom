@@ -7,8 +7,8 @@ import { fakeBridge, openResearch, poll, BRIDGE } from './research-bridge.js';
  * task with "House page ›", a town's frame with "Houses in this town ›", a takeover) and in Awaiting action
  * (a question of a house with the tag Houses and "House čp. 4 ›"); the Table's House column (a link to the
  * house's page, sorted by town and number, the column's text filter); the lists' rule "Lived in the house"
- * with its preview; the Statistics' topic Houses; the toolbar's search with the group Houses and "House ›"
- * on a person found by a house number.
+ * with its preview; the Statistics' topic Houses; the toolbar's search with the group Houses (under the people,
+ * spec 165) and "House ›" on a person found by a house number.
  *
  * Invented villages: Bělokamen čp. 16 (numbered 9 before a renumbering, joined by hand) where Dobromil
  * Kvitelka married in, čp. 7 of the Trnovec family, čp. 40; Hvozdnice čp. 3, čp. 5 and Kopřivná 12. The
@@ -484,7 +484,7 @@ test.describe('Houses: the Table, the lists, the Statistics and the search (§15
         await expect(win.locator('.stv-topic[data-topic="houses"]')).toHaveCount(0);
     });
 
-    test('the toolbar\'s search: the group Houses above the people, House › on a person found by the number, arrows and Enter', async ({ page }) => {
+    test('the toolbar\'s search: the group Houses under the people, House › on a person found by the number, arrows and Enter', async ({ page }) => {
         await seedVillages(page);
         const input = page.locator('#toolbar-search-picker .person-picker-input');
         const picker = page.locator('#toolbar-search-picker');
@@ -497,7 +497,8 @@ test.describe('Houses: the Table, the lists, the Statistics and the search (§15
         await expect(house.locator('.person-picker-dist')).toContainText('U Prouzalů');
         await expect(house.locator('.person-picker-dist')).toContainText('6 people');
         await expect(house.locator('.person-picker-houselink')).toHaveText('House page ›');
-        await expect(picker.locator('.person-picker-group')).toHaveText(['Houses', 'People']);
+        // The search of the tree (spec 165 §2): People first, the other groups under them.
+        await expect(picker.locator('.person-picker-group')).toHaveText(['People · 3', 'Houses · 1']);
         const people = picker.locator('.person-picker-item');
         await expect(people).toHaveCount(3);
         const svatobor = people.filter({ hasText: 'Svatobor' });
@@ -518,15 +519,61 @@ test.describe('Houses: the Table, the lists, the Statistics and the search (§15
         await page.keyboard.press('Escape');
         await expect(housePage(page)).toHaveCount(0);
 
-        // The arrows reach the houses first; Enter opens the selected one.
+        // The arrows walk the people into the houses under them; Enter opens the selected one.
         await input.fill('hvozdnice');
         await expect(picker.locator('.person-picker-house')).toHaveCount(3);
-        await input.press('ArrowDown');
-        await input.press('ArrowDown');
+        // The rows counted once the search ended (the index may still add people above the houses).
+        await expect(picker.locator('.person-picker-note', { hasText: 'Still searching' })).toHaveCount(0);
+        const firstHouse = await picker.locator('[role="option"]')
+            .evaluateAll(rows => rows.findIndex(r => r.classList.contains('person-picker-house')));
+        expect(firstHouse).toBeGreaterThan(0);
+        for (let i = 0; i < firstHouse + 2; i++) await input.press('ArrowDown');
         await expect(picker.locator('.person-picker-house').nth(1)).toHaveClass(/selected/);
         const second = await picker.locator('.person-picker-house').nth(1).locator('.person-picker-name').textContent();
         await input.press('Enter');
         await onHousePage(page, second ?? '');
+    });
+
+    test('the toolbar\'s search drawn again keeps the row the arrows chose: the field focused again, the index come late', async ({ page }) => {
+        await seedVillages(page);
+        const input = page.locator('#toolbar-search-picker .person-picker-input');
+        const picker = page.locator('#toolbar-search-picker');
+        const chosen = picker.locator('[role="option"].selected');
+
+        // Focused again (back from elsewhere): the list draws anew, the chosen house stays chosen.
+        await input.fill('hvozdnice');
+        await expect(picker.locator('.person-picker-house')).toHaveCount(3);
+        await expect(picker.locator('.person-picker-note', { hasText: 'Still searching' })).toHaveCount(0);
+        const firstHouse = await picker.locator('[role="option"]')
+            .evaluateAll(rows => rows.findIndex(r => r.classList.contains('person-picker-house')));
+        for (let i = 0; i < firstHouse + 2; i++) await input.press('ArrowDown');
+        await expect(chosen).toHaveAttribute('data-house', 'hvozdnice|5');
+        await input.evaluate(el => el.blur());
+        await input.focus();
+        await expect(chosen).toHaveAttribute('data-house', 'hvozdnice|5');
+
+        // The index comes after the arrows chose a house: the people it finds come above, the house stays chosen.
+        await page.keyboard.press('Escape');
+        await page.evaluate(() => {
+            const g = globalThis as { __ftLate?: () => void };
+            const ft = (window.Strom.UI as unknown as { toolbarSearchPicker: { options: { fulltext: { peek: () => unknown; build: () => Promise<unknown> } } } })
+                .toolbarSearchPicker.options.fulltext;
+            const index = ft.peek();
+            let come = false;
+            ft.peek = () => come ? index : null;
+            ft.build = () => new Promise(done => { g.__ftLate = () => { come = true; done(index); }; });
+        });
+        await input.fill('hvozdnice');
+        await expect(picker.locator('.person-picker-house')).toHaveCount(3);
+        await expect(picker.locator('.person-picker-item')).toHaveCount(0);
+        await input.press('ArrowDown');
+        await input.press('ArrowDown');
+        await expect(chosen).toHaveAttribute('data-house', 'hvozdnice|5');
+        await page.evaluate(() => (globalThis as { __ftLate?: () => void }).__ftLate?.());
+        await expect(picker.locator('.person-picker-item')).not.toHaveCount(0);
+        await expect(chosen).toHaveAttribute('data-house', 'hvozdnice|5');
+        await input.press('Enter');
+        await onHousePage(page, 'Hvozdnice čp. 5');
     });
 });
 

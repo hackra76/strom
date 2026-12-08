@@ -4,13 +4,15 @@
  * the axis' scale (the renderer draws it, this module gives its chart), the
  * panel `aside.tld` on the right of the axis (a bottom sheet on a phone) tells
  * the life: the head, the chronology with the family seen from the person,
- * the kin whose life met theirs, the history during the life (after the 121
- * filter), the places. Its actions: the person page (back to the axis as it
- * stood), Family on the axis, Focus, Show in the tree, On the map.
+ * the family by circles of kinship (spec 164 §2), the history during the life
+ * (after the 121 filter), the places. Its actions: the person page (back to
+ * the axis as it stood), Family on the axis, Focus, Show in the tree, On the map.
  *
- * The chips on the view's bar (`span.tl-chips`): "Focused: … ×" (the × hides
- * the focused person on the axis, the focus stays) and "Family: … ×" (the rows
- * of the person's family until its ×, a tree switched or another scope).
+ * Family on the axis and the Family section's "Show on the axis" set the
+ * window's selection "Family of a person" and the axis' scope Selection
+ * (spec 164 §3); the bar shows its circle − / + and × (back to the selection
+ * and the scope before it, O4). The chip on the view's bar (`span.tl-chips`):
+ * "Focused: … ×" (the × hides the focused person on the axis, the focus stays).
  *
  * The open detail itself lives in the renderer (openTimelineDetail,
  * closeTimelineDetail, getTimelineState); this module draws what it says.
@@ -34,11 +36,21 @@ import { houseLabel, type TreeHouse } from '../houses.js';
 import { branchSignLines, branchSignsHtml } from '../branch-sign.js';
 import { branchLineText } from '../branch-marker-attrs.js';
 import {
-    computeTimelineDetail, personFamilyIds,
-    type TimelineDetail, type TimelineDetailEntry, type TimelineDetailWho, type TimelineDetailHistory, type TimelineRow,
+    computeTimelineDetail, computeTimelineFamily, sharedTime, shieldedLiving,
+    type SharedTime, type TimelineLiving, type TimelineDetail, type TimelineDetailEntry, type TimelineDetailHistory, type TimelineFamilyMember, type TimelineRow,
 } from '../timeline.js';
-import { eventLabelFor, sharedMarkLabel, type TimelineOpenRow } from '../timeline-chart.js';
-import { formatFlexDate } from '../dates.js';
+import { FAMILY_RINGS, ringSet, stepRing, type FamilyAxes, type FamilyRing, type RingGroupKey } from '../lineage.js';
+import type { KinshipTerm } from '../kinship.js';
+import { kinPointHtml, kinCoupleEventHtml, kinFamilyHtml, twinNames, familyRelTerm, type KinRowCtx } from '../chronology-kin.js';
+import { livingPersonIds, protectsLiving } from '../privacy.js';
+import { familyRingOf, sanitizeFamilyAxes, type SelectionRef } from '../view-selection-ref.js';
+import type { ViewScope } from '../view-scope.js';
+import { clearSelection, getSelection, selectionIds, selectionIndex, selectionText, setSelection } from './view-selection-ui.js';
+import { ringStepperHtml } from './ring-stepper.js';
+import { familyRuleWords } from './family-axes-dialog.js';
+import { saveListOptions } from './selection-picker-ui.js';
+import { eventLabelFor, sharedMarkLabel, type TimelineOpenRow, type TimelineSharedTime } from '../timeline-chart.js';
+import { formatFlexDate, yearOf } from '../dates.js';
 import type { Gender, PersonId } from '../types.js';
 import { menuItemBody, type PersonMenuAction } from './context-menu.js';
 import { ensurePageCss } from './person-page-ui.js';
@@ -49,9 +61,9 @@ function esc(text: string): string {
 }
 
 /** The panel's sections, in their order. */
-type SectionKey = 'chron' | 'who' | 'hist' | 'places';
+type SectionKey = 'chron' | 'fam' | 'hist' | 'places';
 /** Open unless folded on this device. */
-const OPEN_BY_DEFAULT: Record<SectionKey, boolean> = { chron: true, who: true, hist: false, places: false };
+const OPEN_BY_DEFAULT: Record<SectionKey, boolean> = { chron: true, fam: true, hist: false, places: false };
 
 /** Width of the panel (px): 360 on a wide screen, 320 up to 1180 px and on a phone held sideways. */
 const PANEL_WIDE = 360;
@@ -60,8 +72,22 @@ const PANEL_NARROW = 320;
 const CHART_CAP = 240;
 const CHART_CAP_PHONE = 200;
 
-/** "Family on the axis" (spec 128 §3): the rows of the person's family (or of the kin shown) in this tree, until its ×. */
-let family: { personId: PersonId; treeId: string | null; ids: PersonId[] } | null = null;
+/** The Family section's circle (spec 164 O6): the last one chosen, until the window closes; 1 at first. */
+let detailRing: FamilyRing = 1;
+/** After + the rows of the circles added light up a moment (spec 164 §2): circles above `above`. */
+let newRings: { personId: PersonId; above: number; until: number } | null = null;
+/** The light of the added rows lasts this long (ms). */
+const NEW_RING_MS = 1600;
+/**
+ * "Show on the axis" / "Family on the axis" (spec 164 §3, O4): the window's
+ * selection and the axis' scope before it, back with the ×.
+ */
+let familyBack: { personId: PersonId; treeId: string | null; ref: SelectionRef | null; scope: ViewScope } | null = null;
+/** A group of the Family section lists this many; "and n more" adds the next ones. */
+const FAM_SHOWN = 12;
+const FAM_MORE = 50;
+/** What a relative is to the person (familyRelTerm), per content revision. */
+let relCache: { rev: number; map: Map<string, KinshipTerm | null> } = { rev: -1, map: new Map() };
 /** What the panel shows now (nothing drawn again while it stays). */
 let drawnKey = '';
 /** The open row's chart as measured (a redraw with the same row and width measures nothing). */
@@ -84,11 +110,32 @@ let hover: { key: string; timer: number; el: HTMLElement | null } = { key: '', t
 const HOVER_DELAY = 300;
 /** The card's distance from the pointer (px). */
 const HOVER_GAP = 14;
+/** A finger held this long on a name or a line shows the card (ms, as a long-press elsewhere in the app; DEV osa-jmena §4). */
+const HOLD_MS = 500;
+/** A finger moved this far (px) is a drag, no hold. */
+const HOLD_MOVE_PX = 10;
 
-/** A protected file's living person: initials only (spec 151). */
-function shieldedPerson(personId: string, living: boolean): boolean {
-    const p = DataManager.getPerson(personId as PersonId);
-    return !!p && living && /^\p{L}\.?$/u.test(p.firstName.trim()) && /^\p{L}?\.?$/u.test(p.lastName.trim());
+/** The living and the file's word on them, for this tree, its revision and this year. */
+let whoCache: { data: object; rev: number; year: number; who: TimelineLiving } | null = null;
+
+/**
+ * Who the Timeline takes for living (the one set of the cards and the outputs,
+ * spec 166 K2.8) and whether the open file protects them (its privacy, spec
+ * 151): a protected file's living person gets no years and no shared time.
+ */
+function timelineWho(): TimelineLiving {
+    const data = DataManager.getData();
+    const rev = DataManager.getContentRevision();
+    const year = new Date().getFullYear();
+    if (whoCache?.data !== data || whoCache.rev !== rev || whoCache.year !== year) {
+        whoCache = { data, rev, year, who: { living: livingPersonIds(data, year), protectedFile: protectsLiving(DataManager.getEmbeddedEnvelope()?.privacy) } };
+    }
+    return whoCache.who;
+}
+
+/** A protected file's living person (spec 151): no years, no shared time. */
+function shieldedPerson(personId: string): boolean {
+    return shieldedLiving(timelineWho(), personId);
 }
 
 /** A point's full date as written (the birth, the death, the wedding, an event); '' when only the year is known. */
@@ -202,30 +249,31 @@ function yearsText(start: number | undefined, end: number | undefined, estimated
     return living ? `${s}–` : end !== undefined ? `${s}–${end}` : s;
 }
 
-/** The text of a person's own point in the chronology (the names as links). */
-function pointText(e: TimelineDetailEntry): string {
+/** How the detail writes the relation to the person in its chronology (spec 164 §12): its texts, its links, the twin names. */
+function kinCtx(d: TimelineDetail): KinRowCtx {
+    const data = DataManager.getData();
+    const points = d.chronology.flatMap(e => (e.point ? [e.point] : []));
+    const family = d.chronology.flatMap(e => (e.family ? [e.family.personId] : []));
+    return {
+        data, xId: d.personId, lang: getCurrentLanguage(), S: strings, esc,
+        twins: twinNames(points, data, family),
+        nameHtml: (id, name) => personLink(id, name),
+        shielded: id => shieldedPerson(id),
+    };
+}
+
+/** The text of a person's own point in the chronology (the names as links, another person with the relation, spec 164 §12). */
+function pointText(e: TimelineDetailEntry, k: KinRowCtx): string {
     const pt = e.point!;
     const pm = strings.personModal;
-    const who = pt.relatedName ? personLink(pt.relatedId, pt.relatedName) : '';
-    const fill = (fn: (s: string) => string, html: string): string => fn('\u0000').split('\u0000').map(esc).join(html);
+    const kin = kinPointHtml(k, pt);
+    if (kin !== null) return kin;
     switch (pt.kind) {
         case 'birth': return esc(pm.lifelineBorn);
         case 'death': return esc(pm.lifelineDied);
-        case 'marriage': return who ? fill(pm.lifelineMarried, who) : esc(pm.lifelineMarriedUnknown);
-        case 'divorce':
-            if (pt.unmarried) return who ? fill(pm.lifelineRelationEnded, who) : esc(pm.lifelineRelationEndedUnknown);
-            return who ? fill(pm.lifelineDivorced, who) : esc(pm.lifelineDivorcedUnknown);
-        case 'child': return who ? fill(pm.lifelineChild, who) : esc(pm.lifelineChildUnknown);
-        case 'childEvent': {
-            const types = pm.lifelineChildEventTypes;
-            const what = pt.childEvent === 'divorce' && pt.unmarried ? types.relationEnded : types[pt.childEvent ?? 'death'];
-            return esc(pm.lifelineChildEvent('\u0000', '\u0001')).replace('\u0000', who || '?').replace('\u0001', esc(what));
-        }
-        case 'coupleEvent': {
-            const label = esc(coupleEventLabelIn({ type: pt.coupleType ?? 'custom', customLabel: pt.customLabel }));
-            return who ? pm.lifelinePartnerEvent('\u0000', '\u0001').split('\u0000').map(s => s.split('\u0001').map(esc).join(who)).join(label) : label;
-        }
-        case 'participation': return who || esc(pt.relatedName ?? '');
+        case 'coupleEvent':
+            return kinCoupleEventHtml(k, pt, esc(coupleEventLabelIn({ type: pt.coupleType ?? 'custom', customLabel: pt.customLabel })));
+        case 'participation': return pt.relatedName ? personLink(pt.relatedId, pt.relatedName) : '';
         default: {
             const label = lifeEventLabel({ type: pt.eventType ?? 'custom', customLabel: pt.customLabel });
             return esc(pt.detail ? `${label}: ${pt.detail}` : label);
@@ -233,14 +281,21 @@ function pointText(e: TimelineDetailEntry): string {
     }
 }
 
-/** A family point seen from the person: "brother Petr born", "sister Ludmila died (17 years)". */
-function familyText(e: TimelineDetailEntry): string {
+/** A family point seen from the person: "brother Petr born", "sister Ludmila died (17 years)"; the relation word muted (spec 164 §12). */
+function familyText(e: TimelineDetailEntry, k: KinRowCtx): string {
     const f = e.family!;
     const D = strings.timeline.detail;
     const fn = f.event === 'birth'
         ? D.famBirth[f.rel as keyof typeof D.famBirth] ?? D.famBirth.sibling
         : D.famDeath[f.rel];
-    const text = fn('\u0000').split('\u0000').map(esc).join(personLink(f.personId, f.name));
+    const text = kinFamilyHtml(esc, fn('\u0000'), personLink(f.personId, f.name));
+    // A name two people of the chronology carry: the birth year with the age, muted (as the kin rows).
+    const p = DataManager.getPerson(f.personId as PersonId);
+    const year = p && k.twins.has(f.name) && !k.shielded?.(f.personId) ? yearOf(p.birthDate) : null;
+    if (year !== null) {
+        const pm = strings.personModal;
+        return `${text} <span class="ev-rel">${esc(pm.kinTwin(year, f.age !== undefined ? D.age(f.age) : undefined))}</span>`;
+    }
     return f.age !== undefined ? `${text} (${esc(D.age(f.age))})` : text;
 }
 
@@ -262,12 +317,13 @@ function chronologyHtml(d: TimelineDetail, ev: { year: number; type?: string } |
     // A dot whose type matches no row marks the first own point of its year.
     const exact = d.chronology.some(e => isClicked(e, ev, false));
     let marked = false;
+    const k = kinCtx(d);
     return `<ol class="tld-evs">${d.chronology.map(e => {
         const on = !marked && isClicked(e, ev, !exact);
         if (on) marked = true;
         const age = e.age !== undefined ? esc(D.ageShort(e.age)) : '';
         const cls = `tld-ev${e.family ? ' tld-ev--fam' : ''}${on ? ' is-on' : ''}`;
-        const text = e.family ? familyText(e) : pointText(e);
+        const text = e.family ? familyText(e, k) : pointText(e, k);
         const meta: string[] = [];
         if (e.point?.place) meta.push(esc(e.point.place));
         if (e.proven !== undefined) {
@@ -280,21 +336,116 @@ function chronologyHtml(d: TimelineDetail, ev: { year: number; type?: string } |
     }).join('')}</ol>`;
 }
 
-function whoHtml(d: TimelineDetail): string {
+/** The circle or own axes of the Family section for a person: the window's selection when it is their family (spec 164 O5), else the detail's circle. */
+function familySelOf(personId: PersonId): { ring?: FamilyRing; axes?: FamilyAxes } {
+    const ref = getSelection().ref;
+    if (ref?.kind === 'family' && ref.personId === personId) {
+        const axes = ref.axes ? sanitizeFamilyAxes(ref.axes) : undefined;
+        return axes ? { axes } : { ring: familyRingOf(ref.ring) ?? 1 };
+    }
+    return { ring: detailRing };
+}
+
+/** What a relative is to the person, in the UI language ('' when no word is found). */
+function relWord(term: KinshipTerm | null): string {
+    if (!term) return '';
+    const lang = getCurrentLanguage();
+    return lang === 'cs' || lang === 'de' || lang === 'pl' ? term[lang] : term.en;
+}
+
+/** The person and a relative's shared time as a note without the person's name (spec 164 §2, K1.5). */
+function sharedText(t: SharedTime, g: 'm' | 'f' | 'u', pg: 'm' | 'f' | 'u'): string {
+    const S = strings.timeline.shared;
+    switch (t.kind) {
+        case 'never': return S.never;
+        case 'bothLiving': return S.bothLiving;
+        case 'together': return t.atLeast ? S.atLeast(t.years) : S.together(t.years, t.approx);
+        case 'born': return t.age < 1 ? S.bornBirthYear(g, pg) : S.born(g, pg, t.age, t.approx);
+        case 'died': return S.died(g, pg, t.age, t.approx);
+        case 'diedBirthYear': return S.diedBirthYear(g, pg);
+    }
+}
+
+/** The shared time as the note beside a relative's line (spec 164 §4): short, without the person's name. */
+function sharedShort(t: SharedTime, pg: 'm' | 'f' | 'u'): string {
+    const S = strings.timeline.shared.short;
+    switch (t.kind) {
+        case 'never': return S.never;
+        case 'bothLiving': return S.bothLiving;
+        case 'together': return t.atLeast ? S.atLeast(t.years) : S.together(t.years, t.approx);
+        case 'born': return t.age < 1 ? S.bornBirthYear(pg) : S.born(pg, t.age, t.approx);
+        case 'died': return S.died(pg, t.age, t.approx);
+        case 'diedBirthYear': return S.diedBirthYear(pg);
+    }
+}
+
+/** The axis' notes of the family's relatives (spec 164 §4), per person; anew when the data, the language, the day or the person change. */
+let axisShared: { key: string; byId: Map<string, { rel: string; text: string }> } = { key: '', byId: new Map() };
+
+/** The relation of `id` to `xId`, cached until the data changes. */
+function relOf(xId: PersonId, id: PersonId, compute: () => KinshipTerm | null): KinshipTerm | null {
+    const rev = DataManager.getContentRevision();
+    if (relCache.rev !== rev) relCache = { rev, map: new Map() };
+    const key = `${xId}|${id}`;
+    if (!relCache.map.has(key)) relCache.map.set(key, compute());
+    return relCache.map.get(key)!;
+}
+
+/** One relative's row: the relation, the name, the years and the shared time (a protected living person: initials only). */
+function familyRowHtml(m: TimelineFamilyMember, pg: 'm' | 'f' | 'u', isNew: boolean): string {
+    const years = m.shielded ? '' : yearsText(m.startYear, m.endYear, m.estimated, m.living);
+    const shared = m.shared ? `<span class="tld-with">${esc(sharedText(m.shared, genderKey(m.gender), pg))}</span>` : '';
+    const meta = [years ? esc(years) : '', shared].filter(Boolean).join(' · ');
+    return `<li${isNew ? ' class="is-new"' : ''}><span class="tld-who-r">${esc(relWord(m.rel))}</span><span>${personLink(m.personId, personName(m.personId))}`
+        + (meta ? ` <span class="tld-who-m">${meta}</span>` : '') + '</span></li>';
+}
+
+/** "and n more ›" under a group cut short. */
+function familyMoreHtml(key: RingGroupKey, rest: number): string {
+    return rest > 0 ? `<button type="button" class="link-button tld-fam-more" data-group="${key}">${esc(strings.timeline.detail.famMore(rest))}</button>` : '';
+}
+
+/** The person's family for the section: by circle and group, `shown` rows of a group computed. */
+function familyOf(personId: PersonId, shown: (key: RingGroupKey) => number): ReturnType<typeof computeTimelineFamily> {
+    const { index } = selectionIndex();
+    return computeTimelineFamily(DataManager.getData(), index, personId, familySelOf(personId), {
+        shown, relOf: (x, y, compute) => relOf(x, y, compute), who: timelineWho(),
+    });
+}
+
+/**
+ * The Family section (spec 164 §2): the circle − / +, the relatives by circle
+ * and group (12 a group, "and n more"), Show on the axis and Save as list….
+ * No relative in the whole tree: a sentence, no control.
+ */
+function familyHtml(d: TimelineDetail): { n: number; html: string } {
     const D = strings.timeline.detail;
+    const id = d.personId as PersonId;
+    const { index } = selectionIndex();
+    if (ringSet(index, id, 'all').size <= 1) return { n: 0, html: `<p class="tld-fam-empty">${esc(D.famNone)}</p>` };
+    const sel = familySelOf(id);
+    const fam = familyOf(id, () => FAM_SHOWN);
+    let nobody = false;
+    if (sel.ring && sel.ring !== 1) {
+        const below = FAMILY_RINGS[FAMILY_RINGS.indexOf(sel.ring) - 1];
+        nobody = ringSet(index, id, sel.ring).size === ringSet(index, id, below).size;
+    }
     const pg = genderKey(d.gender);
-    const first = DataManager.getPerson(d.personId as PersonId)?.firstName?.trim() || d.name;
-    const rows = d.contemporaries.map((w: TimelineDetailWho) => {
-        const g = genderKey(w.gender);
-        const rel = D.who[w.rel][g];
-        const met = w.diedAtAge !== undefined ? D.diedWhen(g, pg, first, w.diedAtAge)
-            : w.knewYears !== undefined ? D.knew(pg, g, w.knewYears) : '';
-        const years = yearsText(w.startYear, w.endYear, w.estimated, false);
-        return `<li><span class="tld-who-r">${esc(rel)}</span><span>${personLink(w.personId, w.name)} `
-            + `<span class="tld-who-m">${esc([years, met].filter(Boolean).join(' · '))}</span></span></li>`;
-    }).join('');
-    return `<ul class="tld-who">${rows}</ul>`
-        + `<button type="button" class="link-button tld-sec-act" data-tld-act="who">${esc(D.showThem)}</button>`;
+    const lit = newRings && newRings.personId === id && Date.now() < newRings.until ? newRings.above : Infinity;
+    const rings = fam.rings.map(r => `<div class="tld-fam-ring" data-ring="${r.ring}">${r.groups.map(g =>
+        `<div class="tld-fam-grp" data-group="${g.key}"><h4 class="tld-fam-g">${esc(D.famGroups[g.key])}</h4>`
+        + `<ul class="tld-who">${g.members.map(m => familyRowHtml(m, pg, r.ring > lit)).join('')}</ul>`
+        + familyMoreHtml(g.key, g.total - g.members.length) + '</div>').join('')}</div>`).join('');
+    const ref: SelectionRef = { kind: 'family', personId: id, ...(sel.axes ? { axes: sel.axes } : sel.ring && sel.ring !== 1 ? { ring: sel.ring } : {}) };
+    const save = !DataManager.listsReadOnly() && saveListOptions(ref)
+        ? `<button type="button" class="link-button" data-tld-act="fam-save">${esc(D.famSave)}</button>` : '';
+    // Own axes: "custom" and the rule in words; "Edit…" (spec 164 §5) where the data can change.
+    const words = sel.axes ? familyRuleWords(id, sel.axes) : null;
+    const edit = DataManager.isReadOnly() ? '' : `<button type="button" class="link-button tld-fam-edit" data-tld-act="fam-edit">${esc(strings.selection.edit)}</button>`;
+    const html = `<div class="tld-fam-top">${ringStepperHtml({ value: sel.axes ? 'custom' : sel.ring ?? 1, nobody, ...(words ? { ruleText: words.text, ruleTitle: words.title } : {}) })}${edit}</div>`
+        + `<div class="tld-fam-cols">${rings}</div>`
+        + `<div class="tld-fam-acts"><button type="button" class="link-button" data-tld-act="fam-show">${esc(D.famShow)}</button>${save}</div>`;
+    return { n: fam.count, html };
 }
 
 function historyHtml(d: TimelineDetail): string {
@@ -347,14 +498,6 @@ function sectionHtml(key: SectionKey, title: string, n: number, body: string, op
         + `<span class="tld-sec-n">${n}</span></button></h3><div class="tld-sec-body">${body}</div></section>`;
 }
 
-/** The input of the history shown during the life: the history row's events (filtered), the person's own local ones. */
-function historyInput(personId: PersonId): { events?: readonly import('../timeline.js').TimelineHistoryItem[]; local?: readonly import('../timeline.js').TimelineLocalItem[] } | null {
-    const model = TreeRenderer.getTimelineModel();
-    if (!model?.history) return null;
-    const row = model.rows.find(r => r.personId === personId);
-    return { events: model.history.events, ...(row?.local ? { local: row.local } : {}) };
-}
-
 export const timelineDetailMethods = uiModule({
     /**
      * The panel, the phone's sheet and the chips after the Timeline was drawn
@@ -378,8 +521,10 @@ export const timelineDetailMethods = uiModule({
         }
         const big = !!det.big && !sheetMode();
         const key = JSON.stringify([det.personId, det.ev ?? null, DataManager.getContentRevision(), getCurrentLanguage(),
-            TreeRenderer.getFocusPersonId() ?? null, TreeRenderer.isTimelineFocusShown(), family?.personId ?? null,
-            TreeRenderer.getTimelineModel()?.history?.events.length ?? -1, sheetMode(), !!det.big, sheetMode() ? sheetHeight : '',
+            TreeRenderer.getFocusPersonId() ?? null, TreeRenderer.isTimelineFocusShown(), JSON.stringify(familySelOf(det.personId)),
+            DataManager.listsReadOnly(),
+            TreeRenderer.getTimelineModel()?.history?.events.length ?? -1,
+            JSON.stringify(SettingsManager.getTimelineHistory(DataManager.getCurrentTreeId())), sheetMode(), !!det.big, sheetMode() ? sheetHeight : '',
             big ? window.innerWidth : 0, TreeRenderer.getTimelineBranchSigns()?.marker ?? null]);
         let root: HTMLElement | null;
         if (sheetMode()) {
@@ -476,10 +621,24 @@ export const timelineDetailMethods = uiModule({
         const D = strings.timeline.detail;
         const mem = SettingsManager.getTimelineDetailOpen();
         const open = (k: SectionKey): boolean => allOpen || (mem[k] ?? OPEN_BY_DEFAULT[k]);
-        const out: Record<SectionKey, string> = { chron: '', who: '', hist: '', places: '' };
+        const out: Record<SectionKey, string> = { chron: '', fam: '', hist: '', places: '' };
         if (d.chronology.length) out.chron = sectionHtml('chron', D.secChron, d.chronology.length, chronologyHtml(d, ev), open('chron') || !!ev);
-        if (d.contemporaries.length) out.who = sectionHtml('who', D.secWho, d.contemporaries.length, whoHtml(d), open('who'));
-        if (d.history.length) out.hist = sectionHtml('hist', D.secHist, d.history.length, historyHtml(d), open('hist'));
+        const fam = familyHtml(d);
+        out.fam = sectionHtml('fam', D.secFam, fam.n, fam.html, open('fam'));
+        // Not the person's own places: one line says what the history goes by (spec 128 N10.4, Milan 4 Dec 2026).
+        // The axis's kind filter left out some of what the person card shows (spec 166 C24): one sentence, and the
+        // filter's options when the axis has its History label to open them from.
+        const filterBtn = document.querySelector('#timeline-container .tl-hist-btn')
+            ? `<button type="button" class="link-button tld-sec-act tld-hist-filter-open" data-tld-act="hist-filter">${esc(strings.history.axisFilterOpen)}</button>` : '';
+        const filtered = d.historyAxisHidden ? `<p class="tld-note tld-hist-filter">${esc(strings.history.axisFilterHides)}</p>${filterBtn}` : '';
+        if (d.history.length) {
+            const by = d.historyBy === 'parents' ? `<p class="tld-note tld-hist-by">${esc(strings.history.byParentsNote)}</p>` : '';
+            out.hist = sectionHtml('hist', D.secHist, d.history.length, by + filtered + historyHtml(d), open('hist'));
+        } else if (d.historyBy === 'noPlace') {
+            out.hist = sectionHtml('hist', D.secHist, 0, `<p class="tld-note tld-hist-by">${esc(strings.history.stateNoPlace)}</p>`, open('hist'));
+        } else if (filtered) {
+            out.hist = sectionHtml('hist', D.secHist, 0, filtered, open('hist'));
+        }
         const places = placesHtml(d, this.eventHouseFinder(), !this.showOnMapState().disabled);
         if (places.n) out.places = sectionHtml('places', D.secPlaces, places.n, places.html, open('places'));
         return out;
@@ -488,13 +647,13 @@ export const timelineDetailMethods = uiModule({
     /** The panel's markup for a person: the head with the actions, the sections. */
     timelineDetailHtml(personId: PersonId, ev?: { year: number; type?: string }): string {
         const D = strings.timeline.detail;
-        const d = computeTimelineDetail(DataManager.getData(), personId, { history: historyInput(personId) });
+        const d = computeTimelineDetail(DataManager.getData(), personId, { history: this.timelineDetailHistory(personId), living: timelineWho().living });
         if (!d || !DataManager.getPerson(personId)) return '';
         const head = `<div class="tld-top"><div class="tld-head">${this.timelineDetailHeadHtml(d)}`
             + `<button type="button" class="tl-pop-x tld-x" aria-label="${esc(D.close)}" title="${esc(D.closeTitle)}">×</button></div>`
             + this.timelineDetailActsHtml(false) + '</div>';
         const sec = this.timelineDetailSections(d, ev, false);
-        return `${head}<div class="tld-body">${sec.chron}${sec.who}${sec.hist}${sec.places}</div>`;
+        return `${head}<div class="tld-body">${sec.chron}${sec.fam}${sec.hist}${sec.places}</div>`;
     },
 
     /**
@@ -505,7 +664,7 @@ export const timelineDetailMethods = uiModule({
     timelineSheetHtml(personId: PersonId, ev?: { year: number; type?: string }): string {
         const D = strings.timeline.detail;
         const A = strings.timeline.actions;
-        const d = computeTimelineDetail(DataManager.getData(), personId, { history: historyInput(personId) });
+        const d = computeTimelineDetail(DataManager.getData(), personId, { history: this.timelineDetailHistory(personId), living: timelineWho().living });
         if (!d || !DataManager.getPerson(personId)) return '';
         const item = (act: string, label: string, disabled = false, note = ''): string =>
             `<button type="button" class="bottom-sheet-item" data-tld-act="${act}"${disabled ? ' disabled aria-disabled="true"' : ''}>`
@@ -524,7 +683,7 @@ export const timelineDetailMethods = uiModule({
             + `<button type="button" class="tl-pop-x tld-x" aria-label="${esc(D.close)}" title="${esc(D.closeTitle)}">×</button></div>`
             + `<div class="tld-acts-list" role="group" aria-label="${esc(A.more)}">${items}</div></div>`;
         const sec = this.timelineDetailSections(d, ev, false);
-        return `${head}<div class="tld-body">${sec.chron}${sec.who}${sec.hist}${sec.places}</div>`;
+        return `${head}<div class="tld-body">${sec.chron}${sec.fam}${sec.hist}${sec.places}</div>`;
     },
 
     // ── The larger detail (spec 128 §4) ──
@@ -562,7 +721,7 @@ export const timelineDetailMethods = uiModule({
     timelineBigHtml(personId: PersonId, ev?: { year: number; type?: string }): string {
         const D = strings.timeline.detail;
         const A = strings.timeline.actions;
-        const d = computeTimelineDetail(DataManager.getData(), personId, { history: historyInput(personId) });
+        const d = computeTimelineDetail(DataManager.getData(), personId, { history: this.timelineDetailHistory(personId), living: timelineWho().living });
         if (!d || !DataManager.getPerson(personId)) return '';
         const head = `<div class="tld-big-head"><button type="button" class="secondary tld-back" aria-label="${esc(D.backTitle)}" title="${esc(D.backTitle)}">${esc(A.back)}</button>`
             + `<div class="tld-head">${this.timelineDetailHeadHtml(d)}</div>`
@@ -573,8 +732,8 @@ export const timelineDetailMethods = uiModule({
         const one = (document.getElementById('tree-container')?.clientWidth ?? window.innerWidth) <= BIG_TWO_COLUMNS;
         const body = one
             // A narrower screen: the chart over the whole width, the text in two columns under it.
-            ? `<div class="tld-big-body tld-big-body--one">${chart}<div class="tld-big-cols"><div>${sec.chron}</div><div>${sec.who}${sec.hist}${sec.places}</div></div></div>`
-            : `<div class="tld-big-body"><div>${chart}${sec.places}</div><div>${sec.chron}${sec.who}${sec.hist}</div></div>`;
+            ? `<div class="tld-big-body tld-big-body--one">${chart}<div class="tld-big-cols"><div>${sec.chron}</div><div>${sec.fam}${sec.hist}${sec.places}</div></div></div>`
+            : `<div class="tld-big-body"><div>${chart}${sec.places}</div><div>${sec.chron}${sec.fam}${sec.hist}</div></div>`;
         return head + body;
     },
 
@@ -584,10 +743,7 @@ export const timelineDetailMethods = uiModule({
         if (!box) return;
         const input = lifeChartInput(DataManager.getData(), personId);
         if (!input) {
-            const p = DataManager.getPerson(personId);
-            const row = TreeRenderer.getTimelineModel()?.rows.find(r => r.personId === personId);
-            const shielded = !!p && !!row?.isLiving && /^\p{L}\.?$/u.test(p.firstName.trim()) && /^\p{L}?\.?$/u.test(p.lastName.trim());
-            if (shielded) box.innerHTML = `<p class="tl-chart-note">${esc(strings.timeline.detail.protectedLiving)}</p>`;
+            if (shieldedPerson(personId)) box.innerHTML = `<p class="tl-chart-note">${esc(strings.timeline.detail.protectedLiving)}</p>`;
             else box.remove();
             return;
         }
@@ -651,12 +807,14 @@ export const timelineDetailMethods = uiModule({
         }
         const more = t.closest<HTMLElement>('.tld-more');
         if (more) { this.toggleTimelineDetailMenu(more, det.personId); return; }
+        const step = t.closest<HTMLButtonElement>('[data-ring-step]');
+        if (step) { if (!step.disabled) this.stepFamilyRing(det.personId, step.dataset.ringStep === '-1' ? -1 : 1); return; }
+        const famMore = t.closest<HTMLElement>('.tld-fam-more[data-group]');
+        if (famMore) { this.moreTimelineFamily(famMore, det.personId); return; }
         const act = t.closest<HTMLElement>('[data-tld-act]')?.dataset.tldAct;
-        if (act === 'who') {
-            const d = computeTimelineDetail(DataManager.getData(), det.personId);
-            this.showTimelineFamily(det.personId, [det.personId, ...(d?.contemporaries ?? []).map(w => w.personId as PersonId)]);
-            return;
-        }
+        if (act === 'fam-show') { const sel = familySelOf(det.personId); this.showFamilyOnAxis(det.personId, sel.axes ?? sel.ring ?? 1); return; }
+        if (act === 'fam-save') { this.saveTimelineFamily(det.personId); return; }
+        if (act === 'fam-edit') { this.editTimelineFamily(det.personId); return; }
         if (act) this.runTimelineDetailAction(act, det.personId);
     },
 
@@ -741,7 +899,7 @@ export const timelineDetailMethods = uiModule({
             case 'page': this.openTimelinePersonPage(personId); return;
             case 'big': this.openTimelineBigDetail(); return;
             case 'full': this.setTimelineSheetHeight('full'); return;
-            case 'family': this.showTimelineFamily(personId); return;
+            case 'family': this.showFamilyOnAxis(personId, 1); return;
             case 'life':
                 // In the larger detail the axis is covered: back to it first (as ← / ×), the panel
                 // beside it open, then its years zoomed to the life and the row brought into view.
@@ -762,6 +920,17 @@ export const timelineDetailMethods = uiModule({
                     ZoomPan.highlightPerson(personId);
                 });
                 return;
+            case 'hist-filter': {
+                // The history row's options (spec 166 C24): over the axis, so the larger detail and the phone's
+                // sheet give way first (the panel beside the axis stays).
+                if (TreeRenderer.getTimelineDetail()?.big) this.closeTimelineBigDetail();
+                else if (sheetMode()) TreeRenderer.closeTimelineDetail();
+                requestAnimationFrame(() => {
+                    const btn = document.querySelector<HTMLElement>('#timeline-container .tl-hist-btn');
+                    if (btn) this.showTimelineHistoryOptions(btn);
+                });
+                return;
+            }
             case 'map':
                 if (this.showOnMapState().disabled) return;
                 this.setDisplayViewMode('map');
@@ -790,33 +959,209 @@ export const timelineDetailMethods = uiModule({
         if (TreeRenderer.getTimelineDetail()) this.openTimelineBigDetail();
     },
 
-    // ── Family on the axis (spec 128 §3) ──
+    // ── The family of a person (spec 164 §2, §3) ──
 
-    /** The rows of the person's family (or of `ids`) until the chip's ×; the scope's switch stays as it was. */
-    showTimelineFamily(personId: PersonId, ids?: PersonId[]): void {
-        const list = ids ?? personFamilyIds(DataManager.getData(), personId) as PersonId[];
-        family = { personId, treeId: DataManager.getCurrentTreeId(), ids: [...new Set(list)] };
+    /**
+     * − / + of a person's circle (the detail's or the bar's): the detail's
+     * circle (O6) and, when the window's selection is their family, the
+     * selection too (O5: the axis and the detail change at once).
+     */
+    stepFamilyRing(personId: PersonId, dir: 1 | -1, origin: 'person' | 'picker' = 'person'): void {
+        const sel = familySelOf(personId);
+        const { index } = selectionIndex();
+        const next = stepRing(index, personId, sel.axes ?? sel.ring ?? 1, dir);
+        if (!next) return;
+        detailRing = next;
+        newRings = dir > 0 && sel.ring ? { personId, above: sel.ring === 'all' ? Infinity : sel.ring, until: Date.now() + NEW_RING_MS } : null;
+        if (newRings) {
+            const until = newRings.until;
+            setTimeout(() => {
+                if (newRings?.until !== until) return;
+                newRings = null;
+                document.querySelectorAll('.tld .tld-who li.is-new').forEach(li => li.classList.remove('is-new'));
+            }, NEW_RING_MS);
+        }
+        const ref = getSelection().ref;
+        if (ref?.kind === 'family' && ref.personId === personId) {
+            setSelection({ kind: 'family', personId, ...(next !== 1 ? { ring: next } : {}) }, origin);
+            this.announceTimelineRing();
+        }
+        this.syncTimelineDetail();
+    },
+
+    /**
+     * "Show on the axis" (the Family section, its circle) and "Family on the
+     * axis" (⋯, circle 1): the window's selection "Family of a person" and the
+     * axis' scope Selection (spec 164 §3); the selection and the scope before
+     * it are kept for the bar's × (O4).
+     */
+    showFamilyOnAxis(personId: PersonId, ring: FamilyRing | FamilyAxes): void {
+        const before = getSelection().ref;
+        const treeId = DataManager.getCurrentTreeId();
+        const same = before?.kind === 'family' && before.personId === personId;
+        if (!same || !familyBack || familyBack.personId !== personId || familyBack.treeId !== treeId) {
+            familyBack = { personId, treeId, ref: before ? { ...before } : null, scope: this.viewScope('timeline') };
+        }
+        const ref: SelectionRef = typeof ring === 'object'
+            ? { kind: 'family', personId, axes: ring }
+            : { kind: 'family', personId, ...(ring !== 1 ? { ring } : {}) };
+        setSelection(ref, 'person');
+        if (this.viewScope('timeline') !== 'sel') void this.setViewScope('timeline', 'sel');
         const box = document.getElementById('timeline-container');
         if (box) box.scrollTop = 0;
-        TreeRenderer.redrawTimeline();
     },
 
-    /** The family on the axis ended (its ×, another scope chosen): the scope's rows again. */
-    clearTimelineFamily(redraw = true): void {
-        if (!family) return;
-        family = null;
-        if (redraw) TreeRenderer.redrawTimeline();
+    /**
+     * The bar's × of the family selection (spec 164 §3, O4): the selection and
+     * the axis' scope from before "Show on the axis"; without them (a selection
+     * remembered, chosen elsewhere) the selection is cleared.
+     */
+    clearFamilySelection(): void {
+        const ref = getSelection().ref;
+        const back = familyBack;
+        familyBack = null;
+        if (back && ref?.kind === 'family' && ref.personId === back.personId && back.treeId === DataManager.getCurrentTreeId()) {
+            // A selection before it that is gone meanwhile clears (setSelection).
+            if (back.ref) setSelection(back.ref, 'picker');
+            else clearSelection();
+            if (this.viewScope('timeline') !== back.scope && (back.scope !== 'sel' || getSelection().ref)) void this.setViewScope('timeline', back.scope);
+            return;
+        }
+        clearSelection();
     },
 
-    /** The rows of "Family on the axis" while it stands in this tree (else null). */
-    timelineFamilyIds(): PersonId[] | null {
-        if (!family) return null;
-        if (family.treeId !== DataManager.getCurrentTreeId()) { family = null; return null; }
-        const persons = DataManager.getData().persons;
-        return family.ids.filter(id => !!persons[id]);
+    /**
+     * The family selection gone (its person deleted, spec 164 §10): the axis'
+     * scope from before "Show on the axis" (O4), null when there is none to
+     * go back to (the selection before it cannot come back with the toast of
+     * the gone one, so a scope Selection goes to the default).
+     */
+    timelineFamilyGoneScope(): ViewScope | null {
+        const back = familyBack;
+        if (!back || back.treeId !== DataManager.getCurrentTreeId()) return null;
+        const p = DataManager.getData().persons[back.personId];
+        if (p && !p.isPlaceholder) return null;
+        familyBack = null;
+        return back.scope === 'sel' ? null : back.scope;
     },
 
-    // ── The chips on the view's bar (spec 128 §6, §3) ──
+    /** "Save as list…" of the Family section: the list dialog with the family's rule (spec 164 §7). */
+    saveTimelineFamily(personId: PersonId): void {
+        if (DataManager.listsReadOnly()) return;
+        const sel = familySelOf(personId);
+        const ref: SelectionRef = { kind: 'family', personId, ...(sel.axes ? { axes: sel.axes } : sel.ring && sel.ring !== 1 ? { ring: sel.ring } : {}) };
+        const opts = saveListOptions(ref);
+        if (opts) this.showNewPersonList(opts);
+    },
+
+    /** "Edit…" of the Family section: the axes in a dialog; Apply shows the family on the axis (spec 164 §5). */
+    editTimelineFamily(personId: PersonId): void {
+        if (DataManager.isReadOnly()) return;
+        const sel = familySelOf(personId);
+        this.showFamilyAxesDialog(personId, sel.axes ? { axes: sel.axes } : { ring: sel.ring ?? 1 }, (id, v) => {
+            this.showFamilyOnAxis(id, 'ring' in v ? v.ring : v.axes);
+            this.syncTimelineDetail();
+        });
+    },
+
+    /** "and n more ›": the group's next 50 rows (kept in the drawn list only). */
+    moreTimelineFamily(btn: HTMLElement, personId: PersonId): void {
+        const key = btn.dataset.group as RingGroupKey;
+        const ul = btn.parentElement?.querySelector<HTMLElement>('ul.tld-who');
+        if (!ul) return;
+        const want = ul.children.length + FAM_MORE;
+        const fam = familyOf(personId, k => (k === key ? want : 0));
+        const group = fam.rings.flatMap(r => r.groups).find(g => g.key === key);
+        if (!group) return;
+        const pg = genderKey(DataManager.getPerson(personId)?.gender);
+        const had = ul.children.length;
+        ul.insertAdjacentHTML('beforeend', group.members.slice(had).map(m => familyRowHtml(m, pg, false)).join(''));
+        const rest = group.total - group.members.length;
+        if (rest > 0) btn.textContent = strings.timeline.detail.famMore(rest);
+        else btn.remove();
+        ul.children[had]?.querySelector<HTMLElement>('.tld-pl')?.focus({ preventScroll: true });
+    },
+
+    /**
+     * A person's family on the axis (spec 164 §4): the window's selection is
+     * their family and the axis shows it (the scope Selection) or highlights
+     * it (This view, the Whole tree). The person, each relative's relation
+     * and shared time in short, the family's people (those without a birth
+     * year get a row at the end, O3); null otherwise.
+     */
+    timelineFamilyShared(): (TimelineSharedTime & { ids: ReadonlySet<PersonId> }) | null {
+        const ref = getSelection().ref;
+        if (ref?.kind !== 'family') return null;
+        if (this.viewScope('timeline') !== 'sel' && !this.timelineHighlightIds()) return null;
+        const ids = selectionIds();
+        const data = DataManager.getData();
+        const xId = ref.personId;
+        if (!ids || !data.persons[xId]) return null;
+        const now = new Date();
+        const key = [xId, DataManager.getContentRevision(), getCurrentLanguage(), now.toDateString()].join('|');
+        if (axisShared.key !== key) axisShared = { key, byId: new Map() };
+        const pg = genderKey(data.persons[xId].gender);
+        const byId = axisShared.byId;
+        for (const id of ids) {
+            if (id === xId || byId.has(id)) continue;
+            const rel = relWord(relOf(xId, id, () => familyRelTerm(data, xId, id)));
+            const t = sharedTime(data, xId, id, now, timelineWho());
+            byId.set(id, { rel, text: t ? sharedShort(t, pg) : '' });
+        }
+        return { xId, byId, ids };
+    },
+
+    /** The bar shows the family's circle beside the switch: the selection a family, the scope Selection, from 1024 px (spec 164 §3). */
+    timelineRingShown(): boolean {
+        const ref = getSelection().ref;
+        return ref?.kind === 'family' && this.viewScope('timeline') === 'sel' && window.innerWidth >= 1024;
+    },
+
+    /** The bar's circle − / + and × of the family selection (spec 164 §3; renderScopeSeg calls it). */
+    renderTimelineRing(): void {
+        const box = document.querySelector<HTMLElement>('#timeline-toolbar .tl-ring');
+        if (!box) return;
+        const ref = getSelection().ref;
+        if (!this.timelineRingShown() || ref?.kind !== 'family') {
+            if (!box.hidden) { box.hidden = true; box.innerHTML = ''; }
+            return;
+        }
+        const axes = ref.axes ? sanitizeFamilyAxes(ref.axes) : undefined;
+        const value = axes ? 'custom' : familyRingOf(ref.ring) ?? 1;
+        const name = personName(ref.personId);
+        const S = strings.scope;
+        const html = ringStepperHtml({ value, say: false })
+            + `<button type="button" class="tl-chip-x" aria-label="${esc(S.clearFamily(name))}" title="${esc(S.clearFamilyTitle)}">×</button>`;
+        box.setAttribute('aria-label', `${strings.selection.prefix.family} ${name}`.trim());
+        if (box.innerHTML !== html) {
+            const focused = box.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.ringStep ?? null : null;
+            box.innerHTML = html;
+            if (focused) box.querySelector<HTMLElement>(`[data-ring-step="${focused}"]:not([disabled])`)?.focus({ preventScroll: true });
+        }
+        box.hidden = false;
+    },
+
+    /** The bar's circle and × wired once. */
+    wireTimelineRing(box: HTMLElement): void {
+        box.addEventListener('click', (e) => {
+            const t = e.target as Element;
+            if (t.closest('.tl-chip-x')) { this.clearFamilySelection(); return; }
+            const step = t.closest<HTMLButtonElement>('[data-ring-step]');
+            const ref = getSelection().ref;
+            if (!step || step.disabled || ref?.kind !== 'family') return;
+            this.stepFamilyRing(ref.personId, step.dataset.ringStep === '-1' ? -1 : 1, 'picker');
+        });
+    },
+
+    /** The new circle said on the bar's live region: "Family: … · circle 2 · 17 people". */
+    announceTimelineRing(): void {
+        const live = document.querySelector<HTMLElement>('#timeline-toolbar .tl-live');
+        const ref = getSelection().ref;
+        if (!live || ref?.kind !== 'family') return;
+        live.textContent = `${selectionText(ref)} · ${strings.timeline.ring.people(selectionIds()?.size ?? 0)}`;
+    },
+
+    // ── The chip on the view's bar (spec 128 §6) ──
 
     renderTimelineChips(): void {
         const box = document.querySelector<HTMLElement>('#timeline-toolbar .tl-chips');
@@ -829,7 +1174,6 @@ export const timelineDetailMethods = uiModule({
                 const id = chip.dataset.personId as PersonId;
                 if ((e.target as Element).closest('.tl-chip-x')) {
                     if (chip.dataset.chip === 'focus') TreeRenderer.hideTimelineFocus();
-                    else this.clearTimelineFamily();
                     return;
                 }
                 if ((e.target as Element).closest('.tl-chip-name') && id && !chip.classList.contains('is-off')) TreeRenderer.openTimelineDetail(id);
@@ -837,7 +1181,7 @@ export const timelineDetailMethods = uiModule({
         }
         const C = strings.timeline.chips;
         const rows = new Set(TreeRenderer.getTimelineModel()?.rows.map(r => r.personId) ?? []);
-        const chip = (kind: 'focus' | 'family', id: PersonId, label: string, clear: string): string => {
+        const chip = (kind: 'focus', id: PersonId, label: string, clear: string): string => {
             const name = personName(id);
             const off = !rows.has(id);
             return `<span class="tl-chip${off ? ' is-off' : ''}" role="group" aria-label="${esc(`${label} ${name}`)}" data-chip="${kind}" data-person-id="${esc(id)}">`
@@ -850,8 +1194,6 @@ export const timelineDetailMethods = uiModule({
         if (focusId && TreeRenderer.isTimelineFocusShown() && DataManager.getPerson(focusId)) {
             parts.push(chip('focus', focusId, C.focus, C.clearFocus(personName(focusId))));
         }
-        const fam = this.timelineFamilyIds() ? family : null;
-        if (fam) parts.push(chip('family', fam.personId, C.family, C.clearFamily(personName(fam.personId))));
         const html = parts.join('');
         if (box.innerHTML !== html) box.innerHTML = html;
     },
@@ -870,13 +1212,18 @@ export const timelineDetailMethods = uiModule({
      * 200); the children's lines left out when they do not fit ("N children ›").
      * No chart (a protected living person, fewer than two dated points): a sentence or the name alone.
      */
-    timelineOpenRow(row: TimelineRow, o: { plotW: number; axis: { from: number; to: number }; rowH: number; narrow: boolean }): TimelineOpenRow {
+    timelineOpenRow(row: TimelineRow, o: {
+        plotW: number; axis: { from: number; to: number }; rowH: number; narrow: boolean;
+        /** The name column's width and the lineage sign's slot in it (DEV osa-jmena §5): the name wraps in it. */
+        labelW?: number; slotW?: number;
+    }): TimelineOpenRow {
         const D = strings.timeline.detail;
         const data = DataManager.getData();
         const id = row.personId as PersonId;
-        const key = JSON.stringify([id, o.plotW, o.axis, o.rowH, o.narrow, DataManager.getContentRevision(), getCurrentLanguage()]);
+        const key = JSON.stringify([id, o.plotW, o.axis, o.rowH, o.narrow, o.labelW ?? 0, o.slotW ?? 0, row.name,
+            DataManager.getContentRevision(), getCurrentLanguage()]);
         if (chartCache?.key === key) return chartCache.row;
-        const d = computeTimelineDetail(data, id);
+        const d = computeTimelineDetail(data, id, { living: timelineWho().living });
         const own = d?.chronology.filter(e => e.point).length ?? row.events.length;
         const age = d?.age ? `${d.age.approx ? '~' : ''}${D.age(d.age.years)}` : '';
         const meta = D.meta(age, own);
@@ -884,9 +1231,8 @@ export const timelineDetailMethods = uiModule({
         let chartHtml: string;
         let chartH: number;
         if (!input) {
-            const p = data.persons[id];
-            // A protected file's living person carries initials only (spec 151): said so, quietly.
-            const shielded = !!p && row.isLiving && /^\p{L}\.?$/u.test(p.firstName.trim()) && /^\p{L}?\.?$/u.test(p.lastName.trim());
+            // A protected file's living person (spec 151): said so, quietly.
+            const shielded = shieldedPerson(id);
             chartHtml = shielded ? `<p class="tl-chart-note">${esc(D.protectedLiving)}</p>` : '';
             chartH = shielded ? 28 : 0;
         } else {
@@ -912,7 +1258,18 @@ export const timelineDetailMethods = uiModule({
             chartHtml = `<div class="tl-chart-in pp-no-history${noKids ? ' pp-no-kids' : ''}">${chart}</div>`
                 + (noKids ? `<button type="button" class="link-button tl-kids-more">${esc(D.kidsMore(kids))}</button>` : '');
         }
-        const height = Math.max(o.rowH + (chartH ? chartH + 8 : 0), o.rowH + 18);
+        let height = Math.max(o.rowH + (chartH ? chartH + 8 : 0), o.rowH + 18);
+        // The name wrapped in its column with the meta under it (DEV osa-jmena §5): the row at least as tall.
+        if (o.labelW) {
+            const host = document.createElement('div');
+            host.style.cssText = `position:absolute;left:-10000px;top:0;width:${Math.max(20, o.labelW - 10 - (o.slotW ?? 0))}px;visibility:hidden;`;
+            host.innerHTML = `<div class="timeline-bar is-open"><div class="tl-name" style="height:auto;padding-right:0">`
+                + `<span class="tl-open-name"><span class="tl-nm">${esc(row.name)}</span><span class="tl-open-meta">${esc(meta)}</span></span></div></div>`;
+            document.body.appendChild(host);
+            const nameH = host.querySelector<HTMLElement>('.tl-open-name')?.scrollHeight ?? 0;
+            host.remove();
+            height = Math.max(height, Math.ceil(nameH) + 8);
+        }
         const out: TimelineOpenRow = { personId: id, height, chartHtml, meta };
         chartCache = { key, row: out };
         return out;
@@ -1023,7 +1380,11 @@ export const timelineDetailMethods = uiModule({
         return shown;
     },
 
-    /** The pointer over the axis wired once (a fine pointer only; nothing on touch). */
+    /**
+     * The pointer over the axis wired once: a mouse's card after a rest; a
+     * finger held on a name or a line shows the same card above the row
+     * (DEV osa-jmena §4), its lift hides it and the click after it opens nothing.
+     */
     wireTimelineHover(): void {
         if (document.body.dataset.tlHoverWired) return;
         document.body.dataset.tlHoverWired = '1';
@@ -1039,6 +1400,66 @@ export const timelineDetailMethods = uiModule({
         }, { passive: true });
         document.addEventListener('pointerdown', () => { if (hover.key) this.hideTimelineHover(); }, true);
         document.addEventListener('pointerleave', () => { if (hover.key) this.hideTimelineHover(); });
+        this.wireTimelineHold();
+    },
+
+    /** A finger held on a row's name or line (DEV osa-jmena §4): the hover card with the whole name, no detail opened. */
+    wireTimelineHold(): void {
+        let hold: { id: number; x: number; y: number; timer: number; shown: boolean } | null = null;
+        let fingers = 0;
+        let swallowUntil = 0;
+        const cancel = (): void => {
+            if (!hold) return;
+            clearTimeout(hold.timer);
+            if (hold.shown) this.hideTimelineHover();
+            hold = null;
+        };
+        document.addEventListener('pointerdown', (e) => {
+            if (e.pointerType !== 'touch') return;
+            fingers++;
+            // A second finger is a pinch: no hold.
+            if (fingers > 1) { cancel(); return; }
+            const t = e.target as Element | null;
+            if (!t?.closest?.('#timeline-container > .tl-body') || TreeRenderer.getViewMode() !== 'timeline') return;
+            const target = t.closest('.tl-name, .tl-bar-hit, .tl-bar-rect');
+            const row = target?.closest<SVGGElement>('.timeline-bar[data-person-id]');
+            if (!row?.dataset.personId || t.closest('.tl-open-name')) return;
+            const id = row.dataset.personId;
+            const h = { id: e.pointerId, x: e.clientX, y: e.clientY, timer: 0, shown: false };
+            h.timer = window.setTimeout(() => {
+                if (hold !== h || TreeRenderer.isTimelineGesture()) return;
+                const key = `l|${id}`;
+                this.hideTimelineHover();
+                hover.key = key;
+                this.showTimelineHover(key, h.x, h.y, row, true);
+                h.shown = !!hover.el;
+            }, HOLD_MS);
+            hold = h;
+        }, { passive: true });
+        document.addEventListener('pointermove', (e) => {
+            if (!hold || e.pointerId !== hold.id) return;
+            if (Math.hypot(e.clientX - hold.x, e.clientY - hold.y) > HOLD_MOVE_PX && !hold.shown) cancel();
+        }, { passive: true });
+        const up = (e: PointerEvent): void => {
+            if (e.pointerType !== 'touch') return;
+            fingers = Math.max(0, fingers - 1);
+            if (!hold || e.pointerId !== hold.id) return;
+            // The card was shown: the lift hides it and the click it makes opens no detail.
+            if (hold.shown) swallowUntil = Date.now() + 800;
+            cancel();
+        };
+        document.addEventListener('pointerup', up, { passive: true });
+        document.addEventListener('pointercancel', (e) => { if (e.pointerType === 'touch') { fingers = Math.max(0, fingers - 1); cancel(); } }, { passive: true });
+        document.addEventListener('click', (e) => {
+            if (!swallowUntil) return;
+            const fresh = Date.now() <= swallowUntil;
+            swallowUntil = 0;
+            if (fresh) { e.preventDefault(); e.stopPropagation(); }
+        }, true);
+        // The system's menu of a long press (text, image) does not come over the card.
+        document.addEventListener('contextmenu', (e) => {
+            if (hold?.shown || (e.target as Element | null)?.closest?.('#timeline-container > .tl-body .tl-name')) e.preventDefault();
+        });
     },
 
     /** The thing under the pointer: the same one moves the card (its year follows on a line), another waits anew. */
@@ -1083,7 +1504,7 @@ export const timelineDetailMethods = uiModule({
         }
     },
 
-    showTimelineHover(key: string, x: number, y: number, row: SVGGElement | null): void {
+    showTimelineHover(key: string, x: number, y: number, row: SVGGElement | null, above = false): void {
         const html = this.timelineHoverHtml(key, x);
         if (!html) return;
         const el = document.createElement('div');
@@ -1092,14 +1513,27 @@ export const timelineDetailMethods = uiModule({
         el.innerHTML = html;
         document.body.appendChild(el);
         hover.el = el;
-        this.placeTimelineHover(el, x, y, row);
+        this.placeTimelineHover(el, x, y, row, above);
     },
 
-    /** 14 px right of and below the pointer; left of it at the right edge, above the row at the bottom. */
-    placeTimelineHover(el: HTMLElement, x: number, y: number, row: SVGGElement | null): void {
+    /**
+     * 14 px right of and below the pointer; left of it at the right edge, above the row at the bottom.
+     * `above` (a finger, DEV osa-jmena §4): over the row, the finger under it; below the row when the top has no room.
+     */
+    placeTimelineHover(el: HTMLElement, x: number, y: number, row: SVGGElement | null, above = false): void {
         const w = el.offsetWidth;
         const h = el.offsetHeight;
         const M = 8;
+        if (above) {
+            const rb = row?.querySelector('.tl-name')?.getBoundingClientRect() ?? row?.getBoundingClientRect();
+            const rt = rb?.top ?? y, rbot = rb?.bottom ?? y;
+            let top = Math.min(rt, y - 24) - 6 - h;
+            if (top < M) top = Math.max(rbot, y + 24) + 6;
+            const left = Math.max(M, Math.min(window.innerWidth - M - w, x - w / 2));
+            el.style.left = `${Math.round(left)}px`;
+            el.style.top = `${Math.round(Math.min(top, window.innerHeight - M - h))}px`;
+            return;
+        }
         let left = x + HOVER_GAP;
         if (left + w > window.innerWidth - M) left = Math.max(M, x - HOVER_GAP - w);
         let top = y + HOVER_GAP;
@@ -1133,7 +1567,7 @@ export const timelineDetailMethods = uiModule({
             const year = Number(parts[2]);
             const type = parts[3] || undefined;
             const ev = r.events.find(e => e.year === year && (!type || e.type === type));
-            const d = computeTimelineDetail(DataManager.getData(), id);
+            const d = computeTimelineDetail(DataManager.getData(), id, { living: timelineWho().living });
             const exact = d?.chronology.some(e => isClicked(e, { year, type }, false)) ?? false;
             const entry = d?.chronology.find(e => isClicked(e, { year, type }, !exact));
             const title = ev ? eventLabelFor(ev) : String(year);
@@ -1143,8 +1577,21 @@ export const timelineDetailMethods = uiModule({
             const proof = entry?.proven !== undefined ? (entry.proven ? D.proven : D.unproven) : '';
             return line('tl-hover-t', title) + line('tl-hover-m', meta) + line('tl-hover-m tl-hover-proof', proof);
         }
+        // The time shared with the person whose family is on the axis (spec 164 §4): "father · Marie Lísková: died when she was 31".
+        const shared = TreeRenderer.getTimelineShared();
+        let withLine = '';
+        if (shared && id !== shared.xId && shared.byId.get(id)?.text) {
+            const data = DataManager.getData();
+            const t = sharedTime(data, shared.xId, id, new Date(), timelineWho());
+            const x = data.persons[shared.xId as PersonId];
+            if (t && x) withLine = strings.timeline.shared.hover(shared.byId.get(id)!.rel, personName(shared.xId), sharedText(t, genderKey(data.persons[id]?.gender), genderKey(x.gender)));
+        }
+        // A row without a birth year (spec 164 O3): what is known.
+        if (r.noBirth) {
+            return line('tl-hover-t', r.name) + line('tl-hover-m', [strings.timeline.noBirth, r.deathYear !== undefined ? `† ${r.deathYear}` : ''].filter(Boolean).join(' · '));
+        }
         // A line: the life, then the age in the year under the pointer.
-        const shielded = shieldedPerson(id, r.isLiving);
+        const shielded = shieldedPerson(id);
         const start = r.birthApprox ? T.about(r.startYear) : String(r.startYear);
         const life = r.isLiving ? `* ${r.startYear} · ${shielded ? D.hoverProtected : D.rowLiving}`
             : r.endKnown ? `${start}–${r.endYear}${r.birthApprox ? ` · ${D.estimatedBirth}` : ''}`
@@ -1154,7 +1601,7 @@ export const timelineDetailMethods = uiModule({
         const y = at0 === null ? null : Math.round(at0);
         const inLife = y !== null && y >= r.startYear && y <= r.endYear;
         const at = inLife ? D.hoverIn(y!, ageText(y! - r.startYear)) : '';
-        return line('tl-hover-t', r.name) + line('tl-hover-m', life) + line('tl-hover-m', at);
+        return line('tl-hover-t', r.name) + line('tl-hover-m', life) + line('tl-hover-m', at) + line('tl-hover-m', withLine);
     },
 
     closeTimelineDetailSheet(): void {

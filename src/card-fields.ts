@@ -12,13 +12,14 @@
  * aria-label all read the same lines.
  */
 
-import { Person, StromData, LifeEvent, Partnership, CardDensity, CardPhotoSize, CardPhotoShape } from './types.js';
+import { Person, StromData, LifeEvent, Partnership, CardDensity, CardPhotoSize, CardPhotoShape, CardPhotoPlace } from './types.js';
 import { parseFlexDate, formatFlexDate, toCanonical, ageReached, AgeReached } from './dates.js';
 import { newestLifeEvent, sortLifeEvents } from './events.js';
 import { strings } from './strings.js';
 import { isLivingPerson } from './privacy.js';
+import { unionsInOrder } from './marriage-order.js';
 import type { CardLineRows, CardRow } from './card-width.js';
-import { CARD_REFERENCE_YEAR } from './card-width.js';
+import { CARD_REFERENCE_YEAR, cardAvatarSize, cardHeadBlock } from './card-width.js';
 
 export type CardFieldKey = 'birth' | 'baptism' | 'death' | 'age' | 'burial' | 'occupation' | 'marriage' | 'divorce';
 
@@ -179,17 +180,44 @@ export function embeddedCardView(view: unknown, readerChose: boolean): { density
     return { density, fields: normalizeCardFields(raw) };
 }
 
-/** The photo sizes and shapes of Settings → Person card → Photo on the card (spec 096). */
+/** The photo sizes, shapes and places of Settings → Person card → Photo on the card (spec 096, spec 176 K2). */
 export const CARD_PHOTO_SIZES: readonly CardPhotoSize[] = ['small', 'medium', 'large'];
 export const CARD_PHOTO_SHAPES: readonly CardPhotoShape[] = ['circle', 'rounded'];
+export const CARD_PHOTO_PLACES: readonly CardPhotoPlace[] = ['beside', 'above'];
 
-/** The photo on the card as stored, repaired: anything unknown is small and a circle (the card as it always was). */
-export function normalizeCardPhoto(raw: unknown): { size: CardPhotoSize; shape: CardPhotoShape } {
-    const r = raw && typeof raw === 'object' ? raw as { size?: unknown; shape?: unknown } : {};
+/**
+ * The photo on the card, repaired (spec 096, spec 176 K2): its size, shape,
+ * whether the cards show it at all and where it stands. The photo is on the
+ * card unless `show` is false; `place` 'above' puts it above the name. A stored
+ * setting without these (an older version) is the card as it always was:
+ * small, a circle, shown, beside the name.
+ */
+export interface CardPhoto {
+    size: CardPhotoSize;
+    shape: CardPhotoShape;
+    show: boolean;
+    place: CardPhotoPlace;
+}
+
+/** The photo on the card as stored, repaired: anything unknown is small, a circle, shown, beside the name (the card as it always was). */
+export function normalizeCardPhoto(raw: unknown): CardPhoto {
+    const r = raw && typeof raw === 'object' ? raw as { size?: unknown; shape?: unknown; show?: unknown; place?: unknown } : {};
     return {
         size: CARD_PHOTO_SIZES.includes(r.size as CardPhotoSize) ? r.size as CardPhotoSize : 'small',
         shape: CARD_PHOTO_SHAPES.includes(r.shape as CardPhotoShape) ? r.shape as CardPhotoShape : 'circle',
+        show: r.show !== false,
+        place: r.place === 'above' ? 'above' : 'beside',
     };
+}
+
+/**
+ * The photo on the card a saved HTML tree carries (EmbeddedDataEnvelope.cardPhoto,
+ * spec 176 K2.3), as it is set: only when the reader never chose one (their own
+ * choice is never replaced) and the file carries it; repaired. Null: nothing to set.
+ */
+export function embeddedCardPhoto(raw: unknown, readerChose: boolean): CardPhoto | null {
+    if (readerChose || !raw || typeof raw !== 'object') return null;
+    return normalizeCardPhoto(raw);
 }
 
 /** Whether a card type draws lines of details (the Custom card's way): Detailed, Register and Custom. */
@@ -274,10 +302,16 @@ export function cardTypeForKey(current: CardDensity, key: string): CardDensity |
  * detail; when details wrap the renderer measures the view's tallest card
  * instead (customCardViewHeight) and starts from this one.
  */
-export function customCardSize(lines: number, years = false, photo: CardPhotoSize = 'small'): { cardWidth: number; cardHeight: number } {
+export function customCardSize(lines: number, years = false, photo: CardPhotoSize = 'small',
+    above = false): { cardWidth: number; cardHeight: number } {
     // The years under the name make the header 3px taller (19 + 14 instead of the avatar's 30).
     // A medium or large photo (spec 096 §3, src/card-width.ts cardAvatarSize) makes the header
-    // 44 / 72px; the years fit beside it.
+    // 44 / 72px; the years fit beside it. Above the name (spec 176 K2.2) the header is the
+    // photo, 4px, the name's row and the years' row (cardHeadBlock).
+    if (above) {
+        const block = cardHeadBlock(1, years, false, cardAvatarSize(photo), true);
+        return { cardWidth: 200, cardHeight: 20 + block + 6 + 17 * Math.max(0, lines) };
+    }
     const head = photo === 'large' ? 98 : photo === 'medium' ? 70 : 56 + (years ? 3 : 0);
     return { cardWidth: 200, cardHeight: head + 17 * Math.max(0, lines) };
 }
@@ -315,8 +349,11 @@ export interface CardLine {
 }
 
 /**
- * A date for a card line: the year (or the whole date), an estimate in words
- * ("about 1855", "after 1919"), a range with a dash ("1850–1855").
+ * A date for a card line, in the app's two forms of a date (spec 166 C18):
+ * the year as every short place writes it (displayYear: "1855", "~1855",
+ * "<1919"), the whole date as the person's card says it (formatFlexDate:
+ * "12. 3. 1919", "kolem 1855", "před 12. 3. 1919"); a range with a dash
+ * ("1850–1855", "22. 11. 1830–28. 12. 1831").
  */
 export function cardDate(value: string | undefined, full: boolean): string {
     const d = parseFlexDate(value);
@@ -324,9 +361,8 @@ export function cardDate(value: string | undefined, full: boolean): string {
     const core = (x: { year: number; month?: number; day?: number }): string =>
         full ? formatFlexDate(toCanonical({ year: x.year, month: x.month, day: x.day, qualifier: '' })) : String(x.year);
     if (d.end) return `${core(d)}–${core(d.end)}`;
-    const c = strings.card;
-    const word = d.qualifier === '~' ? c.dateAbout : d.qualifier === '<' ? c.dateBefore : d.qualifier === '>' ? c.dateAfter : '';
-    return word ? `${word} ${core(d)}` : core(d);
+    if (!d.qualifier) return core(d);
+    return full ? formatFlexDate(value) : `${d.qualifier}${d.year}`;
 }
 
 /**
@@ -374,8 +410,8 @@ export function cardDateReferences(full: boolean): string[] {
 
 /**
  * The life years under the name (the option "Years under the name"), as the
- * detailed card says them: "1841 – 1922", estimates in words ("c. 1855 –
- * after 1919"), "* 1958" for the living, "1841 †" for one presumed dead
+ * detailed card says them: "1841 – 1922", estimates short ("~1855 –
+ * >1919"), "* 1958" for the living, "1841 †" for one presumed dead
  * without a death date; '' without any year (no such row).
  */
 export function cardYears(person: Person, presumedDead = false): string {
@@ -396,17 +432,20 @@ const firstOf = (person: Person, types: LifeEvent['type'][]): LifeEvent | undefi
 };
 
 /**
- * The marriage a card speaks of: the primary one, else the oldest. Only a
- * marriage — a relationship without one has no wedding to show. `count` is how
- * many marriages the person has in all (the line says "+1" for the rest).
+ * The marriage a card speaks of: the one marked primary ("Primary
+ * relationship"), else the first in the order of the marriages (marriageOrder,
+ * spec 152: set by hand, else by dates, "about 1840" before 1845), as the
+ * "1. ∞" pill counts. Only a marriage — a relationship without one has no
+ * wedding to show. `count` is how many marriages the person has in all (the
+ * line says "+1" for the rest).
  */
 export function cardMarriage(person: Person, data: StromData): { union: Partnership; count: number } | null {
-    const unions = person.partnerships
+    const ids = data.persons[person.id] ? unionsInOrder(data, person.id).filter(id => person.partnerships.includes(id)) : person.partnerships;
+    const unions = ids
         .map(id => data.partnerships[id])
         .filter((u): u is Partnership => !!u && (u.status === 'married' || u.status === 'divorced'));
     if (unions.length === 0) return null;
-    const primary = unions.find(u => u.isPrimary)
-        ?? [...unions].sort((a, b) => (a.startDate || '9999').localeCompare(b.startDate || '9999'))[0];
+    const primary = unions.find(u => u.isPrimary) ?? unions[0];
     return { union: primary, count: unions.length };
 }
 
@@ -604,8 +643,7 @@ export function cardAge(person: Person): AgeReached | null {
 }
 
 /** The age as a card and the hover card say it: "57", "about 57", "at least 61", "55–58". */
-export function formatAge(age: AgeReached): string {
-    const c = strings.card;
+export function formatAge(age: AgeReached, c: Pick<typeof strings.card, 'ageAbout' | 'ageAtLeast' | 'ageAtMost' | 'ageSpan'> = strings.card): string {
     switch (age.kind) {
         case 'about': return c.ageAbout(age.years);
         case 'atLeast': return c.ageAtLeast(age.years);

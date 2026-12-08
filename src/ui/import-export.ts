@@ -38,9 +38,10 @@ import {
     EmbeddedDataEnvelope
 } from '../types.js';
 import { LAST_FOCUSED } from '../model-values.js';
-import { strings } from '../strings.js';
+import { getCurrentLanguage, strings } from '../strings.js';
 import { extractSubtree, scopedExportData } from '../subtree.js';
-import { GIFT_DEFAULT_DEPTH, GIFT_DEPTHS, giftCutIds, type GiftDepth } from '../gift-tree.js';
+import { setSelection } from './view-selection-ui.js';
+import { GIFT_DEFAULT_DEPTH, GIFT_DEPTHS, giftCutIds, giftIslandCount, giftIslandsIn, type GiftCut, type GiftDepth } from '../gift-tree.js';
 import { giftPersonKey, loadGiftMemory } from '../gift-memory.js';
 import { openPersonPopover } from './person-popover.js';
 import { readRecent } from './tree-overview.js';
@@ -95,7 +96,7 @@ import { AuditLogManager } from '../audit-log.js';
 import { uiModule } from './module.js';
 import { safeFileName } from '../filenames.js';
 import { isMultiTreeBackup, readEmbeddedHtml, BackupTrees, BackupTreeEntry } from '../backup-formats.js';
-import { viewLinksPayload } from '../view-links.js';
+import { isViewLinksMaster, loadViewLinks, viewLinksPayload } from '../view-links.js';
 import type { PersonList } from '../types.js';
 import { listDisplayName, listKind } from '../person-lists.js';
 import { listKindIcon } from './list-kind-icon.js';
@@ -134,6 +135,8 @@ export const importExportMethods = uiModule({
     exportPersonId: null as PersonId | null,
     /** The depth of the ancestors' families of the person scope: the person's gift memory, else the default. */
     exportPersonDepth: GIFT_DEFAULT_DEPTH as GiftDepth,
+    /** The extended cut of the person scope (spec 163 K1.1): the person's gift memory, else off. */
+    exportPersonExtended: false,
     exportPersonPickerClose: null as (() => void) | null,
 
     // ---- EXPORT/IMPORT DIALOGS ----
@@ -257,13 +260,25 @@ export const importExportMethods = uiModule({
         this.exportPersonId = id;
         const memory = id ? loadGiftMemory(TreeManager.getActiveTreeId(), giftPersonKey([id])) : null;
         this.exportPersonDepth = memory?.settings.cut.depth ?? GIFT_DEFAULT_DEPTH;
+        this.exportPersonExtended = memory?.settings.cut.extended === true;
+    },
+
+    /** The person scope's cut: the gift's cut of one person (spec 093 §10), extended when chosen (spec 163) unless `byBlood`. */
+    exportPersonCut(byBlood = false): GiftCut | null {
+        const id = this.exportPersonId;
+        if (!id) return null;
+        return { recipients: [id], depth: this.exportPersonDepth, branches: {}, ...(this.exportPersonExtended && !byBlood ? { extended: true } : {}) };
     },
 
     /** The people of the person scope: the gift's cut of one person (spec 093 §10). */
-    exportPersonCutIds(): Set<PersonId> {
-        const id = this.exportPersonId;
-        if (!id) return new Set();
-        return giftCutIds(DataManager.getData(), { recipients: [id], depth: this.exportPersonDepth, branches: {} });
+    exportPersonCutIds(byBlood = false): Set<PersonId> {
+        const cut = this.exportPersonCut(byBlood);
+        return cut ? giftCutIds(DataManager.getData(), cut) : new Set();
+    },
+
+    setExportPersonExtended(on: boolean): void {
+        this.exportPersonExtended = on;
+        this.renderExportScope();
     },
 
     /** The person scope's block (spec 093 §10): "Person's family tree [name ▾] · N people", the depth, the line and the link. */
@@ -279,6 +294,15 @@ export const importExportMethods = uiModule({
         if (nameEl) nameEl.textContent = name;
         const count = document.getElementById('export-person-count');
         if (count) count.textContent = strings.giftTree.cut.count(this.exportPersonCutIds().size);
+        // The extended cut (spec 163 K1.1): offered only when it adds someone, with how many.
+        const cut = this.exportPersonCut(true);
+        const outside = cut ? giftIslandCount(data, cut) : 0;
+        const ext = document.getElementById('export-person-ext');
+        if (ext) ext.hidden = outside === 0;
+        const extBox = document.getElementById('export-person-extended') as HTMLInputElement | null;
+        if (extBox) extBox.checked = this.exportPersonExtended;
+        const extCount = document.getElementById('export-person-ext-n');
+        if (extCount) extCount.textContent = outside ? strings.giftTree.outside.count(outside) : '';
         const select = document.getElementById('export-person-depth') as HTMLSelectElement | null;
         if (select) {
             if (select.options.length !== GIFT_DEPTHS.length) {
@@ -344,16 +368,19 @@ export const importExportMethods = uiModule({
      * person's family tree), with the person the output opens on; null: the
      * whole tree.
      */
-    exportScoped(): { kind: 'view' | 'list' | 'person'; ids: Set<PersonId>; defaultPersonId?: PersonId; name: string } | null {
+    exportScoped(opts: { byBlood?: boolean } = {}): { kind: 'view' | 'list' | 'person'; ids: Set<PersonId>; defaultPersonId?: PersonId; name: string; extended?: boolean; listId?: string } | null {
         const modal = document.getElementById('export-modal');
         if (!modal?.classList.contains('active')) return null;
         if (modal.classList.contains('scope-person') && this.exportPersonId) {
-            const ids = this.exportPersonCutIds();
+            // The extended cut goes to the app, sending, the JSON backup and GEDCOM; the table (byBlood) keeps the cut by blood (spec 163 K2.1).
+            const cut = this.exportPersonCut(opts.byBlood);
+            const ids = this.exportPersonCutIds(opts.byBlood);
+            const extended = !!cut && giftIslandsIn(DataManager.getData(), cut) > 0;
             const p = DataManager.getData().persons[this.exportPersonId];
-            return ids.size ? { kind: 'person', ids, defaultPersonId: this.exportPersonId, name: p ? shownName(p) : '' } : null;
+            return ids.size ? { kind: 'person', ids, defaultPersonId: this.exportPersonId, name: p ? shownName(p) : '', ...(extended ? { extended } : {}) } : null;
         }
         const list = this.exportScopeList();
-        if (list) return { kind: 'list', ids: new Set(list.ids), name: listDisplayName(list.list) };
+        if (list) return { kind: 'list', ids: new Set(list.ids), name: listDisplayName(list.list), listId: list.list.id };
         if (modal.classList.contains('scope-view')) {
             const ids = TreeRenderer.getVisiblePersonIds();
             const focus = TreeRenderer.getFocusPersonId();
@@ -362,16 +389,32 @@ export const importExportMethods = uiModule({
         return null;
     },
 
-    /** Send to a relative from the export dialog: the view as the view's branch, a person's family tree as its own scope. */
+    /** The versions the view of the tree shows as joined (spec 135): named in the GEDCOM's trace (spec 163). */
+    exportShownJoins(treeId: TreeId): Array<{ hypo: string; variant: string }> {
+        if (!isViewLinksMaster(treeId)) return [];
+        return loadViewLinks(treeId).filter(l => l.on).map(l => ({ hypo: l.hypo, variant: l.variant }));
+    },
+
+    /** Send to a relative from the export dialog: the view as the view's branch, a person's family tree and a list (spec 166 N10) as their own scope. */
     shareFromExportDialog(): void {
         const scoped = this.exportScoped();
         this.closeExportDialog();
-        this.showShareDialog(undefined, scoped && scoped.kind !== 'list' ? scoped : undefined);
+        this.showShareDialog(undefined, scoped ?? undefined);
     },
 
-    /** The poster from the export dialog: for a person's family tree the view goes to the person first (an ancestor fan, or their tree). */
+    /**
+     * The poster from the export dialog: for a person's family tree the view goes to the person first (an ancestor fan, or their tree);
+     * a list (spec 166 N10) becomes the window's selection first, the poster of the view as it shows the list.
+     */
     posterFromExportDialog(): void {
         const scoped = this.exportScoped();
+        if (scoped?.kind === 'list' && scoped.listId) {
+            this.closeExportDialog();
+            setSelection({ kind: 'list', listId: scoped.listId }, 'list');
+            // The view draws the selection (and moves the focus to it when none of its people is drawn) before the poster reads it.
+            requestAnimationFrame(() => this.showPosterDialog());
+            return;
+        }
         if (scoped?.kind === 'person' && scoped.defaultPersonId && TreeRenderer.getFocusPersonId() !== scoped.defaultPersonId) {
             const id = scoped.defaultPersonId;
             this.closeExportDialog();
@@ -381,10 +424,12 @@ export const importExportMethods = uiModule({
         this.showPosterDialog();
     },
 
-    /** The book or the pages from the export dialog: a person's family tree as its choice, the view's people as chosen people. */
+    /** The book or the pages from the export dialog: a person's family tree and a list (spec 166 N10) as their choice, the view's people as chosen people. */
     bookFromExportDialog(output: 'book' | 'pages'): void {
         const scoped = this.exportScoped();
-        if (scoped?.kind === 'person' && scoped.defaultPersonId) {
+        if (scoped?.kind === 'list' && scoped.listId) {
+            this.openBookDialog({ kind: 'menu' }, undefined, { output, selection: { kind: 'list', listId: scoped.listId } });
+        } else if (scoped?.kind === 'person' && scoped.defaultPersonId) {
             this.openBookDialog({ kind: 'menu' }, undefined, { output, selection: { kind: 'gift', personId: scoped.defaultPersonId, depth: this.exportPersonDepth } });
         } else if (scoped?.kind === 'view') {
             this.openBookDialog({ kind: 'menu' }, undefined, { output, selection: { kind: 'persons', ids: [...scoped.ids] }, personsBook: true });
@@ -553,15 +598,17 @@ export const importExportMethods = uiModule({
         // Show export password dialog
         this.showExportPasswordDialog(async (password: string | null) => {
             const { AppExporter } = await import('../export.js');
-            if (scoped && scoped.kind !== 'list') {
+            if (scoped) {
                 const treeName = TreeManager.getTreeMetadata(treeId)?.name || 'Family Tree';
                 const data = scopedExportData(DataManager.getData(), scoped);
-                const stem = scoped.kind === 'person' ? `${safeFileName(treeName, 'family-tree')}-${safeFileName(scoped.name, 'person')}` : safeFileName(treeName, 'family-tree');
-                await AppExporter.exportFocusAsApp(data, `strom-${stem}.html`, password, this.readExportPrivacyMode(), this.readExportContentOptions(), { treeName, trackTreeId: treeId, viewMode: this.readExportViewMode() });
+                // A person's family tree and a list (spec 166 N10) by their name, as their JSON backup and GEDCOM.
+                const stem = scoped.kind === 'person' ? `${safeFileName(treeName, 'family-tree')}-${safeFileName(scoped.name, 'person')}`
+                    : scoped.kind === 'list' ? `${safeFileName(treeName, 'family-tree')}-${safeFileName(scoped.name, 'list')}` : safeFileName(treeName, 'family-tree');
+                await AppExporter.exportFocusAsApp(data, `strom-${stem}.html`, password, this.readExportPrivacyMode(), this.readExportContentOptions(), { treeName, trackTreeId: treeId, viewMode: this.readExportViewMode(), whole: DataManager.getData() });
                 return;
             }
             await AppExporter.exportApp(treeId, password, this.readExportPrivacyMode(), this.readExportContentOptions(), { viewMode: this.readExportViewMode() });
-        }, false, { format: 'html', treeId, ...(scoped && scoped.kind !== 'list' ? { scopeIds: scoped.ids } : {}) });
+        }, false, { format: 'html', treeId, ...(scoped ? { scopeIds: scoped.ids } : {}) });
     },
 
     /**
@@ -578,6 +625,7 @@ export const importExportMethods = uiModule({
         // The dialog's list scope (spec 084 §12): the list's people and the families between them;
         // the view and a person's family tree (spec 093 §10) the same way.
         const scope = this.exportScoped();
+        const traceOf = scope?.extended ? this.exportShownJoins(treeId) : null;
         const scoped = scope ? { ids: [...scope.ids], defaultPersonId: scope.defaultPersonId, stem: scope.kind === 'list' ? safeFileName(scope.name, 'list') : scope.kind === 'person' ? safeFileName(scope.name, 'person') : 'view' } : null;
         this.closeExportDialog();
 
@@ -586,7 +634,8 @@ export const importExportMethods = uiModule({
         // attachments — embedded as base64) goes into the file.
         this.showExportPasswordDialog(async () => {
             const { exportGedcomWithImages } = await import('../ged-export-images.js');
-            const { applyLivingPrivacy, privacyMarkFor } = await import('../privacy.js');
+            const { privacyMarkFor, cutOutside } = await import('../privacy.js');
+            const { protectForOutput } = await import('../output-privacy.js');
             // The images stay in the pool: each is read as the file is written (no expanded copy of the tree).
             const stored = await storedTreeWithRefs(treeId);
             const metadata = TreeManager.getTreeMetadata(treeId);
@@ -599,8 +648,9 @@ export const importExportMethods = uiModule({
             const privacy = this.readExportPrivacyMode();
             const content = this.readExportContentOptions();
             const researchNote = this.exportGedcomResearchNote();
-            // Every privacy choice keeps the deceased's sources and citations (spec 066 §4).
-            const filtered = applyLivingPrivacy(data, privacy, undefined, { keepDeceasedSources: true });
+            // Every privacy choice keeps the deceased's sources and citations (spec 066 §4); the research's texts name
+            // the living no more than the file does, a cut's not even those of the tree outside it (spec 166 K1.5).
+            const filtered = protectForOutput(data, privacy, 'gedcom', scoped ? { whole: stored } : {});
             // A protected file says so in its header (spec 151 §13), never tied to the research.
             const privacyMark = privacyMarkFor(data, privacy);
             // A faithful export of a research tree names the research and its version.
@@ -609,7 +659,17 @@ export const importExportMethods = uiModule({
             const backTo = this.exportGedcomBackTo(data);
             // A research tree's citations in the research's order when it orders them (spec 095); a main citation always marked.
             const { citationFileOrder } = await import('../citation-gates.js');
+            // The extended cut (spec 163 K1.6): the research's trace of the families outside the tree.
+            const { giftResearchTrace } = await import('../gift-research-trace.js');
+            // A cut's trace names no living person of the tree outside it either (spec 163 K1.4).
+            const outside = scoped && privacy !== 'full' ? cutOutside(stored, data) : undefined;
+            const researchTrace = traceOf ? giftResearchTrace(filtered, getCurrentLanguage(), traceOf, data, outside) : null;
+            // The app's own records (spec 168 U3) go only in the whole tree's full file: no cut, no protected
+            // output, no "Back to {prog}", no gift's trace.
+            const wholeFile = privacy === 'full' && !privacyMark && !scoped && !backTo && !traceOf;
             const result = await exportGedcomWithImages(filtered, metadata?.name, {
+                ...(researchTrace ? { researchTrace } : {}),
+                ...(wholeFile ? { appRecords: true, noErrMarks: true } : {}),
                 content, research, origins: true, confirmations: true, researchNote, backTo, citationFileOrder: citationFileOrder(treeId),
                 ...(privacyMark ? { privacy: privacyMark } : {}),
             });
@@ -640,32 +700,33 @@ export const importExportMethods = uiModule({
             this.closeExportDialog();
             return;
         }
-        // The view or a person's family tree (spec 093 §10): only their rows.
-        const scoped = this.exportScoped();
+        // The view or a person's family tree (spec 093 §10): only their rows; the person's by blood (spec 163 K2.2).
+        const scoped = this.exportScoped({ byBlood: true });
         this.closeExportDialog();
 
         this.showExportPasswordDialog(async () => {
             const { buildPersonsCsv } = await import('../csv-export.js');
-            const { applyLivingPrivacy } = await import('../privacy.js');
+            const { protectForOutput } = await import('../output-privacy.js');
             const stored = await storedTreeForExport(treeId);
             const metadata = TreeManager.getTreeMetadata(treeId);
             if (!stored) return;
-            const data: StromData = scoped && scoped.kind !== 'list' ? scopedExportData(stored, scoped) : stored;
+            const data: StromData = scoped ? scopedExportData(stored, scoped) : stored;
 
             // The deceased keep their sources under every mode (spec 151 §12).
-            const filtered = applyLivingPrivacy(data, this.readExportPrivacyMode(), undefined, { keepDeceasedSources: true });
-            const csv = buildPersonsCsv(filtered);
+            const filtered = protectForOutput(data, this.readExportPrivacyMode(), 'csv');
+            const csv = buildPersonsCsv(filtered, data);
             const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
             const url = URL.createObjectURL(blob);
             const a = document.createElement('a');
             a.href = url;
             a.download = scoped?.kind === 'person'
                 ? `${safeFileName(metadata?.name, 'family-tree')}-${safeFileName(scoped.name, 'person')}.csv`
-                : `${safeFileName(metadata?.name, 'family-tree')}.csv`;
+                : scoped?.kind === 'list' ? `${safeFileName(metadata?.name, 'family-tree')}-${safeFileName(scoped.name, 'list')}.csv`
+                    : `${safeFileName(metadata?.name, 'family-tree')}.csv`;
             a.click();
             URL.revokeObjectURL(url);
             return a.download;
-        }, false, { passwordless: true, format: 'csv', treeId, ...(scoped && scoped.kind !== 'list' ? { scopeIds: scoped.ids } : {}) });
+        }, false, { passwordless: true, format: 'csv', treeId, ...(scoped ? { scopeIds: scoped.ids } : {}) });
     },
 
     /**
@@ -2170,7 +2231,8 @@ export const importExportMethods = uiModule({
 
     /** Every tree into one JSON file (the "Export all" backup). Returns the file name. */
     async downloadAllTreesJson(password: string | null, includeAuditLog: boolean, privacyMode: PrivacyMode, content: ContentOptions): Promise<string> {
-        const { applyOutputPrivacy, applyContentOptions } = await import('../privacy.js');
+        const { applyContentOptions } = await import('../privacy.js');
+        const { protectForOutput } = await import('../output-privacy.js');
         const trees = TreeManager.getTrees();
         const allData: Record<string, BackupTreeEntry> = {};
 
@@ -2178,7 +2240,7 @@ export const importExportMethods = uiModule({
             // The pooled images stay references until the file is written (image-stream.ts).
             const data = await storedTreeWithRefs(tree.id);
             if (data) {
-                let treeExport = applyOutputPrivacy(data, privacyMode);
+                let treeExport = protectForOutput(data, privacyMode, 'html');
                 treeExport = applyContentOptions(treeExport, content);
                 const entry: BackupTreeEntry = {
                     name: tree.name,

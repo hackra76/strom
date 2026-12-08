@@ -6,17 +6,35 @@ import { TreeManager } from './tree-manager.js';
 import { noteExportAll } from './research-device.js';
 import { getUI } from './ui-ref.js';
 import { strings } from './strings.js';
-import { TreeId, StromData, EmbeddedDataEnvelope } from './types.js';
+import { TreeId, StromData, EmbeddedDataEnvelope, EmbeddedReliability, TreeNameDisplay } from './types.js';
 import { generateExportId } from './ids.js';
 import { APP_VERSION } from './version.js';
 import { encrypt, EncryptedData } from './crypto.js';
 import { AuditLogManager } from './audit-log.js';
-import { applyOutputPrivacy, applyContentOptions, ContentOptions, PrivacyMode } from './privacy.js';
+import { applyContentOptions, ContentOptions, PrivacyMode } from './privacy.js';
+import { protectForOutput } from './output-privacy.js';
 import { safeFileName } from './filenames.js';
-import { storedTreeWithRefs } from './data.js';
+import { DataManager, storedTreeWithRefs } from './data.js';
 import { expandedData, poolRefSnapshot } from './image-expand.js';
 import { scriptSafeJson, htmlFileWithImages, jsonFileWithImages, countPoolRefs } from './image-stream.js';
 import type { Spool } from './spool.js';
+import { SettingsManager } from './settings.js';
+import type { CardPhoto } from './card-fields.js';
+import { nameDisplayNow } from './person-name.js';
+
+/**
+ * How names show in a tree, both fields (spec 166 C23): its own default (a
+ * tree from someone else's file) over Settings; the tree shown now without
+ * an id. What a saved HTML file carries.
+ */
+function nameDisplayOfTree(treeId: TreeId | null | undefined): Required<TreeNameDisplay> {
+    if (!treeId) return nameDisplayNow();
+    const own = TreeManager.getTreeMetadata(treeId)?.authorNames;
+    return {
+        surnameDisplay: own?.surnameDisplay ?? SettingsManager.getSurnameDisplay(),
+        titlesShown: own?.titlesShown ?? SettingsManager.isShowTitles(),
+    };
+}
 
 /**
  * Clean dynamic UI state from HTML before export: drop 'active' from specific
@@ -184,6 +202,33 @@ function exportBaseline(treeId: TreeId, exportId: string, data: StromData, spool
 }
 
 /**
+ * The envelope's reliability of a file whose facts keep it (spec 167 §4): whether the author's tree is a
+ * research's (its marks read from the research's origin); a file shown now without a tree of its own (a
+ * shared file sent on) keeps what it came with. The gift writes it the same way.
+ */
+export function reliabilityEnvelope(treeId: TreeId | null | undefined): EmbeddedReliability {
+    if (!treeId) {
+        // A gift's app sent on keeps the living it protects without a mark (spec 167 §4).
+        const shielded = DataManager.getEmbeddedEnvelope()?.reliability?.shielded;
+        return { researchTree: DataManager.fileReliability()?.researchTree ?? false, ...(shielded?.length ? { shielded: [...shielded] } : {}) };
+    }
+    return { researchTree: TreeManager.canSendToResearch(treeId) && !!TreeManager.getTreeMetadata(treeId)?.research?.id };
+}
+
+/** The envelope's part for an output's content: the reliability, when the content keeps it (Export › HTML). */
+function reliabilityPart(content: boolean | ContentOptions, treeId: TreeId | null | undefined): { reliability?: EmbeddedReliability } {
+    return typeof content === 'object' && content.reliability === true ? { reliability: reliabilityEnvelope(treeId) } : {};
+}
+
+/**
+ * The envelope's part for the photo on the card (spec 176 K2.3): the saved HTML tree draws its cards as the
+ * author's app does (shown or not, size, shape, place), when the author chose one; the reader's own choice wins.
+ */
+export function cardPhotoPart(): { cardPhoto?: CardPhoto } {
+    return SettingsManager.hasCardPhoto() ? { cardPhoto: SettingsManager.getCardPhoto() } : {};
+}
+
+/**
  * Insert a script before </head>. The function form of replace() is required:
  * a string replacement would interpret "$'", "$&" etc. inside user data.
  */
@@ -200,6 +245,8 @@ export interface ShareOptions {
     viewMode?: boolean;
     /** A share with a relative (the Share dialog): a house's location hidden by hand stays home (applyOutputPrivacy `shared`). */
     shared?: boolean;
+    /** A cut's whole tree (applyOutputPrivacy `whole`): its research texts name no living person outside the cut either. */
+    whole?: StromData;
 }
 
 class AppExporterClass {
@@ -262,7 +309,7 @@ class AppExporterClass {
                 getUI().showAlert(strings.export.failed, 'error');
                 return;
             }
-            let data = applyOutputPrivacy(rawData, privacyMode, undefined, { shared: !!share?.shared });
+            let data = protectForOutput(rawData, privacyMode, share?.shared ? 'share' : 'html');
             data = applyContentOptions(data, content);
 
             // Get tree metadata
@@ -291,6 +338,11 @@ class AppExporterClass {
                 ...(share?.viewMode ? { viewMode: true as const } : {}),
                 // The protection it was written with: a reply of changes keeps it (spec 151 §3).
                 privacy: privacyMode,
+                // How names show here: the file's tree shows them so (spec 166 C23).
+                names: nameDisplayOfTree(targetTreeId),
+                // Each fact's mark goes with the file (spec 167 §4).
+                ...reliabilityPart(content, targetTreeId),
+                ...cardPhotoPart(),
             };
 
             // Track last export ID in the source tree, and keep a local baseline
@@ -337,7 +389,7 @@ class AppExporterClass {
             for (const tree of trees) {
                 const data = await storedTreeWithRefs(tree.id);
                 if (data) {
-                    let treeExport = applyOutputPrivacy(data, privacyMode);
+                    let treeExport = protectForOutput(data, privacyMode, 'html');
                     treeExport = applyContentOptions(treeExport, content);
                     allTreesData[tree.id] = {
                         name: tree.name,
@@ -351,7 +403,7 @@ class AppExporterClass {
             // Use active tree as the primary embedded data
             const activeTreeId = TreeManager.getActiveTreeId();
             const rawActiveData = activeTreeId ? await storedTreeWithRefs(activeTreeId) : null;
-            let activeData = rawActiveData ? applyOutputPrivacy(rawActiveData, privacyMode) : null;
+            let activeData = rawActiveData ? protectForOutput(rawActiveData, privacyMode, 'html') : null;
             if (activeData) activeData = applyContentOptions(activeData, content);
             const activeTreeMeta = activeTreeId ? TreeManager.getTreeMetadata(activeTreeId) : null;
 
@@ -378,6 +430,9 @@ class AppExporterClass {
                 treeName: activeTreeMeta?.name || 'All Trees',
                 data: embedActiveDataContent!,
                 ...(viewMode ? { viewMode: true as const } : {}),
+                names: nameDisplayOfTree(activeTreeId),
+                ...reliabilityPart(content, activeTreeId),
+                ...cardPhotoPart(),
                 ...(includeAuditLog && activeTreeId ? await (async () => {
                     const log = await AuditLogManager.exportForTree(activeTreeId);
                     return log ? { auditLog: log } : {};
@@ -426,7 +481,7 @@ class AppExporterClass {
 
             // Prepare data for embedding (privacy filter, then optional encryption: sealed whole);
             // the pooled images stay references until the file is written.
-            let filteredData = applyOutputPrivacy(focusedData, privacyMode, undefined, { shared: !!share?.shared });
+            let filteredData = protectForOutput(focusedData, privacyMode, share?.shared ? 'share' : 'html', share?.whole ? { whole: share.whole } : {});
             filteredData = applyContentOptions(filteredData, content);
             let embedDataContent: StromData | EncryptedData = filteredData;
             if (password) {
@@ -440,12 +495,15 @@ class AppExporterClass {
                 appVersion: APP_VERSION,
                 treeName: share?.treeName || 'Focused Export',
                 data: embedDataContent,
+                names: nameDisplayOfTree(share?.trackTreeId ?? null),
                 ...(share?.senderMessage ? { senderMessage: share.senderMessage } : {}),
                 ...(share?.senderName ? { senderName: share.senderName } : {}),
                 ...(share?.replyToExportId ? { replyToExportId: share.replyToExportId } : {}),
                 ...(share?.viewMode ? { viewMode: true as const } : {}),
                 // The protection it was written with: a reply of changes keeps it (spec 151 §3).
                 privacy: privacyMode,
+                ...reliabilityPart(content, share?.trackTreeId ?? DataManager.getCurrentTreeId()),
+                ...cardPhotoPart(),
             };
 
             // A shared branch must be traceable for the reply flow — track the
@@ -478,9 +536,10 @@ class AppExporterClass {
      * here. Opens on `data.defaultPersonId`. `trackTreeId` keeps the export id
      * and the baseline on the source tree (a reply can be read back). Throws
      * outside the built app (the dev server has no inlined bundle).
-     * `spool`: the file written there (a large tree's, spool.ts).
+     * `spool`: the file written there (a large tree's, spool.ts). `reliability`: the
+     * facts' marks go with the file (spec 167 §4, the envelope's `reliability`).
      */
-    async buildFocusAppBlob(data: StromData, opts: { treeName: string; senderName?: string; senderMessage?: string; trackTreeId?: TreeId; view?: EmbeddedDataEnvelope['view']; spool?: Spool | null }): Promise<Blob> {
+    async buildFocusAppBlob(data: StromData, opts: { treeName: string; senderName?: string; senderMessage?: string; trackTreeId?: TreeId; view?: EmbeddedDataEnvelope['view']; spool?: Spool | null; reliability?: EmbeddedReliability }): Promise<Blob> {
         if (!this.isBuiltVersion()) throw new Error(strings.export.devModeNotSupported);
         const html = this.getExportHtml();
         const exportId = generateExportId();
@@ -490,9 +549,12 @@ class AppExporterClass {
             appVersion: APP_VERSION,
             treeName: opts.treeName || 'Family Tree',
             data,
+            names: nameDisplayOfTree(opts.trackTreeId ?? null),
             ...(opts.senderMessage ? { senderMessage: opts.senderMessage } : {}),
             ...(opts.senderName ? { senderName: opts.senderName } : {}),
             ...(opts.view ? { view: opts.view } : {}),
+            // Each fact's mark goes with the gift's app (spec 167 §4, the package's "Fact reliability").
+            ...(opts.reliability ? { reliability: opts.reliability } : {}),
             // A gift's app always opens in View mode (spec 153 §7, K2.1).
             viewMode: true,
         };

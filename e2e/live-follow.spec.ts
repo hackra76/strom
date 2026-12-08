@@ -1593,7 +1593,7 @@ test.describe('follow the agent on the map (spec 043 §5, §6)', () => {
         expect(errs).toEqual([]);
     });
 
-    test('a place without a position: a notice at the top with Find position; a record without one: the notice alone', async ({ page }) => {
+    test('a place without a position: a notice at the top with Open in Places; a record without one: the notice alone', async ({ page }) => {
         await stubTiles(page);
         const bridge = await follow(page, { idle: 60_000, on: true, quick: true });
         bridge.features = ['working.place'];
@@ -1618,13 +1618,15 @@ test.describe('follow the agent on the map (spec 043 §5, §6)', () => {
             });
         });
         expect(overlap).toBe(false);
-        // The research beside it (spec 058): this one does not look places up yet, it says so.
-        const look = notice.locator('.map-follow-research');
-        await expect(look).toHaveAccessibleName('Look up in the research, AI');
-        await expect(look.locator('.research-open-mark')).toHaveCount(0);
-        await look.click();
-        await expect(page.locator('.toast')).toContainText('This version of the research does not look up places yet.');
+        // The research beside it (spec 058): this one does not look places up yet. No step, one quiet line says so,
+        // as in the map's bar (DEV mista-dohledani §9).
+        await expect(notice.locator('.map-follow-research')).toHaveCount(0);
+        const away = page.locator('#map-container .map-follow-notices .map-follow-away');
+        await expect(away).toHaveCount(1);
+        await expect(away).toHaveText('This version of the research does not look up places yet; the states of places from the research are shown.');
         await expect(page.locator('#places-modal')).toBeHidden();
+        // Opens Places on the place, no lookup of its own (§6): a step that stays in the app, no mark.
+        await expect(notice.locator('.map-follow-locate')).toHaveText('Open in Places');
         await notice.locator('.map-follow-locate').click();
         await expect(page.locator('#places-modal')).toBeVisible();
         await page.locator('#places-close-x').click();
@@ -1632,6 +1634,7 @@ test.describe('follow the agent on the map (spec 043 §5, §6)', () => {
         await nextStatus(bridge);
         await expect(notice.locator('b')).toHaveText('Horní Mez');
         await expect(notice.locator('.map-follow-locate, .map-follow-research')).toHaveCount(0);
+        await expect(away).toHaveCount(0);
     });
 
     test('a place without a position, the research looking places up: Look up in the research queues it (nothing runs), then is not offered again (spec 058)', async ({ page }) => {
@@ -1695,9 +1698,10 @@ test.describe('follow the agent on the map (spec 043 §5, §6)', () => {
         await page.evaluate(() => window.Strom.UI.setLiveFollowView('map'));
         const notice = page.locator('#map-container .map-follow-notice');
         await expect(notice.locator('b')).toHaveText('Lhota u Habrova');
-        // A read on its way, answered (as before the step) only after the step went.
+        // A read on its way, answered (as before the step) only after the step went. Its own read (the map's, on
+        // switching to it) may still be on its way: a plain read would join it and never reach the held one.
         const held = places.hold();
-        await page.evaluate(() => { void window.Strom.UI.refreshPlacesLive(); });
+        await page.evaluate(() => { void window.Strom.UI.refreshPlacesLive(0, true); });
         await expect.poll(() => places.holding).toBe(true);
         await notice.locator('.map-follow-research').click();
         await expect.poll(() => places.posted.length).toBe(1);

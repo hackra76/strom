@@ -12,6 +12,7 @@ import {
     personPageTimeline, personPageSections, protectPersonPageTree, stripResearchIds, registerKindOf, personPageDate,
     PERSON_PAGE_ALL_GROUPS, PersonPageOptions, personPageFileToggles, personPageSizeMb, personPageLivingNames, personPageExportPrivacy,
     personPageTocCurrent, dataUrlImageSize, personPageChartInput, personPageYear, CHILD_GAP, personPageFanModel, personPageFanLook,
+    personBookTimelineHtml,
 } from '../person-page.js';
 import { buildFanModel, fanDefaultColorMode } from '../fan-chart.js';
 import { PERSON_PAGE_CSS } from '../person-page-css.js';
@@ -345,7 +346,7 @@ describe('family', () => {
     });
     it('the rail (narrow pages): the union\'s date and place, the partner, the children', () => {
         const r = rail(body(fiskTree()));
-        expect(r).toContain('⚭ 2. února 1888, Čapkov');
+        expect(r).toContain('⚭ 2. 2. 1888, Čapkov');
         expect(r).toContain('Děti (2)');
         expect(r.indexOf('data-pp-person="marie"')).toBeLessThan(r.indexOf('data-pp-person="petr"'));
     });
@@ -546,7 +547,7 @@ describe('family', () => {
         expect(tree(html)).toContain('pp-ft-dash');
         expect(tree(html)).toContain('bez dětí');
     });
-    it('the cards and chips keep the precision of a life date: about, before, a range of years', () => {
+    it('the cards and chips keep the precision of a life date in the short form of every output: "~1798", "<1850", a range of years (1206)', () => {
         const d = fiskTree();
         d.persons['otec' as PersonId].birthDate = '~1798';
         d.persons['matka' as PersonId].birthDate = '1802..1804';
@@ -555,15 +556,25 @@ describe('family', () => {
         delete d.persons['karel' as PersonId].deathDate;
         d.partnerships['u1' as PartnershipId].startDate = '~1888';
         const html = body(d);
-        expect(html).toContain('<span class="pp-ft-years" title="asi 1798 – 1890">asi 1798 – 1890</span>');
-        expect(html).toContain('<span class="pp-ft-years" title="1802–1804 – před 1850">1802–1804 – před 1850</span>');
-        expect(html).toContain('<span class="pp-chip-years">* po 1862</span>');
-        expect(html).toContain('<span>⚭ asi 1888</span>');
-        expect(withoutFan(html)).not.toContain('1798–1890');
+        expect(html).toContain('<span class="pp-ft-years" title="~1798–1890">~1798–1890</span>');
+        expect(html).toContain('<span class="pp-ft-years" title="1802–1804 – <1850">1802–1804 – &lt;1850</span>'.replace('title="1802–1804 – <1850"', 'title="1802–1804 – &lt;1850"'));
+        expect(html).toContain('<span class="pp-chip-years">* &gt;1862</span>');
+        expect(html).toContain('<span>⚭ ~1888</span>');
+        // No words on the cards ("kolem 1798 – 1890", "um 1775 – 1840" in German).
+        expect(withoutFan(html)).not.toMatch(/pp-ft-years[^>]*>[^<]*(kolem|před|po) /);
+        // The tree's union label is short; the rail's long label keeps the date in words with the place.
+        expect(withoutFan(html)).not.toMatch(/pp-ft-lab[^>]*><span>⚭ kolem/);
+        expect(html).toContain('<span>⚭ kolem 1888, Čapkov</span>');
         expect(withoutFan(html)).not.toContain('1802–1850');
-        // Plain years stay as they were; the English page in its words.
+        // Plain years stay as they were; the German page has no "um" either.
         expect(html).toContain('<span class="pp-ft-years">1865–1930</span>');
-        expect(body(d, { lang: 'en' })).toContain('<span class="pp-ft-years" title="1802–1804 – before 1850">1802–1804 – before 1850</span>');
+        const de = body(d, { lang: 'de' });
+        expect(de).toContain('<span class="pp-ft-years" title="~1798–1890">~1798–1890</span>');
+        expect(withoutFan(de)).not.toMatch(/pp-ft-years[^>]*>um /);
+        // The ancestors' fan as well: no "um 1798" in its sectors, the years as every output writes them.
+        const fan = de.slice(de.indexOf('pp-sec--ancestors'));
+        expect(fan).toContain('fan-years');
+        expect(fan).not.toMatch(/class="fan-years"[^>]*>(<textPath[^>]*>)?[^<]*\bum /);
     });
     it('siblings over three and the grandchildren are folded rows of chips', () => {
         const d = fiskTree();
@@ -618,18 +629,20 @@ describe('default folds', () => {
 
 describe('header', () => {
     const html = body(fiskTree());
-    it('writes dates in words, the age at death and the baptism when it differs', () => {
-        expect(html).toContain('<dt>Narozen</dt><dd>12. března 1860');
-        expect(html).toContain('<dt>Pokřtěn</dt><dd>13. března 1860');
+    it('writes dates as the person card (spec 166 C18), the age at death and the baptism when it differs', () => {
+        expect(html).toContain('<dt>Narozen</dt><dd>12. 3. 1860');
+        expect(html).toContain('<dt>Pokřtěn</dt><dd>13. 3. 1860');
         // The number and its unit never part at a line break.
         expect(html).toContain('ve věku 50\u00a0let');
         expect(body(fiskTree(), { lang: 'en' })).toContain('aged\u00a050');
         expect(body(fiskTree(), { lang: 'de' })).toContain('im Alter von 50\u00a0Jahren');
     });
     it('approximate dates and English', () => {
-        expect(personPageDate('~1835', 'cs')).toBe('asi 1835');
-        expect(personPageDate('1860-03-12', 'en')).toContain('1860');
-        expect(personPageDate('1860-03-12', 'en')).toMatch(/March/);
+        expect(personPageDate('~1835', 'cs')).toBe('kolem 1835');
+        expect(personPageDate('<1798', 'cs')).toBe('před 1798');
+        expect(personPageDate('~1835', 'pl')).toBe('ok. 1835');
+        expect(personPageDate('1860-03-12', 'en')).toBe('12 Mar 1860');
+        expect(personPageDate('1860-03-12', 'de')).toBe('12.3.1860');
     });
     it('an occupation keeps the precision of its date: before, after, about, a period (round 3, finding 3)', () => {
         const d = fiskTree();
@@ -640,7 +653,7 @@ describe('header', () => {
             { id: 'o4', type: 'occupation', date: '1908-04-01', note: 'starosta' },
         );
         const html = body(d);
-        expect(html).toContain('zámečník (před 1895), hostinský (1896–1901), rolník (asi 1905), starosta (1908)');
+        expect(html).toContain('zámečník (před 1895), hostinský (1896–1901), rolník (kolem 1905), starosta (1908)');
         expect(html).not.toContain('zámečník (1895)');
         expect(personPageYear('>1880', 'cs')).toBe('po 1880');
         expect(personPageYear('<1965', 'en')).toBe('before 1965');
@@ -649,21 +662,33 @@ describe('header', () => {
         expect(personPageYear('1890..1892', 'cs')).toBe('1890–1892');
         expect(personPageYear('1890-05-01', 'cs')).toBe('1890');
     });
-    it('for researchers: the certainty of the facts and how many a source backs (§0.6)', () => {
+    it('occupations in the order of their dates, the undated last, whatever order they were entered in (K068 b)', () => {
+        const d = fiskTree();
+        d.persons['jan' as PersonId].events!.push(
+            { id: 'o1', type: 'occupation', date: '1790', note: 'tkadlec' },
+            { id: 'o2', type: 'occupation', note: 'výměnkář' },
+            { id: 'o3', type: 'occupation', date: '1805', note: 'rychtář' },
+            { id: 'o4', type: 'occupation', date: '1778', note: 'čeledín' },
+            { id: 'o5', type: 'occupation', date: '1797', note: 'domkář' },
+        );
+        expect(body(d)).toContain('čeledín (1778), tkadlec (1790), domkář (1797), rychtář (1805), výměnkář');
+    });
+    it('for researchers: how many of the facts a source backs, counted as the outputs count them (§0.6, spec 167 §2)', () => {
         const d = fiskTree();
         d.persons['jan' as PersonId].birthStatus = 'proven';
         d.partnerships['u1' as PartnershipId].startStatus = 'probable';
         const html = body(d);
         const sec = html.slice(html.indexOf('id="pp-sec-research"'));
-        expect(sec).toContain('<p class="pp-kicker">Jistota údajů</p>');
-        // Birth, death, baptism, burial, emigration, the marriage: birth, death, baptism and marriage cite a source.
-        expect(sec).toContain('<li>Doloženo prameny: 4 z 6 údajů</li>');
-        expect(sec).toContain('<li><strong>Narození 1860:</strong> Doložené</li>');
-        expect(sec).toContain('<li><strong>Sňatek 1888:</strong> Pravděpodobné</li>');
-        expect(body(d, { lang: 'en' })).toContain('Backed by sources: 4 of 6 facts');
-        expect(body(d, { lang: 'de' })).toContain('Durch Quellen belegt: 4 von 6 Angaben');
-        expect(body(d, { research: false })).not.toContain('Jistota údajů');
-        // A protected file: a marriage to a living partner counts neither its status nor its sources.
+        expect(sec).toContain('<p class="pp-kicker">Doložení údajů</p>');
+        // The name, birth, death, baptism, burial, emigration, the marriage: birth, death, baptism and marriage cite a source.
+        expect(sec).toContain('<li>Doloženo prameny: 4 z 7 údajů</li>');
+        // The facts' certainty is no longer listed here: each fact carries its mark where it stands (spec 167 §2).
+        expect(sec).not.toContain('Doložené</li>');
+        expect(sec).not.toContain('Pravděpodobné');
+        expect(body(d, { lang: 'en' })).toContain('Backed by sources: 4 of 7 facts');
+        expect(body(d, { lang: 'de' })).toContain('Durch Quellen belegt: 4 von 7 Angaben');
+        expect(body(d, { research: false })).not.toContain('Doložení údajů');
+        // A protected file: a marriage to a living partner counts neither its facts nor its sources.
         const live = fiskTree();
         live.partnerships['u1' as PartnershipId].startStatus = 'probable';
         // Marie living: no death and no children born long ago to date her.
@@ -674,11 +699,10 @@ describe('header', () => {
         live.persons['jan' as PersonId].events = [];
         live.partnerships['u1' as PartnershipId].startDate = '1975-02-02';
         const prot = doc(live, { privacy: 'initials' });
-        expect(prot).toContain('Doloženo prameny: 2 z 2 údajů');
-        expect(prot).not.toContain('Pravděpodobné');
-        expect(doc(live)).toContain('Doloženo prameny: 3 z 3 údajů');
+        expect(prot).toContain('Doloženo prameny: 2 z 3 údajů');
+        expect(doc(live)).toContain('Doloženo prameny: 3 z 4 údajů');
         // A living person's own page in a protected file: the header alone.
-        expect(doc(live, { personId: 'marie' as PersonId, privacy: 'initials' })).not.toContain('Jistota údajů');
+        expect(doc(live, { personId: 'marie' as PersonId, privacy: 'initials' })).not.toContain('Doložení údajů');
     });
     it('an occupation keeps the precision of its date in the places, on the map and on the timeline too (round 3, N1)', () => {
         const d = fiskTree();
@@ -953,6 +977,38 @@ describe('history layer', () => {
         const plain = preparePersonPageData(fiskTree(), opts({ research: false }), { history: { payload } });
         expect(plain.history).toEqual([]);
         expect(plain.groups.history).toBe(false);
+    });
+
+    it('a person with no place, nor the parents: one sentence under the timeline, the book\'s too; none for a protected living person (spec 166 D7)', () => {
+        const S = getStringsForLang('cs');
+        const sentence = `<p class="pp-hist-none">${S.history.stateNoPlace}</p>`;
+        for (const mode of ['app', 'file'] as const) {
+            const op = opts({ mode, links: mode === 'app' ? 'app' : 'plain', personId: 'karel' as PersonId });
+            const page = preparePersonPageData(fiskTree(), op, { history: { payload } });
+            expect(page.historyNoPlace).toBe(true);
+            const html = mode === 'app' ? buildPersonPageBody(page, op) : buildPersonPageDocument(page, op);
+            const timeline = html.match(/<section class="pp-sec[^"]*" id="pp-sec-timeline"[\s\S]*?<\/section>/)?.[0] ?? '';
+            expect(timeline).toContain(sentence);
+            expect(personBookTimelineHtml(page, op, { rows: 'all', figures: false, people: false, historyMax: 3, moreChildren: () => '' })).toContain(sentence);
+            expect(personBookTimelineHtml(page, op, { rows: 'all', figures: false, people: false, historyMax: 0, moreChildren: () => '' })).not.toContain(sentence);
+        }
+        // A person with places: no sentence.
+        expect(preparePersonPageData(fiskTree(), opts(), { history: { payload } }).historyNoPlace).toBeUndefined();
+        // Without the history group: none.
+        const off = opts({ personId: 'karel' as PersonId, groups: { ...PERSON_PAGE_ALL_GROUPS, history: false } });
+        expect(buildPersonPageBody(preparePersonPageData(fiskTree(), off, { history: { payload } }), off)).not.toContain(S.history.stateNoPlace);
+        // A living person (no place) under privacy: the places are gone on purpose, no sentence; full data: the sentence.
+        const d = fiskTree();
+        d.persons['lida' as PersonId] = p('lida', 'Lída', 'Fíšková', 'female', { birthDate: '1995', parentIds: ids('karel') });
+        d.persons['karel' as PersonId].childIds = ids('lida');
+        for (const privacy of ['initials', 'anonymous', 'minimal'] as const) {
+            const op = opts({ personId: 'lida' as PersonId, privacy, mode: 'file', links: 'plain' });
+            const page = preparePersonPageData(d, op, { history: { payload } });
+            expect(page.historyNoPlace).toBeUndefined();
+            expect(buildPersonPageDocument(page, op)).not.toContain(S.history.stateNoPlace);
+        }
+        const fullOp = opts({ personId: 'lida' as PersonId });
+        expect(buildPersonPageBody(preparePersonPageData(d, fullOp, { history: { payload } }), fullOp)).toContain(sentence);
     });
 
     it('the legend names only the kinds of history the rows carry, in the window and the file', () => {
@@ -2026,10 +2082,14 @@ describe('the Ancestors section: a four-generation fan under the family (1031, �
 
     it('the fan speaks the page language, not the interface one', () => {
         const d = fiskTree();
-        d.persons['otec' as PersonId].birthDate = '~1830';
+        d.persons['otec' as PersonId].birthDate = '1830-05-04';
         const html = anc(body(d, { lang: 'de' }));
-        expect(html).toContain('um 1830');
-        expect(anc(body(d))).toContain('asi 1830');
+        expect(html).toContain('4.5.1830');
+        expect(anc(body(d))).toContain('4. 5. 1830');
+        // A year alone is written as every output writes it (1206), in either language.
+        d.persons['otec' as PersonId].birthDate = '~1830';
+        expect(anc(body(d, { lang: 'de' }))).toContain('~1830');
+        expect(anc(body(d, { lang: 'de' }))).not.toContain('um 1830');
     });
 });
 

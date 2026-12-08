@@ -632,11 +632,14 @@ export async function postPlacesUndo(base: string, body: { undo: string }, featu
  * Where the research's place actions stand (§10):
  * - `ok`: they go (the tree's research, its bridge answering here, `places.identify`, not a phone);
  * - `none`: the tree has no research — no word about it anywhere but an empty search;
- * - `phone`: a phone layout — look up and check go on the computer with the research;
+ * - `phone`: a phone layout — look up and check go on the computer with the research (a narrow window of
+ *   the computer whose research is off here is `off`);
+ * - `off`: the research is on this computer (its bridge address known) and does not run now: the mark
+ *   "Research off" (spec 172) says it, no sentence of its own;
  * - `elsewhere`: the research is not on this computer (its bridge does not answer here);
  * - `old`: the research does not take places yet (no `places.identify`).
  */
-export type PlacesResearchAccess = 'ok' | 'none' | 'phone' | 'elsewhere' | 'old';
+export type PlacesResearchAccess = 'ok' | 'none' | 'phone' | 'off' | 'elsewhere' | 'old';
 
 export interface PlacesResearchEnv {
     /** The tree belongs to a research. */
@@ -647,12 +650,19 @@ export interface PlacesResearchEnv {
     features: readonly string[] | null | undefined;
     /** The phone layout (≤ 640 px, or a phone held sideways). */
     phoneLayout: boolean;
+    /** This computer knows the research's bridge address (it runs here when switched on). */
+    bridgeStored?: boolean;
+    /**
+     * A computer (not a touch device), where the research runs: a narrow window there is not a phone, and a
+     * research switched off here is `off` (its mark, "Switch on"), not "on the computer" (spec 172, question 3).
+     */
+    researchHere?: boolean;
 }
 
 export function placesResearchAccess(env: PlacesResearchEnv): PlacesResearchAccess {
     if (!env.hasResearch) return 'none';
-    if (env.phoneLayout) return 'phone';
-    if (!env.bridgeLocal) return 'elsewhere';
+    if (env.phoneLayout && !(env.researchHere && !env.bridgeLocal && env.bridgeStored)) return 'phone';
+    if (!env.bridgeLocal) return env.bridgeStored ? 'off' : 'elsewhere';
     if (!hasFeature(env.features, PLACES_IDENTIFY_FEATURE)) return 'old';
     return 'ok';
 }
@@ -662,7 +672,7 @@ export function canResearchPlaces(env: PlacesResearchEnv): boolean {
     return placesResearchAccess(env) === 'ok';
 }
 
-/** Who gave a research location, as the app shows it. */
-export function originOfBy(by: PlaceRecordBy | undefined): 'research' | 'hand' | 'other' | undefined {
-    return by === 'research' ? 'research' : by === 'person' ? 'hand' : by === 'adopted' ? 'other' : undefined;
+/** Who gave a research location, as the app shows it: a person's decision in the research is "decided" (D4). */
+export function originOfBy(by: PlaceRecordBy | undefined): 'research' | 'decided' | 'other' | undefined {
+    return by === 'research' ? 'research' : by === 'person' ? 'decided' : by === 'adopted' ? 'other' : undefined;
 }

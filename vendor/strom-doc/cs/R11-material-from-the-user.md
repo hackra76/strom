@@ -108,6 +108,44 @@ jako vodítka.
 
 <!-- zdroj: research:src/core/import.ts hlavička ("as LEADS", oursByRefn), source kind family-tree form authored :113-117, status lead :294 · research:src/commands/intake.ts --no-import · research:assets/method/intake.md krok 5 · research:94d75934 src/core/import.ts (soubor aplikace Strom → origin user + tree), src/core/model.ts ValueOrigin.tree · 1.32.0: research:ac489205 src/core/import.ts importStromJson (godparent/weddingWitness → EVEN v jazyce výzkumu s roleAt, participants, partnerships[].participants, shareId/shareRole), src/core/roles.ts, src/gedcom/export.ts (porodní bába RELA Present + poznámka), celá poznámka události · research:f8eb2032 Note.whole, makeNote 500, factDetails, partnersAges, childRelation · research:01125661 appNobody, appMarriedName, appUnionFacts, appLooseFamilies · research:CHANGELOG 1.32.0 „Events shared in the Strom app“ · src/core/live.ts BRIDGE_FEATURES event.share · dirigent:prace/1113-vyzkum-085-json, 1113-vyzkum-json-intake-uplny, 1113-vyzkum-json-intake-drobnosti Výsledek · 1.34.0: research:aa0d53d5 src/core/import.ts gedRoleEventLabel (B6) · 1.36.0: research:519951b3 src/gedcom/export.ts stromPage (family-tree: PAGE = locator citace, ne treePointer), citation where (DATA TEXT i vedle PAGE), src/core/sourcefields.ts treePointer · test/cli/origin-ids.test.ts · CHANGELOG.cs.md 1.36.0 -->
 
+<a id="R11.3.1"></a>
+### R11.3.1 Hypotézy z rodokmenu rozšířeného pro výzkum
+
+Rodokmen rozšířený pro další výzkum nese otevřené hypotézy, které by napojily jeho rodiny mimo strom: dar aplikace
+Strom s volbou **Rozšířený – i osoby mimo strom pro další výzkum** ([A7.9.7](A7-book-pages-and-export.md#A7.9.7))
+nebo `strom export gedcom --person … --extended` jiného výzkumu ([S11.8.1](S11-protecting-living-people.md#S11.8.1)).
+`strom intake` je převezme jako otevřené hypotézy výzkumu o osobách, jak přišly.
+
+- **Hlídá kód:**
+  - jen ze souboru GEDCOM, který nepatří tomuto výzkumu (nemá jeho `_STROM_TREE`); soubor vlastního výzkumu jeho
+    práci už má;
+  - hypotézy čte ze značek `_STROM_EDGE` a `_STROM_ISLAND` (napojení podle čísla, které osobě dává soubor, `REFN`)
+    i z poznámek stopy v cs, en, de a pl;
+  - hypotéza je o osobách souboru, které nesou její značku nebo poznámku, a o osobách, na které ji značky napojují;
+    jen o těch, které převzetí založilo. Hypotéza bez takové osoby se nezaloží;
+  - otázka a verze jsou z poznámky hypotézy (aspoň dvě verze). Jinak otázka „Napojení rodiny mimo strom na {kdo}
+    (hypotéza H… souboru)“ a verze „A – rodina tam do stromu patří“ (nebo jediná verze ze souboru) a „B – nepatří
+    tam“, v jazyce výzkumu;
+  - poznámka hypotézy: „Převzato z rodokmenu {soubor} (jeho hypotéza H…).“ a další řádky poznámky stopy;
+  - otázka delší než 300 znaků a verze delší než 500 znaků se zkrátí po celých znacích (i emoji) s „…“; celý text
+    jde do poznámky hypotézy;
+  - hypotéza, kterou výzkum už má (stejná otázka o stejných osobách), se znovu nezaloží;
+  - poznámka osoby, která je jen stopou převzaté hypotézy (nebo hypotézy, kterou výzkum už má), se k osobě neuloží.
+    Poznámka s vlastními slovy vedle stopy zůstane poznámkou osoby;
+  - hypotéza, kterou ani po zkrácení nejde založit, se přeskočí. Převzetí osob pokračuje, její poznámky zůstanou
+    u osob a výpis to řekne;
+  - značky `_STROM_EDGE` a `_STROM_ISLAND` výsledek už neuvádí mezi tím, co se nepřevzalo.
+- **Hranice:** napojení na chráněnou žijící osobu nese soubor jen poznámkou u osob rodiny, bez čísla. Rodina přijde
+  jako rodina mimo strom ([R10.4](R10-people-and-hypotheses.md#R10.4)) a hypotéza je jen o ní; otázka jmenuje osobu,
+  jak ji píše soubor (třeba „K. H.“). Číslo té osoby soubor nenese, takže hypotéza na ni nenapojuje.
+- **Výpis:** „Otevřené hypotézy výzkumu, které nesl, převzaty: H0007, H0008“ (čísla v tomto výzkumu);
+  „Hypotézy souboru nepřevzaté (zůstaly jako poznámky u osob): H3“ (čísla v souboru). `--json` má u vstupu
+  `hypotheses` a `hypothesesSkipped` (číslo v souboru a důvod).
+- **Ovládání:** terminál: `strom intake horakovi.ged`.
+- **Platí od:** výzkum 1.41.0
+
+<!-- zdroj: research:c1d7c608, d626a5d1 src/core/importtrace.ts readTrace (HEADS/ISLANDS/VERSIONS/JOINS ze všech LABELS, _STROM_EDGE/_STROM_ISLAND _HYPO _JOIN, notes jen čistá stopa), planTrace (subject = people + joins přes REFN, otázka z hlavy nebo import.trace.question, ≥ 2 verze jinak A import.trace.yes / B import.trace.no, clipText 300/500, note import.trace.note + celé texty, have: foldText otázky a stejný subject → taken, validateRecord → skipped), takeTrace (jen osoby založené, state open, try/catch), fileNumber · src/core/text.ts clipText (grafémy, „…“) · src/core/import.ts (treeId !== tree.config.id, traceNote vynechá poznámku stopy, OWN_TAGS_READ _STROM_EDGE/_STROM_ISLAND) · src/commands/intake.ts (ui.intake.hypotheses, ui.intake.hypotheses.skipped, --json inputs[].hypotheses, hypothesesSkipped), help intake · assets/lang/cs.json import.trace.*, ui.intake.hypotheses* · test/cli/import-trace.test.ts · dirigent:spec/163 U2 · dirigent:prace/1203-vyzkum-163-u2, 1203-vyzkum-163-u2-opravy › Výsledek -->
+
 <a id="R11.4"></a>
 ## R11.4 Dávka z aplikace
 
@@ -436,8 +474,8 @@ nejdřív s osobami seznamu.
     v souboru seznamu a agent si je dohledá sám (`strom person show P…`);
   - úkol podkladu, když vznikne ([R11.6](#R11.6)), se jmenuje podle seznamu. Zadání agenta seznam uvede (název,
     druh, pravidlo, počet osob, kolik jich výzkum ještě nemá, datum poslání) a řekne, že každé přečtené jméno se
-    páruje nejdřív s osobami seznamu a v celém stromu se hledá (`strom find "<jméno>"`) jen jméno, které žádné
-    z nich neodpovídá;
+    páruje nejdřív s osobami seznamu a v celém stromu se hledá (`strom find "<jméno>" --type person`) jen jméno,
+    které žádné z nich neodpovídá;
   - sken pramene poslaný k seznamu zůstane obrazem pramene a seznam si ponechá stejně; úkol k jeho přečtení má mezi
     osobami, kterých se týká, osoby seznamu (do 50);
   - seznam nejvýš 100 000 osob a 2 MB; jinak most seznam odmítne;
@@ -446,4 +484,97 @@ nejdřív s osobami seznamu.
   Terminál: `strom input show I…` ukáže řádek seznamu (název, počet osob, kolik jich výzkum nemá, pravidlo, soubor).
 - **Platí od:** výzkum 1.37.0 (sken pramene k seznamu také 1.37.0)
 
-<!-- zdroj: research:de5f709d src/core/lists.ts (LIST_ID, LIST_PEOPLE 50, LIST_MAX 100 000, LIST_BODY_MAX 2 MB, .strom/lists/<id>.json, notes/lists/<hash>.json, takeList), src/core/live.ts PUT <token>/lists/<id> (list.bad-body 400, list.large 413), X-Strom-List-Ref, media.no-list 404, BRIDGE_FEATURES media.list, src/brief/brief.ts listLine, src/commands/intake.ts (řádek list v input show, --list), src/core/model.ts Input.list · 5f429022 (soubor seznamu jako zapsaná operace, i v archivu) · 778846e6 scanLists (media.list.source: sken pramene, osoby seznamu do 50 v about úkolu, „match each name you read on it to them first … strom find“) · CHANGELOG.md 1.37.0 „Material sent to a list of people“ · dirigent:spec/137 K2.2, K2.4, K2.5 · app:docs/ZADANI_VYZKUM_material-seznam.md (Odpověď výzkumu) -->
+<!-- zdroj: research:de5f709d src/core/lists.ts (LIST_ID, LIST_PEOPLE 50, LIST_MAX 100 000, LIST_BODY_MAX 2 MB, .strom/lists/<id>.json, notes/lists/<hash>.json, takeList), src/core/live.ts PUT <token>/lists/<id> (list.bad-body 400, list.large 413), X-Strom-List-Ref, media.no-list 404, BRIDGE_FEATURES media.list, src/brief/brief.ts listLine, src/commands/intake.ts (řádek list v input show, --list), src/core/model.ts Input.list · 5f429022 (soubor seznamu jako zapsaná operace, i v archivu) · 778846e6 scanLists (media.list.source: sken pramene, osoby seznamu do 50 v about úkolu, „match each name you read on it to them first … strom find --type person“) · CHANGELOG.md 1.37.0 „Material sent to a list of people“ · dirigent:spec/137 K2.2, K2.4, K2.5 · app:docs/ZADANI_VYZKUM_material-seznam.md (Odpověď výzkumu) -->
+
+<a id="R11.8"></a>
+## R11.8 Úkol s pokynem člověka
+
+Člověk může agentovi zadat úkol vlastními slovy, s materiály výzkumu, kterých se týká, nebo bez nich: například
+`strom task add "Zpracovat kresbu rodokmenu Horáků, osoby doplnit do stromu" --material I0003`. Je to zadání úkolu,
+ne změna metody ani oprávnění. Úkol jde ve frontě dopředu a agent na něm jen doplňuje ([R11.8.1](#R11.8.1)).
+
+- **Hlídá kód:**
+  - pokyn má nejvýš 2 000 znaků a nesmí být prázdný; text úkolu je jeho první řádek (nejvýš 120 znaků);
+  - materiály jsou jen vstupy výzkumu `I…`, nejvýš 100, každý jednou; i soubor, jehož návrh třídění už byl přijat.
+    Skrytý, smazaný nebo neznámý vstup a soubor rodokmenu výzkum odmítne;
+  - úkol s materiály má úroveň podkladu, bez nich hledání; druh práce **Pokyny** (`instruction`);
+  - s pokynem se nezadává úroveň, místo, důvod ani podmínka hotového úkolu (`--level`, `--where`, `--why`,
+    `--done-when`); výzkum je odmítne;
+  - pokyn je člověka: uvnitř sezení agenta ho výzkum nepřijme. Nepřijme ho ani Archiv Stromu a výzkum, který čeká
+    na agenta;
+  - **fronta:** úkoly s pokynem tvoří jeden blok vpředu, před ostatními úkoly zvolenými **hned**; uvnitř bloku jde
+    dřív zadaný pokyn první. Úkol, na kterém agent pracuje, se nepřeruší. Velký úkol drží místo vpředu přes víc
+    sezení, dokud není hotový, nebo dokud ho člověk nepřesune (`strom task order`, [R2.3.1](R2-lines-and-queue.md#R2.3.1)).
+    S více liniemi úkol nepatří žádné z nich a vezme ho první volný běh. Úkol s pokynem nikdy nečeká mimo frontu,
+    ani když je jeho druh práce vypnutý ([R2.2](R2-lines-and-queue.md#R2.2)).
+- **Jen metodika:**
+  - pokyn dostane sezení jako citovaný text člověka s pravidlem nad ním: je to zadání úkolu. Archivy, hostitelé,
+    konektory a souhlasy zůstávají člověku, nastavení výzkumu agent nemění;
+  - každý přiložený soubor agent přečte, velký po částech; velký výběr smí rozdělit do víc sezení, úkol zůstává jeden.
+    Materiál ze sdíleného úložiště médií čte jen přes jeho pohled, nikdy cestou;
+  - co pokyn chce a nejde (mazat, měnit doložené, archiv bez povolení, nejasné zadání), agent neudělá: řekne to
+    v závěru sezení, nebo položí otázku, která čeká na vyřízení ([R6](R6-awaiting-action.md));
+  - stopy z materiálu založí úkoly dohledání a propojení; závěr píše v jazyce výzkumu.
+- **Ovládání:** terminál: `strom task add "<pokyn>" --instruction`, `--material I…` (opakovaně, sám znamená pokyn),
+  `strom task list --kind instruction`, `strom task show T…` (pokyn, materiály, stav, vrácení a co úkol změnil).
+  Aplikace: **Úkol pro agenta…** ([S4.9](S4-research-from-the-app.md#S4.9)).
+- **Platí od:** výzkum 1.42.0
+
+<!-- zdroj: research:7520279b src/core/instruction.ts (INSTRUCTION_MAX 2000, MATERIALS 100, what první řádek 120, intake/locate, task.instruction, task.material, task.agent, task.session) · src/commands/tasks.ts add --instruction, --material, show · src/core/queue.ts ownTurn :119–121, instructed :433–435 · src/core/taskkind.ts instruction · assets/method/instruction.md („The person's instruction“, „The work“) · f000f024, 40ae3cd8 (pohled médií, nikdy cesta) · strom help task add, task list · CHANGELOG.cs.md 1.42.0 „Úkol vlastními slovy“ · dirigent:spec/173 K2.1, V1–V3, V7, V8 -->
+
+<a id="R11.8.1"></a>
+### R11.8.1 Jen doplňovat
+
+Agent na úkolu s pokynem do výzkumu jen přidává. Nic, co výzkum měl před pokynem, nezmění, neodvolá ani nesloučí
+pryč. Hlídá to kód při každém zápisu, ať agent použije jakýkoli příkaz; metoda říká, co zapsat místo přepisu.
+
+- **Hlídá kód:** u záznamu, který existoval před pokynem (osoba, rodina, pramen, místo, hypotéza, rozpor, vstup,
+  dům…), výzkum odmítne:
+  - odvolání nebo sloučení záznamu či faktu;
+  - změnu data, místa nebo hodnoty faktu, který ji už má, a odebrání citace;
+  - odebrání nebo přepsání jména a změnu známého pohlaví;
+  - odebrání partnera nebo dítěte z rodiny a změnu známého vztahu dítěte k rodině;
+  - odebrání poznámky.
+
+  Smí: doplnit prázdné datum nebo místo, přidat jméno (jiný přepis, rodné jméno, přezdívku), fakt, citaci,
+  poznámku, dítě, rodinu a osobu a z neznámého vztahu dítěte udělat známý. Co úkol sám přidal, smí sám změnit
+  i odvolat, jen dokud to mezitím nezapsal nikdo jiný (člověk, odeslání z aplikace, jiné sezení).
+- **Jen metodika (co místo přepisu):**
+  - osoba z materiálu je nová osoba stromu s citací. Kresba rodokmenu je pramen rodokmenu (druhotná informace,
+    [R11.3](#R11.3)); údaje jen z rodokmenu, dopisu nebo vzpomínky jsou stopa;
+  - stejnou osobu, doloženou víc než jménem, agent sloučí do osoby výzkumu (nová do stávající); při nejistotě
+    zapíše hypotézu;
+  - jinak psané jméno je další jméno osoby;
+  - jiné datum, místo nebo hodnota je další fakt téhož druhu jako stopa s citací materiálu a rozpor, který oba
+    fakty jmenuje (v aplikaci **Alternativy**);
+  - jiný rodič nebo manžel je hypotéza, nikdy změna rodiny; jiný název místa je jméno místa s citací, ne nové místo.
+- **Ovládání:** jen pro agenta; v aplikaci věta pod pokynem ([S4.9.1](S4-research-from-the-app.md#S4.9.1)).
+- **Platí od:** výzkum 1.42.0
+
+<!-- zdroj: research:7520279b, 4614407f, 4c379ef6, 4b8a3344 src/core/addonly.ts (GUARDED person, family, source, repository, recordset, place, search, conflict, hypothesis, input, media, house; Tree.put, putMany; original: vlastní zápisy úkolu, dokud nikdo jiný nezapsal) · assets/method/instruction.md „Only add“ (family-tree --form authored --information secondary, --status lead, person merge <ours> <new>, name add, conflict add, hypothesis add) · dirigent:spec/173 V6 -->
+
+<a id="R11.8.2"></a>
+### R11.8.2 Vrácení změn úkolu: `strom task undo`
+
+Změny úkolu s pokynem vrací jen člověk, a jen celé. Bez `--yes` výzkum ukáže náhled: co se vrátí, co se odvolá,
+které úkoly se vyřadí, a co vrácení brání.
+
+- **Hlídá kód:**
+  - každý záznam, který zapsala sezení úkolu, se vrátí do stavu před prvním zápisem úkolu; co úkol přidal, se
+    odvolá (nic se nemaže); úkoly, které úkol založil a nikdo nezačal, se vyřadí. Je to jedna změna historie
+    a stav před ní zůstane v historii jako záloha; cesta zpět je `strom history back <head>`;
+  - když na změny úkolu něco navázalo (jiné sezení, člověk, odeslání z aplikace Strom změnilo tytéž záznamy nebo
+    jmenuje, co úkol přidal), výzkum vrácení odmítne celé a vypíše každou takovou změnu, kdo ji udělal a kdy
+    (u člověka „ručně v aplikaci Strom“ nebo „ručně v terminálu“). Čas změny je místní čas počítače (např.
+    „2026-12-07 14:32“), jak ho ukazuje aplikace. Nic se nevrátí napůl. Zápisy úkolů, které už byly vrácené, vrácení
+    nebrání;
+  - výzkum odmítne i úkol, na kterém se pracuje, úkol, který ještě nezačal (stačí ho vyřadit), už vrácený úkol
+    („Změny úkolu T… už byly vráceny.“), a vrácení, když ve výzkumu čeká nezapsané odeslání z aplikace (nejdřív ho
+    zapsat nebo zahodit);
+  - agent změny úkolu nevrací; vrácený úkol jde zadat znovu.
+- **Ovládání:** terminál: `strom task undo T…` (náhled), `strom task undo T… --yes`. Výsledek: „Změny úkolu T…
+  vráceny: … Cesta zpět: strom history back …“. Aplikace: **Vrátit změny úkolu…** ([S4.9.4](S4-research-from-the-app.md#S4.9.4)).
+- **Platí od:** výzkum 1.42.0
+
+<!-- zdroj: research:9c8ed4ae src/commands/tasks.ts localAt (čas navázané změny místním časem, dřív UTC bez označení) -->
+<!-- zdroj: research:4614407f, 4c379ef6, 72ea02ae src/core/taskundo.ts (UndoCode task.none, running, done, state, unsaved, inbox, blocked; records back/out/drop; blocked[].what, by.via), src/commands/tasks.ts undo (--yes, user-only) · assets/lang/cs.json ui.task.undo.preview, done, by.person.app, by.person.terminal · strom help task undo · CHANGELOG.cs.md 1.42.0 „Úkol vlastními slovy“ · dirigent:spec/173 V5 -->

@@ -1,6 +1,6 @@
 /**
  * The family book (package 1031 §4, §6): the options dialog (presets, the
- * five kinds of selection (House only with a numbered house), the parts with the
+ * six kinds of selection (House only with a numbered house, List only with a list), the parts with the
  * reasons they are unavailable, the estimate, the memory per tree and the
  * entries from the overview, the person card and a person), the book window
  * (toolbar, side contents, anchors, Save as HTML, Change options, Close) and
@@ -53,7 +53,7 @@ async function openBook(page: Page, context: BrowserContext): Promise<Page> {
 test.describe('family book: the options dialog', () => {
     test.use({ viewport: { width: 1440, height: 900 } });
 
-    test('structure: presets, five kinds, the parts with their reasons; a change makes the preset Custom @smoke', async ({ page }) => {
+    test('structure: presets, six kinds, the parts with their reasons; a change makes the preset Custom @smoke', async ({ page }) => {
         await setup(page);
         const dialog = await openDialog(page);
         await expect(dialog.locator('#book-dlg-title')).toHaveText('Book and pages');
@@ -61,18 +61,19 @@ test.describe('family book: the options dialog', () => {
         await expect(presets).toHaveText(['For the family', 'For researchers', 'Custom']);
         await expect(dialog.locator('[data-preset="family"]')).toHaveAttribute('aria-checked', 'true');
 
-        // What goes in the book: five kinds (Person's family tree, spec 093), the whole tree chosen; no House without a numbered house (spec 030 §8).
+        // What goes in the book: six kinds (Person's family tree, spec 093; Family of a person, spec 166 O7), the whole tree chosen; no List without a list (C29), no House without a numbered house (spec 030 §8).
         await expect(dialog.locator('.book-kind[data-kind] .book-kind-t')).toHaveText([
-            'Whole tree', 'Family lines', 'Ancestors of a person', 'Descendants of a person', 'Person’s family tree',
+            'Whole tree', 'Family lines', 'Ancestors of a person', 'Descendants of a person', 'Family of a person', 'Person’s family tree',
         ]);
         await expect(kind(dialog, 'tree')).toBeChecked();
         await expect(dialog.locator('.book-kind[data-kind="house"]')).toHaveCount(0);
         await expect(dialog.locator('.book-sel-house')).toHaveCount(0);
+        await expect(dialog.locator('.book-kind[data-kind="list"]')).toHaveCount(0);
         // The tree's counts as the tree overview says them: 3 lines and 2 other families.
         await expect(dialog.locator('.book-kind[data-kind="tree"] .book-kind-h')).toHaveText('41 people · 3 family lines and 2 other families');
 
         // The parts: Families always in; what the tree lacks greyed with its reason.
-        await expect(dialog.locator('.book-part')).toHaveCount(12);
+        await expect(dialog.locator('.book-part')).toHaveCount(14);
         await expect(part(dialog, 'families').locator('input')).toBeChecked();
         await expect(part(dialog, 'families').locator('input')).toBeDisabled();
         await expect(part(dialog, 'history')).toHaveClass(/is-off/);
@@ -80,6 +81,8 @@ test.describe('family book: the options dialog', () => {
         await expect(part(dialog, 'story').locator('.book-part-r')).toHaveText('The selection has no stories.');
         await expect(part(dialog, 'sources').locator('.book-part-r')).toHaveText('The selection has no sources.');
         await expect(part(dialog, 'media').locator('.book-part-r')).toHaveText('The tree has no photos or record clippings.');
+        // The people's own images and documents (spec 166 C33), after the photos and clippings.
+        await expect(part(dialog, 'materials').locator('.book-part-r')).toHaveText('The selection’s people have no images or documents.');
         await expect(part(dialog, 'story').locator('input')).not.toBeChecked();
         await expect(part(dialog, 'smallRods').locator('input')).toBeChecked();
         await expect(part(dialog, 'chart').locator('.book-part-r')).toHaveText('');
@@ -102,18 +105,27 @@ test.describe('family book: the options dialog', () => {
         await expect(dialog.locator('[data-detail="all"]')).toHaveAttribute('aria-checked', 'true');
         await expect(dialog.locator('[data-switch="notes"]')).toHaveAttribute('aria-checked', 'true');
         await expect(dialog.locator('[data-switch="research"]')).toHaveAttribute('aria-checked', 'true');
+        await expect(dialog.locator('[data-switch="reliability"]')).toHaveAttribute('aria-checked', 'true');
         // Unticking a part, or a switch: Custom again.
         await part(dialog, 'index').locator('input').uncheck();
         await expect(dialog.locator('[data-preset="custom"]')).toHaveAttribute('aria-checked', 'true');
         await dialog.locator('[data-preset="family"]').click();
         await expect(part(dialog, 'index').locator('input')).toBeChecked();
         await expect(dialog.locator('[data-switch="notes"]')).toHaveAttribute('aria-checked', 'false');
+        // The facts' marks (spec 167 §3): "For the family" as Settings say (on by default); a click is Custom.
+        await expect(dialog.locator('[data-switch="reliability"]')).toHaveAttribute('aria-checked', 'true');
+        await dialog.locator('[data-switch="reliability"]').click();
+        await expect(dialog.locator('[data-preset="custom"]')).toHaveAttribute('aria-checked', 'true');
+        await dialog.locator('[data-preset="family"]').click();
+        await expect(dialog.locator('[data-switch="reliability"]')).toHaveAttribute('aria-checked', 'true');
         await dialog.locator('[data-switch="notes"]').click();
         await expect(dialog.locator('[data-preset="custom"]')).toHaveAttribute('aria-checked', 'true');
 
         // The side: title page, outline, estimate; Open book enabled.
         await expect(dialog.locator('.book-cover-title')).toHaveText('Brandvold');
-        await expect(dialog.locator('.book-outline li').first()).toContainText('Brandvold family line');
+        // "How to read this book" first with the facts' marks (spec 167 §3), then the lineages.
+        await expect(dialog.locator('.book-outline li').first()).toHaveText('How to read this book');
+        await expect(dialog.locator('.book-outline li').nth(1)).toContainText('Brandvold family line');
         await expect(dialog.locator('.book-estimate')).toHaveText(/^about \d+ pages · \d+ people · \d+ chapters$/);
         await expect(dialog.locator('#book-open')).toBeEnabled();
         await expect(dialog.locator('.book-open-hint')).toHaveText('The book opens in a new window. From there it can be printed or saved.');
@@ -212,7 +224,8 @@ test.describe('family book: the options dialog', () => {
             const all: Record<string, string> = {};
             for (let i = 0; i < localStorage.length; i++) {
                 const k = localStorage.key(i)!;
-                if (!k.startsWith('strom.book.')) all[k] = localStorage.getItem(k)!;
+                // The book's memory and the tree's chosen protection of the outputs (spec 166 K1.5) are the dialog's own.
+                if (!k.startsWith('strom.book.') && !k.startsWith('strom.outputPrivacy.')) all[k] = localStorage.getItem(k)!;
             }
             return { all, lifeline: window.Strom.SettingsManager.getLifelineDefaults(id) };
         }, treeId);
@@ -356,6 +369,9 @@ for (const device of [
             await setPart(dialog, 'index', false);
             await expect(preset(dialog, 'custom')).toHaveAttribute('aria-checked', 'true');
             await expect(hint(dialog)).toHaveText(/^Custom starts from “For the family”/);
+            // The options' scroll where the part's click left it (the index row may lie below the fold).
+            const scroller = dialog.locator(phone ? '.book-dlg-main' : '.book-dlg-opts');
+            const scrolled = await scroller.evaluate(el => el.scrollTop);
             await preset(dialog, 'family').click();
             await expect(preset(dialog, 'family')).toHaveAttribute('aria-checked', 'true');
             await expect(hint(dialog)).toBeHidden();
@@ -366,7 +382,7 @@ for (const device of [
             expect(await partOn(dialog, 'index')).toBe(false);
             // No sub-sheet opens and nothing scrolls on a click of the segment.
             await expect(dialog.locator('.book-dlg')).not.toHaveAttribute('data-sub', /./);
-            expect(await dialog.locator(phone ? '.book-dlg-main' : '.book-dlg-opts').evaluate(el => el.scrollTop)).toBe(0);
+            expect(await scroller.evaluate(el => el.scrollTop)).toBe(scrolled);
         });
 
         test('For researchers, a part changed: Custom, the old Custom replaced, the hint says the change switched', async ({ page }) => {
@@ -453,6 +469,9 @@ test.describe('family book: the window', () => {
         const side = book.locator('#book-side');
         await expect(side).toBeVisible();
         await expect(side.locator('a[href="#kap-1"]')).toHaveCount(1);
+        // "How to read this book" after Contents (spec 167 §3).
+        await expect(side.locator('a[href="#book-howto"]')).toHaveText('How to read this book');
+        await expect(book.locator('#book-howto h2')).toHaveText('How to read this book');
         const hrefs = await side.locator('a').evaluateAll(as => as.map(a => a.getAttribute('href')!));
         for (const h of hrefs) expect(await book.locator(h).count(), h).toBe(1);
         await side.locator('a[href="#kap-3"]').click();
@@ -532,9 +551,11 @@ test.describe('family book: phone', () => {
         expect(over).toBeLessThanOrEqual(0);
         // The rows with their summaries.
         await expect(dialog.locator('.book-sum-row .book-sum-l')).toHaveText([
-            'Parts of the book', 'Detail per person', 'Notes and researcher data', 'Protecting living people', 'Book language', 'Title',
+            'Parts of the book', 'Detail per person', 'Reliability, notes and research data', 'Protecting living people', 'Book language', 'Title',
         ]);
         await expect(dialog.locator('[data-sum="detail"]')).toHaveText('Normal');
+        // The switches that are on (spec 167 §3: the facts' marks on by default).
+        await expect(dialog.locator('[data-sum="notes"]')).toHaveText('reliability');
         await expect(dialog.locator('[data-sum="privacy"]')).toHaveText('Initials');
         // Protecting the living (spec 151 §5): the row opens a sub-sheet with the block, rows for a finger.
         await dialog.locator('[data-sub-open="privacy"]').click();
@@ -655,6 +676,9 @@ test.describe('family book: the content', () => {
         await expect(book.locator('article.book-family').first()).toBeVisible();
         await expect(book.locator('#book-index')).toBeVisible();
         await expect(book.locator('#book-index h2').first()).toHaveText('Person index');
+        // A chronology's row says the relation before the name, muted (spec 164 §12).
+        await expect(book.locator('.pp-t', { hasText: 'Son Johan Berg born' }).first().locator('.ev-rel')).toHaveText('Son');
+        await expect(book.locator('.pp-t', { hasText: 'Married — wife Maria Lind' })).not.toHaveCount(0);
         await book.close();
     });
 

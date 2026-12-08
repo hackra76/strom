@@ -1196,18 +1196,37 @@ export interface ResearchConflictValue {
     /** The sex as a machine value (GEDCOM 3 _STROM_RAW), SEX conflicts only: the value itself is in the research's words. */
     raw?: 'M' | 'F' | 'U';
     /**
+     * The claim as the research wrote it (its 2 VAL), only when shown otherwise (a batch's label in front, dropped):
+     * what a decision of a conflict of the sources says it saw (spec 177, `was`).
+     */
+    asWritten?: string;
+    /** Sources the claim names that are not in the file (their research numbers, S…; spec 177 §5). */
+    missingSourceIds?: string[];
+    /**
      * Sources it stood on that the person deleted in the research (GEDCOM
      * 3 _STROM_RETRACTED S0042, in place of its 3 SOUR; spec 117 §8): the
      * value stays shown, its source as retracted.
      */
     retracted?: string[];
+    /**
+     * A child's parents on this side (FAMC, spec 174 U4: GEDCOM 3 _STROM_FAM
+     * @F…@ and 3 _STROM_PARENT @P…@ under the side): the family by the
+     * research's id ("F0003"; none: a pair the research would make anew) and
+     * the parents by their research numbers ("P0012"; a parent not in the
+     * file is not named — an unknown one).
+     */
+    parents?: { family?: string; persons: string[] };
+    /** What this side does to the person (PERSON, GEDCOM 3 _STROM_EFFECT): keeps them in the tree, or removes them. */
+    effect?: 'keep' | 'remove';
+    /** The removing side's earlier send that removed the person (PERSON, GEDCOM 3 _STROM_SENT, "I0042"). */
+    sent?: string;
 }
 
 /** Sources that disagree about one fact. */
 export interface ResearchConflict {
     /** The research's id ("X0007"). */
     id: string;
-    /** The fact: a GEDCOM event tag (BIRT, DEAT, CHR …), NAME, a title of the name (NPFX before it, NSFX after it) or SEX; EVEN when the research does not know which. */
+    /** The fact: a GEDCOM event tag (BIRT, DEAT, CHR …), NAME, a title of the name (NPFX before it, NSFX after it), SEX, a child's parents (FAMC) or a person removed on one side (PERSON); EVEN when the research does not know which. */
     fact: string;
     /** The question in words ("Year of Jan's birth"). */
     title?: string;
@@ -1216,6 +1235,12 @@ export interface ResearchConflict {
     values: ResearchConflictValue[];
     /** The decision in words ("1865 (S0001)"), decided only. */
     decision?: ResearchConflictValue;
+    /**
+     * Why, by whom and when it was decided (spec 177; GEDCOM 3 _STROM_WHY, 3 _BY, 3 _AT, 3 _STROM_DEVICE under
+     * 2 DECI), decided only, as far as the research wrote it: the reason in the decider's words, `by` the
+     * research's word (user | agent | app …), `at` an ISO day, `device` the name of the device it was decided on.
+     */
+    decided?: { why?: string; by?: string; at?: string; device?: string };
     /**
      * Made by an edit in the app and decidable by a side — keep the app's
      * value or take the research's (GEDCOM 2 _STROM_TAKE Y; `take: true` in
@@ -1231,6 +1256,8 @@ export interface ResearchConflict {
      * "to review". Open or decided alike; its state stays (spec 117 §8).
      */
     review?: string;
+    /** The child a conflict of its parents (FAMC) is about, by its research number (GEDCOM 2 _STROM_CHILD @P…@). */
+    child?: string;
 }
 
 /** A question the research works with ("Father: Václav, or Jan?"). */
@@ -1763,6 +1790,9 @@ export type RulePeriod = { hours: 24 } | { days: number } | { since: string };
 /** A generation count or 'all'. */
 export type RuleDepth = number | 'all';
 
+/** A circle of kinship of "Family of a person" (spec 164 §1): 1 … 4 or every blood relative. */
+export type RuleRing = 1 | 2 | 3 | 4 | 'all';
+
 /** What `has` asks about (spec 136 §3.2). `conflict` and `openTask` are about a research tree. */
 export type RuleHasWhat =
     | 'birthDate' | 'birthPlace' | 'deathDate' | 'deathPlace' | 'photo' | 'source'
@@ -1778,7 +1808,9 @@ export type RuleNearEvent = 'birth' | 'death' | 'marriage' | 'residence';
  * - family: a person's family by axes (§4): `up` generations through both
  *   parents or the father's / mother's side only, `down` generations, sideways
  *   the direct line, siblings or cousins (`cousins` = degree, 1 = first
- *   cousins), and spouses (none, spouses, spouses' families).
+ *   cousins), and spouses (none, spouses, spouses' families). With `ring`
+ *   (spec 164 O1) the circle of kinship decides and the axes are only its
+ *   approximation for an app that does not know circles (data version unchanged).
  * - ancestors / descendants: as the one-condition rule (`generations` absent = all).
  * - rod: family lines (rody) by id; line: a research line.
  * - list: the people of another list.
@@ -1797,6 +1829,7 @@ export interface RuleParamsMap {
         up: RuleDepth; via: 'both' | 'father' | 'mother'; down: RuleDepth;
         width: 'line' | 'siblings' | 'cousins'; cousins?: RuleDepth;
         spouses: 'none' | 'spouses' | 'families';
+        ring?: RuleRing;
     };
     ancestors: { personId: PersonId; personName: string; generations?: number };
     descendants: { personId: PersonId; personName: string; generations?: number };
@@ -1857,6 +1890,20 @@ export interface LineageOverrides {
      * with the children (used to move a lineage's founder down the line).
      */
     notCarriers?: string[];
+}
+
+/** A list or a view deleted here (spec 168 U3): its id and when it was deleted (ISO time). */
+export interface DeletedItemMark {
+    id: string;
+    at: string;
+}
+
+/** Which of the app's own records a GEDCOM file says it carries whole (its header marks, spec 168 U3). */
+export interface AppRecordsIn {
+    lists?: true;
+    views?: true;
+    crops?: true;
+    notErrs?: true;
 }
 
 /**
@@ -1923,11 +1970,14 @@ export interface PlaceGeo {
     /** How many towns of that name the geocoder offered, only when more than one (the nearest was taken). */
     townChoices?: number;
     /**
-     * Who put the place there (spec 034): 'hand' = picked or placed by hand,
-     * 'map' = taken from the geocoder in bulk. Absent on locations written by
-     * older builds — read as 'map', which cannot be told apart anymore.
+     * Who put the place there (spec 034): 'hand' = placed by hand under the
+     * map's cross, 'pick' = a result of the map's search picked by a person,
+     * 'map' = taken from the geocoder by the app itself. Absent on locations
+     * written by older builds — read as "source unknown" (bulk look-ups write
+     * 'map' since spec 034). Builds before 'pick' drop it on load (read as
+     * no source); locations an older build picked stay 'hand'.
      */
-    origin?: 'hand' | 'map';
+    origin?: 'hand' | 'map' | 'pick';
     /** When the location was written (ISO date). */
     at?: string;
     /**
@@ -1935,6 +1985,14 @@ export interface PlaceGeo {
      * "Keep": the check stays silent while the location is the same.
      */
     keptAt?: string;
+}
+
+/** A place the map's search did not find (StromData.placesMissed). */
+export interface PlaceMissed {
+    /** When (ISO date). */
+    at: string;
+    /** The names tried, when another than the place's own. */
+    q?: string[];
 }
 
 /** A name of a research place record, with the language and years it was used in. */
@@ -2172,6 +2230,12 @@ export interface StromData {
      * finds the place under them and a fact written so again joins the place.
      */
     placeAliases?: Record<string, string[]>;
+    /**
+     * Places the map's search did not find, keyed by placeKey(): the day
+     * (ISO date) and the names tried. The tree's own bookkeeping, never sent
+     * to the research; gone when the place gets a location or a new name.
+     */
+    placesMissed?: Record<string, PlaceMissed>;
 
     /**
      * Surnames that mean the same family, written down once for the whole tree:
@@ -2228,6 +2292,21 @@ export interface StromData {
     personLists?: PersonList[];
     /** Ready-made lists deleted here: never made again (spec 084 Q3). */
     personListsDropped?: 'added30'[];
+    /**
+     * Lists deleted here (spec 168 U3, O5): the id and the time of the
+     * deletion, sent as `_STROM_LIST` with `_DEL Y` until the research's
+     * `tree.ged` gives the deletion back (src/ged-lists.ts). Absent = none.
+     */
+    personListsDeleted?: DeletedItemMark[];
+    /** Saved views of the Table deleted here, the same way as personListsDeleted (`_STROM_VIEW`). */
+    tableViewsDeleted?: DeletedItemMark[];
+    /**
+     * What a GEDCOM file read just now said of the app's own records (its
+     * header marks `_STROM_LISTS`, `_STROM_VIEWS`, `_STROM_CROPS`,
+     * `_STROM_NOTERRS`; spec 168 U3): set by convertToStrom for the merge of a
+     * research's version (src/ged-lists.ts). Never stored: migrateData drops it.
+     */
+    appRecordsIn?: AppRecordsIn;
 
     /**
      * When Strom Research wrote what the people's `research` says (GEDCOM
@@ -2387,6 +2466,8 @@ export type CardDensity = 'compact' | 'normal' | 'detailed' | 'register' | 'cust
 export type CardPhotoSize = 'small' | 'medium' | 'large';
 /** The photo's (and the initials') shape on the card. */
 export type CardPhotoShape = 'circle' | 'rounded';
+/** Where the photo stands on the card (spec 176 K2.2): beside the name (as it always was) or above it (a narrower, taller card). */
+export type CardPhotoPlace = 'beside' | 'above';
 
 /**
  * Spacing of the tree view (Settings → Person card → Spacing): the normal
@@ -2499,10 +2580,49 @@ export interface EmbeddedDataEnvelope {
      */
     view?: { cardDensity: CardDensity; cardFields?: import('./card-fields.js').CardFieldSettings };
     /**
+     * The photo on the card as the author's app drew it (spec 176 K2.3: shown
+     * or not, size, shape, place), written by an HTML export when the author
+     * chose one; taken only when the reader never chose. Absent: the reader's.
+     */
+    cardPhoto?: { size?: CardPhotoSize; shape?: CardPhotoShape; show?: boolean; place?: CardPhotoPlace };
+    /**
      * The file opens in view mode (spec 153 §7): always in a gift's app,
      * by choice in an HTML export. Absent (older files): as before.
      */
     viewMode?: true;
+    /**
+     * How the author's app showed names when the file was written (spec 166
+     * C23): Settings → Surname display and Show titles. The file's tree shows
+     * its names so by default, as the book and the poster do; a later choice
+     * in the reader's Settings wins (TreeMetadata.authorNames). Absent (older
+     * files): the reader's Settings.
+     */
+    names?: TreeNameDisplay;
+    /**
+     * Each fact's reliability goes with the file (spec 167 §4: Export › HTML's "Fact reliability", the gift):
+     * the file's tree shows its marks while it is read from the file, whatever the reader's Settings say.
+     * `researchTree`: the author's tree was a research's (its facts marked by the research's origin). Absent
+     * (an older file, or the choice off, whose data carry no reliability): as the reader's Settings say.
+     */
+    reliability?: EmbeddedReliability;
+}
+
+/** The envelope's reliability (EmbeddedDataEnvelope.reliability). */
+export interface EmbeddedReliability {
+    researchTree: boolean;
+    /**
+     * The living the file protects though its data name them (a gift's app: the living shown by the others'
+     * mode, spec 167 §4): their facts and the couples with one carry no mark in the file (cards, bubbles,
+     * pages). Absent: none listed (a file with `privacy` shields its living by that). Also a couple's own id:
+     * a couple whose sources the gift took though neither partner's (the deceased's sources off).
+     */
+    shielded?: (PersonId | PartnershipId)[];
+}
+
+/** A tree's own default of how names show (spec 166 C23): what the author's file carried; a field absent is Settings'. */
+export interface TreeNameDisplay {
+    surnameDisplay?: SurnameDisplay;
+    titlesShown?: boolean;
 }
 
 /** Reference to encrypted data type (actual type in crypto.ts) */
@@ -2592,10 +2712,14 @@ export interface AppSettings {
     historyKindLocal?: boolean;   // default: true - the card's timeline shows findings from the research's sources
     historyStripClosed?: boolean;  // default: false - the card's "history not searched yet" line was closed (spec 020 K1.6)
     historyPlacesSort?: 'persons' | 'alpha';  // default: 'persons' - History of places → Places: all places by people or alphabetically
+    historyPlacesFilter?: 'all' | 'none' | 'planned' | 'done';  // default: 'all' - History of places → Places: by the place's own history (spec 171 §6)
     placesSort?: 'state' | 'name' | 'people';  // default: 'state' - Places dialog order (a stored 'unplaced' reads as 'state')
     cardDensity?: CardDensity;  // default: 'normal' - how much detail a card shows
-    /** Settings → Person card → Photo on the card (spec 096); absent = small + circle (the card as before). This device only. */
-    cardPhoto?: { size?: CardPhotoSize; shape?: CardPhotoShape };
+    /**
+     * Settings → Person card → Photo on the card (spec 096, spec 176 K2): absent = small + circle, shown, beside the
+     * name (the card as before); `show` false: no photo on any card; `place` 'above': the photo above the name. This device only.
+     */
+    cardPhoto?: { size?: CardPhotoSize; shape?: CardPhotoShape; show?: boolean; place?: CardPhotoPlace };
     exportScope?: 'tree' | 'view' | 'list' | 'person';  // default: 'tree' - the export dialog's whole tree / current view / list of people / person's family tree switch
     exportListId?: string;  // the list of the export dialog's list scope (spec 084 §12)
     treeSpacing?: TreeSpacing;  // default: 'normal' - gaps between cards and generations in the tree view
@@ -2622,6 +2746,7 @@ export interface AppSettings {
     importImages?: boolean;          // default: true - imports bring photos, attachments and source excerpts
     outputWebPhotos?: boolean | 'embed'; // default (undefined, 'embed'): saved outputs (house page file, book, family pages, gift) put the houses' and towns' web pictures in the file (1129); true: they load from the web when opened (spec 145 T8); false: link only
     outputHouseLocation?: boolean;   // default: true - outputs (house page file, book, family pages, gift, HTML export) show the houses' locations and maps (spec 145 T10); false: left out
+    outputReliability?: boolean;     // default: true - outputs (person page file, book, family pages, saved HTML, gift) show the reliability marks at the facts (spec 167 §4); false: none
     outputPrivacy?: import('./privacy.js').PrivacyMode; // default: 'initials' - the protection of the living the outputs leaving the tree start with (spec 151 K1.3)
     recentSourceIds?: Record<string, string[]>;  // per tree id: last cited sources, newest first (source picker)
     mergeRules?: Record<string, SavedMergeRule>;  // per program (mergeRuleKey): the import guide's saved scope and rule (spec 134 K10.4)
@@ -2712,6 +2837,13 @@ export interface TreeMetadata {
      * it was read in this window.
      */
     dataVersion?: number;
+    /**
+     * How names show in this tree by default (spec 166 C23): the author's
+     * Surname display and Show titles a saved HTML file carried. Only a tree
+     * from someone else's file; each field goes when the person chooses it in
+     * Settings (the later choice wins). Absent: Settings.
+     */
+    authorNames?: TreeNameDisplay;
     /** Collaboration: exportId of the file this tree was saved from. */
     receivedExportId?: string;
     /** Collaboration: sender name of the file this tree was saved from. */
@@ -2816,9 +2948,14 @@ export interface TreeMetadata {
     /** The last choice of "Save as HTML" on a person page (spec 025): content groups and privacy. */
     personPageExport?: {
         groups: import('./person-page.js').PersonPageGroups;
-        privacy: import('./privacy.js').PrivacyMode;
+        /** Missing: none remembered (a page without living people offers no choice and remembers none, spec 151 N11). */
+        privacy?: import('./privacy.js').PrivacyMode;
+        /** The mode was chosen with living people on the page (since 3.36); missing on an older entry (rememberedPersonPagePrivacy). */
+        privacyChosen?: boolean;
         /** The contents "On this page" in the file (missing = on). */
         toc?: boolean;
+        /** "Fact reliability" (spec 167 §2): the facts' marks and their key in the file; missing: the Settings' default for outputs. */
+        reliability?: boolean;
     };
 }
 

@@ -54,6 +54,7 @@ import {
 } from './overview-window-states.js';
 import type { DirectionFormOptions } from './direction-form-ui.js';
 import type { WaitingAnswerOutcome } from './waiting-answer-form.js';
+import type { WaitingCheck } from '../research-waiting-write.js';
 import type { RowNote } from './waiting-row-notes.js';
 import type { RowBusyView } from './row-busy.js';
 import { taskOrderOutcomeOf, type TaskOrderOutcome, type TaskOrderWrite } from './research-offline-ui.js';
@@ -64,6 +65,7 @@ import {
 import { overviewSectionKey, type OverviewSectionKey } from '../windows/window-role.js';
 import { overviewSectionLabel } from './live-section-edit.js';
 import { noteSectionMoved } from './live-section-edit-ui.js';
+import { parseAgentTask, type AgentTask } from '../agent-task-bridge.js';
 
 /** How the window reaches the main window (the satellite client, or a test's double). */
 /** Longest a file written by the main window is waited for (at least; a big file longer, as its write). */
@@ -191,6 +193,11 @@ export interface OverviewWindowView {
     /** What the window shows now (the overview, loading, no research; the main window closed). */
     screen(): OverviewWindowScreen;
     stop(): void;
+}
+
+/** The tasks for the agent of the main window's snapshot, each read again (a record that is no task: left out). */
+function windowAgentTasks(raw: unknown[] | undefined): AgentTask[] {
+    return (Array.isArray(raw) ? raw : []).map(parseAgentTask).filter((t): t is AgentTask => t !== null);
 }
 
 /**
@@ -383,6 +390,9 @@ export function overviewWindowOverrides(port: OverviewWindowPort, read: () => Ov
             }
             return out;
         },
+        // A check of a site (spec 175 K1.3): this window asks no bridge, so it cannot pair; paired in the main window
+        // (or a device), the main window sends it.
+        waitingCheckCanPair(): boolean { return false; },
         taskOrderBusy(id: string): boolean { return extras().taskOrder.busy.includes(id); },
         // The row's state as the main window has it (§4: the spinner past 120 ms there).
         taskOrderView(id: string): RowBusyView | null {
@@ -393,8 +403,8 @@ export function overviewWindowOverrides(port: OverviewWindowPort, read: () => Ov
         },
         taskOrderRetry(): (() => void) | null { return null; },
         taskOrderProblem(id: string): string { return extras().taskOrder.problems[id] ?? ''; },
-        async sendWaitingAnswer(_s: LiveSession, w: LiveWaiting, text: string): Promise<WaitingAnswerOutcome> {
-            const r = await port.ask('waiting-answer', { itemId: w.id, text }, OVERVIEW_ANSWER_WAIT_MS);
+        async sendWaitingAnswer(_s: LiveSession, w: LiveWaiting, text: string, _expect?: string, check?: WaitingCheck): Promise<WaitingAnswerOutcome> {
+            const r = await port.ask('waiting-answer', { itemId: w.id, text, ...(check ? { check } : {}) }, OVERVIEW_ANSWER_WAIT_MS);
             return (typeof r === 'string' ? r : 'fail') as WaitingAnswerOutcome;
         },
         // A file of a book's inbox set aside: written by the main window (its toast); answered or gone, the item goes here at once.
@@ -523,6 +533,31 @@ export function overviewWindowOverrides(port: OverviewWindowPort, read: () => Ov
         },
         acceptHypothesisProposals(ids: readonly string[]): void { run('hypotheses-accept', { ids: [...ids] }); },
         answerResearchTask(w: LiveWaiting): void { run('answer-task', { itemId: w.id }); },
+        // A transcript the agent proposed (spec 175 K2.1): this window has no tree; the main window opens the source.
+        waitingProposalButton(s: LiveSession | null, w: LiveWaiting, cls: string): HTMLButtonElement | null {
+            if (!w.proposalSource || !s || s.ended) return null;
+            const T = strings.live.waitingTask;
+            const btn = document.createElement('button');
+            btn.className = cls;
+            btn.type = 'button';
+            btn.textContent = T.proposalOpen;
+            btn.dataset.action = 'proposal';
+            btn.title = T.proposalOpenHint(w.proposalSource);
+            btn.onclick = () => run('waiting-proposal', { itemId: w.id });
+            return btn;
+        },
+        // A task for the agent (spec 173 U4 §9): the main window's gates and the tasks it knows; given and shown there.
+        agentTaskGate() { return extras().agentTask?.gate ?? null; },
+        agentTaskUndoGate() { return extras().agentTask?.undo ?? null; },
+        agentTaskReadOn(): boolean { return extras().agentTask?.read === true; },
+        agentTasksCached(): AgentTask[] { return windowAgentTasks(extras().agentTask?.tasks); },
+        async agentTasksKnown(): Promise<AgentTask[] | null> {
+            const t = extras().agentTask;
+            return t?.read ? windowAgentTasks(t.tasks) : null;
+        },
+        agentTasksStale(): void { /* the main window asks its bridge */ },
+        openAgentTaskDialog(): void { run('agent-task', {}); },
+        openAgentTaskChanges(id: string): void { run('agent-task-changes', { task: id }); },
         /** The research's link as the main window would build it for its tree (kept to be asked by action). */
         activeResearchLink(this: UIClass, action: ResearchLinkAction, params: Omit<ResearchLinkParams, 'tree'> = {}): string | null {
             if (!this.researchLinkAvailable(action)) return null;
@@ -735,6 +770,12 @@ export function startOverviewWindowView(ui: UIClass, mainPort: OverviewWindowPor
                 else for (const w of freshTodo) s.waitingPendingOpen.add(w.id);
             }
             render();
+            // An item the main window asks to show (a house's "Answer"): opened here, in view.
+            const reveal = s?.waitingReveal?.id;
+            if (s && reveal && screen().content === 'overview') {
+                s.waitingReveal = null;
+                ui.revealOverviewWaitingItem(reveal);
+            }
             return true;
         },
         render,

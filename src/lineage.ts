@@ -56,10 +56,10 @@ import { LineageOverrides, Partnership, PartnershipId, Person, PersonId, StromDa
 import {
     addSurnameGroup, feminineFormIn, isGapOnlyName, removeSurnameForm, sameSurname, surnameKey, withSurnameRules,
 } from './surnames.js';
-import { parseFlexDate, yearOf } from './dates.js';
+import { parseFlexDate, widenYearSpan, yearOf, yearSpanOf, type YearSpan } from './dates.js';
 import { placeKey } from './places.js';
 import { findHouse } from './houses.js';
-import { marriagesLatestFirst } from './marriage-order.js';
+import { inBirthOrder, marriagesLatestFirst, partnersInMarriageOrder, unionsInOrder } from './marriage-order.js';
 
 /** A lineage's id: the id of the person at the top of its line. */
 export type RodId = string & { readonly __brand: 'RodId' };
@@ -120,8 +120,8 @@ export interface Rod {
     realMemberCount: number;
     /** Married-in spouses who are real people. */
     realSpouseCount: number;
-    /** First and last year in the members' and families' records. */
-    period: { from: number; to: number } | null;
+    /** First and last year in the members' and families' records, each as shown ("~1798", spec 166 C19). */
+    period: YearSpan | null;
     /** Places in the members' and families' records, most used first. */
     places: RodPlace[];
     /** Generations of the line, the root's included. */
@@ -191,16 +191,17 @@ export function siblingsOf(data: StromData, id: PersonId): PersonId[] {
     return [...out];
 }
 
-/** Deterministic order: birthdate as written, then id, so nothing ever wobbles. */
+/**
+ * Deterministic order: by birth as inBirthOrder reads it (the year, month and
+ * day where known, "about 1840" before 1845, those without a birth date
+ * last), then id, so nothing ever wobbles.
+ */
 export function sortByBirth(data: StromData, ids: PersonId[]): PersonId[] {
-    return ids.slice().sort((a, b) => compareByBirth(data, a, b));
+    return inBirthOrder(data, ids.slice().sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)));
 }
 
 function compareByBirth(data: StromData, a: PersonId, b: PersonId): number {
-    const ba = data.persons[a]?.birthDate ?? '9999';
-    const bb = data.persons[b]?.birthDate ?? '9999';
-    if (ba !== bb) return ba < bb ? -1 : 1;
-    return a < b ? -1 : a > b ? 1 : 0;
+    return a === b ? 0 : sortByBirth(data, [a, b])[0] === a ? -1 : 1;
 }
 
 /**
@@ -548,12 +549,10 @@ function rodFamilies(
     const out: PartnershipId[] = [];
     const seen = new Set<PartnershipId>();
     for (const id of ordered) {
-        const p = data.persons[id];
-        const unions = p.partnerships
+        // The member's unions in the order of the marriages (spec 152: set by hand, else by dates).
+        const unions = unionsInOrder(data, id)
             .map(uid => data.partnerships[uid])
-            .filter((u): u is Partnership => !!u)
-            .sort((x, y) => (x.startDate ?? '9999') < (y.startDate ?? '9999') ? -1
-                : (x.startDate ?? '9999') > (y.startDate ?? '9999') ? 1 : 0);
+            .filter((u): u is Partnership => !!u);
         for (const u of unions) {
             if (seen.has(u.id)) continue;
             const carrier = lineCarrier(data, u);
@@ -616,34 +615,20 @@ function summarise(
         .map(f => f.name);
 
     // Period and places from the members' own records and the families'.
-    const years: number[] = [];
-    const placeCounts = new Map<string, Map<string, number>>();
-    const addYear = (v?: string): void => { const y = yearOf(v); if (y != null) years.push(y); };
-    const addPlace = (raw?: string): void => {
-        const v = raw?.trim();
-        if (!v) return;
-        const key = placeKey(v);
-        if (!key) return;
-        const spellings = placeCounts.get(key) ?? new Map<string, number>();
-        spellings.set(v, (spellings.get(v) ?? 0) + 1);
-        placeCounts.set(key, spellings);
-    };
+    const years: (string | undefined)[] = [];
+    const addYear = (v?: string): void => { years.push(v); };
     for (const m of d.ordered) {
         const p = data.persons[m];
         if (p.isPlaceholder) continue;
         addYear(p.birthDate); addYear(p.deathDate);
-        addPlace(p.birthPlace); addPlace(p.deathPlace);
-        for (const ev of p.events ?? []) { addYear(ev.date); addPlace(ev.place); }
+        for (const ev of p.events ?? []) addYear(ev.date);
     }
     for (const uid of familyIds) {
         const u = data.partnerships[uid];
-        addYear(u.startDate); addPlace(u.startPlace);
-        for (const ev of u.events ?? []) { addYear(ev.date); addPlace(ev.place); }
+        addYear(u.startDate);
+        for (const ev of u.events ?? []) addYear(ev.date);
     }
-    const places: RodPlace[] = [...placeCounts.values()].map(spellings => {
-        const sorted = [...spellings.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
-        return { name: sorted[0][0], count: sorted.reduce((s, [, n]) => s + n, 0) };
-    }).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+    const places = rodPlacesOf(data, d.ordered, familyIds);
 
     const realMemberCount = d.ordered.filter(m => !data.persons[m].isPlaceholder).length;
     const fy = founderYearOf(founder);
@@ -659,7 +644,7 @@ function summarise(
         familyIds,
         realMemberCount,
         realSpouseCount: spouses.filter(s => !data.persons[s.personId].isPlaceholder).length,
-        period: years.length ? { from: Math.min(...years), to: Math.max(...years) } : null,
+        period: yearSpanOf(years),
         places,
         generations: Math.max(...d.ordered.map(m => d.depth.get(m)!)) + 1,
         small: realMemberCount <= SMALL_ROD_MAX_MEMBERS,
@@ -671,6 +656,40 @@ function summarise(
 }
 
 /** The founder's year for labels: birth, else baptism, else the earliest own record (approx). */
+/**
+ * The places of a lineage's members' own records and of its families, the
+ * most records first (Rod.places). `skip`: people whose records are not
+ * counted, nor the families with one of them as a partner.
+ */
+function rodPlacesOf(data: StromData, members: readonly PersonId[], familyIds: readonly PartnershipId[], skip?: ReadonlySet<PersonId>): RodPlace[] {
+    const placeCounts = new Map<string, Map<string, number>>();
+    const addPlace = (raw?: string): void => {
+        const v = raw?.trim();
+        if (!v) return;
+        const key = placeKey(v);
+        if (!key) return;
+        const spellings = placeCounts.get(key) ?? new Map<string, number>();
+        spellings.set(v, (spellings.get(v) ?? 0) + 1);
+        placeCounts.set(key, spellings);
+    };
+    for (const m of members) {
+        const p = data.persons[m];
+        if (!p || p.isPlaceholder || skip?.has(m)) continue;
+        addPlace(p.birthPlace); addPlace(p.deathPlace);
+        for (const ev of p.events ?? []) addPlace(ev.place);
+    }
+    for (const uid of familyIds) {
+        const u = data.partnerships[uid];
+        if (!u || skip?.has(u.person1Id) || skip?.has(u.person2Id)) continue;
+        addPlace(u.startPlace);
+        for (const ev of u.events ?? []) addPlace(ev.place);
+    }
+    return [...placeCounts.values()].map(spellings => {
+        const sorted = [...spellings.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+        return { name: sorted[0][0], count: sorted.reduce((s, [, n]) => s + n, 0) };
+    }).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+}
+
 function founderYearOf(p: Person): { year: number | null; approx: boolean } {
     const exactOf = (v?: string): boolean => {
         const d = parseFlexDate(v);
@@ -972,48 +991,78 @@ export function rodOfPersonForCrumbs(index: LineageIndex, personId: PersonId): C
 export function rodLabel(rod: Rod, all: readonly Rod[], data?: StromData): string {
     const key = surnameKey(rod.surname);
     const peers = all.filter(r => r.id !== rod.id && surnameKey(r.surname) === key && (rod.small || !r.small));
-    return labelAmong(rod, peers, data, rodPlaceKey, r => founderFirstName(r, data));
+    return labelAmong(rod, peers, wholeQualifiers(data));
 }
 
-/** The key of the place a lineage lived most ('' with no place). */
-function rodPlaceKey(r: Rod): string {
-    return r.places[0] ? placeKey(r.places[0].name) : '';
+/** What tells lineages of one name apart: the place lived most, the founder's year and first name. */
+interface RodQualifiers {
+    place(r: Rod): { name: string; key: string } | null;
+    year(r: Rod): number | null;
+    first(r: Rod): string;
 }
 
-/** The founder's first name as the labels compare it. */
-function founderFirstName(r: Rod, data?: StromData): string {
-    return (data?.persons[r.founderId]?.firstName ?? '').trim();
+/** The qualifiers from the whole tree. */
+function wholeQualifiers(data?: StromData): RodQualifiers {
+    return {
+        place: (r) => {
+            const name = r.places[0]?.name;
+            const key = name ? placeKey(name) : '';
+            return name && key ? { name, key } : null;
+        },
+        year: (r) => r.founderYear,
+        first: (r) => (data?.persons[r.founderId]?.firstName ?? '').trim(),
+    };
 }
 
-/** rodLabel's rule over the peers already found (`placeOf`, `firstOf`: the peers' keys, possibly remembered). */
-function labelAmong(
-    rod: Rod,
-    peers: readonly Rod[],
-    data: StromData | undefined,
-    placeOf: (r: Rod) => string,
-    firstOf: (r: Rod) => string,
-): string {
+/**
+ * The qualifiers an output may show (spec 166 D-b): with `hidden` people (the
+ * living an output protects) none comes from them — the place from the
+ * records of the others only, no founder's year or first name of a hidden
+ * founder. A place known only from a living person's birth would else name
+ * the lineage in a book or on the pages that hide that birth.
+ */
+function shownQualifiers(data: StromData, hidden: ReadonlySet<PersonId>): RodQualifiers {
+    const whole = wholeQualifiers(data);
+    const touches = (r: Rod): boolean => r.memberIds.some(id => hidden.has(id)) || r.familyIds.some(uid => {
+        const u = data.partnerships[uid];
+        return !!u && (hidden.has(u.person1Id) || hidden.has(u.person2Id));
+    });
+    return {
+        place: (r) => {
+            if (!touches(r)) return whole.place(r);
+            const name = rodPlacesOf(data, r.memberIds, r.familyIds, hidden)[0]?.name;
+            const key = name ? placeKey(name) : '';
+            return name && key ? { name, key } : null;
+        },
+        year: (r) => (hidden.has(r.founderId) ? null : r.founderYear),
+        first: (r) => (hidden.has(r.founderId) ? '' : whole.first(r)),
+    };
+}
+
+/** rodLabel's rule over the peers already found (`q`: the qualifiers, possibly remembered). */
+function labelAmong(rod: Rod, peers: readonly Rod[], q: RodQualifiers): string {
     if (!peers.length || !rod.surname) return rod.surname;
-    const place = rod.places[0]?.name;
-    const pk = place ? placeKey(place) : '';
-    if (pk && !peers.some(r => placeOf(r) === pk)) return `${rod.surname} (${place})`;
-    const year = rod.founderYear;
-    if (year != null && !peers.some(r => r.founderYear === year)) return `${rod.surname} (${year})`;
-    const first = (data ?? null)?.persons[rod.founderId]?.firstName?.trim() ?? '';
+    const place = q.place(rod);
+    if (place && !peers.some(r => q.place(r)?.key === place.key)) return `${rod.surname} (${place.name})`;
+    const year = q.year(rod);
+    if (year != null && !peers.some(r => q.year(r) === year)) return `${rod.surname} (${year})`;
+    const first = q.first(rod);
     if (first) {
-        if (!peers.some(r => firstOf(r) === first) || year == null) return `${rod.surname} (${first})`;
+        if (!peers.some(r => q.first(r) === first) || year == null) return `${rod.surname} (${first})`;
         return `${rod.surname} (${first}, ${year})`;
     }
     if (year != null) return `${rod.surname} (${year})`;
-    return pk ? `${rod.surname} (${place})` : rod.surname;
+    return place ? `${rod.surname} (${place.name})` : rod.surname;
 }
 
 /**
  * Every lineage's label, by id (see rodLabel). The same rule with each
  * surname's lineages found once and each lineage's keys computed once: a tree
  * of a thousand lineages no longer compares every one with every other.
+ * `hidden`: the people an output protects (the living under any mode but
+ * Full details); no qualifier comes from them (shownQualifiers).
  */
-export function rodLabels(index: LineageIndex): Map<RodId, string> {
+export function rodLabels(index: LineageIndex, hidden?: ReadonlySet<PersonId>): Map<RodId, string> {
     const all = rods(index);
     const data = index.data;
     // The lineages of each surname key, in the order of `all` (as rodLabel's filter keeps them).
@@ -1024,27 +1073,28 @@ export function rodLabels(index: LineageIndex): Map<RodId, string> {
         if (group) group.push(r);
         else byKey.set(keys[i], [r]);
     });
-    const remembered = (f: (r: Rod) => string): ((r: Rod) => string) => {
-        const seen = new Map<Rod, string>();
+    const remembered = <T>(f: (r: Rod) => T): ((r: Rod) => T) => {
+        const seen = new Map<Rod, T>();
         return (r) => {
-            let v = seen.get(r);
-            if (v === undefined) { v = f(r); seen.set(r, v); }
+            if (seen.has(r)) return seen.get(r)!;
+            const v = f(r);
+            seen.set(r, v);
             return v;
         };
     };
-    const placeOf = remembered(rodPlaceKey);
-    const firstOf = remembered(r => founderFirstName(r, data));
+    const base = hidden?.size ? shownQualifiers(data, hidden) : wholeQualifiers(data);
+    const q: RodQualifiers = { place: remembered(base.place), year: base.year, first: remembered(base.first) };
     return new Map(all.map((rod, i) => {
         const peers = byKey.get(keys[i])!.filter(r => r.id !== rod.id && (rod.small || !r.small));
-        return [rod.id, labelAmong(rod, peers, data, placeOf, firstOf)];
+        return [rod.id, labelAmong(rod, peers, q)];
     }));
 }
 
 /** A place a lineage lived in, over time (the book's "Where the line lived", §5.3). */
-export interface RodPlaceSpan {
+export interface RodPlaceSpan extends YearSpan {
     /** The spelling used most. */
     name: string;
-    /** First and last year of a dated record there. */
+    /** First and last year of a dated record there (YearSpan: each as shown, "~1798"). */
     from: number;
     to: number;
     /** Members and married-in spouses with a record there. */
@@ -1073,17 +1123,16 @@ export function placeSpans(
     data: StromData, people: readonly PersonId[], familyIds: readonly PartnershipId[],
     members: ReadonlySet<PersonId>, skip?: (personId: PersonId) => boolean,
 ): RodPlaceSpan[] {
-    const acc = new Map<string, { names: Map<string, number>; from: number; to: number; persons: Set<string> }>();
+    const acc = new Map<string, { names: Map<string, number>; span: YearSpan; persons: Set<string> }>();
     const note = (place: string | undefined, date: string | undefined, who: string): void => {
         const name = place?.trim();
-        const year = yearOf(date);
-        if (!name || year === null) return;
+        const one = widenYearSpan(null, date);
+        if (!name || !one) return;
         const key = placeKey(name) || name.toLowerCase();
         let a = acc.get(key);
-        if (!a) { a = { names: new Map(), from: year, to: year, persons: new Set() }; acc.set(key, a); }
+        if (!a) { a = { names: new Map(), span: one, persons: new Set() }; acc.set(key, a); }
         a.names.set(name, (a.names.get(name) ?? 0) + 1);
-        a.from = Math.min(a.from, year);
-        a.to = Math.max(a.to, year);
+        a.span = widenYearSpan(a.span, date)!;
         a.persons.add(who);
     };
     for (const id of people) {
@@ -1103,7 +1152,7 @@ export function placeSpans(
     return [...acc.values()]
         .map(a => ({
             name: [...a.names.entries()].sort((x, y) => y[1] - x[1] || x[0].localeCompare(y[0]))[0][0],
-            from: a.from, to: a.to, persons: a.persons.size,
+            ...a.span, persons: a.persons.size,
         }))
         .sort((x, y) => y.persons - x.persons || x.from - y.from || x.name.localeCompare(y.name));
 }
@@ -1492,12 +1541,12 @@ function makeSelection(data: StromData, memberIds: PersonId[], familyIds: Partne
     return { memberIds, spouseIds: spouses, personIds: [...memberIds, ...spouses], familyIds };
 }
 
-/** Unions with a member partner, in the members' order (each union once). */
+/** Unions with a member partner, in the members' order, each member's in the order of the marriages (each union once). */
 function unionsOfMembers(data: StromData, ordered: PersonId[]): PartnershipId[] {
     const out: PartnershipId[] = [];
     const seen = new Set<PartnershipId>();
     for (const id of ordered) {
-        for (const uid of data.persons[id]?.partnerships ?? []) {
+        for (const uid of unionsInOrder(data, id)) {
             if (data.partnerships[uid] && !seen.has(uid)) { seen.add(uid); out.push(uid); }
         }
     }
@@ -1703,7 +1752,21 @@ export interface FamilySpec {
      * degree says. The tree gift's "branches" (spec 093 §3).
      */
     siblingFamilies?: ReadonlyMap<PersonId, boolean>;
+    /**
+     * A circle of kinship (spec 164 O1): when set, the other axes are not
+     * used and the people are ringSet's (the axes stay for an older app).
+     */
+    ring?: FamilyRing;
 }
+
+/** A circle of kinship (spec 164 §1): 1 the closest family … 4, 'all' every blood relative. */
+export type FamilyRing = 1 | 2 | 3 | 4 | 'all';
+
+/** The circles in order, smallest first. */
+export const FAMILY_RINGS: readonly FamilyRing[] = [1, 2, 3, 4, 'all'];
+
+/** The axes of "Family of a person" without the person, the circle and the gift's branches: own axes (spec 164 §5). */
+export type FamilyAxes = Omit<FamilySpec, 'personId' | 'ring' | 'siblingFamilies'>;
 
 /** The quick choices of "Family of a person" (spec 136 §4); a choice is on exactly when the axes match. */
 export type FamilyPreset = 'closest' | 'ancestors' | 'descendants' | 'blood' | 'wholeFamily' | 'paternal' | 'maternal';
@@ -1836,6 +1899,7 @@ function descentSiblings(data: StromData, id: PersonId): PersonId[] {
  * 'descendants').memberIds without placeholders.
  */
 export function familySet(source: StromData | LineageIndex, spec: FamilySpec): Set<PersonId> {
+    if (spec.ring !== undefined && isFamilyRing(spec.ring)) return ringSet(source, spec.personId, spec.ring);
     const data = 'rodByPerson' in source ? source.data : source;
     const start = data.persons[spec.personId];
     if (!start) return new Set();
@@ -1879,4 +1943,230 @@ export function familySet(source: StromData | LineageIndex, spec: FamilySpec): S
     }
     for (const id of all) if (data.persons[id]?.isPlaceholder || !data.persons[id]) all.delete(id);
     return all;
+}
+
+// ---------------------------------------------------------------------------
+// Circles of kinship (spec 164 §1, O2)
+
+/** Whether a value is a circle of kinship. */
+export function isFamilyRing(v: unknown): v is FamilyRing {
+    return v === 1 || v === 2 || v === 3 || v === 4 || v === 'all';
+}
+
+/**
+ * A relative's place towards the person: `a` generations up to the nearest
+ * common ancestor, `b` generations down from it, and the circle. A partner of
+ * the person is a: 0, b: 0, circle 1.
+ */
+export interface KinRing { ring: number; a: number; b: number }
+
+/**
+ * The circle of a blood relative `a` generations below the person's ancestor
+ * and `b` generations under it (spec 164 table): the direct line counts its
+ * generations (parents 1, grandparents 2 …; children 1, grandchildren 2 …),
+ * a side line one less than the steps between them (siblings 1, uncles and
+ * nephews 2, cousins, great-uncles and great-nephews 3, parents' cousins,
+ * cousins' children 4). So circle 3 holds the great-nephews (1, 3) and circle
+ * 4 the great-great-uncles (4, 1), as O2 lists them.
+ */
+export function kinRingOf(a: number, b: number): number {
+    return a > 0 && b > 0 ? a + b - 1 : a + b;
+}
+
+const kinRingsCache = new WeakMap<LineageIndex, Map<PersonId, ReadonlyMap<PersonId, KinRing>>>();
+
+/**
+ * Every blood relative of a person with their circle (the smallest when two
+ * lines lead to them, a marriage of relatives), and the person's partners
+ * (circle 1). One pass: the ancestors by generation (through the parents
+ * that carry descent, placeholders too as links) and the descendants of each;
+ * a person reached again no closer is not walked again. Placeholders and the
+ * person never in the result. Cached per lineage index.
+ */
+export function kinRings(source: StromData | LineageIndex, personId: PersonId): ReadonlyMap<PersonId, KinRing> {
+    const index = 'rodByPerson' in source ? source : null;
+    if (index) {
+        const hit = kinRingsCache.get(index)?.get(personId);
+        if (hit) return hit;
+    }
+    const data = index ? index.data : source as StromData;
+    const out = new Map<PersonId, KinRing>();
+    if (data.persons[personId]) {
+        const best = new Map<PersonId, KinRing>();
+        const put = (id: PersonId, k: KinRing): void => {
+            const had = best.get(id);
+            if (!had || k.ring < had.ring || (k.ring === had.ring && k.a < had.a)) best.set(id, k);
+        };
+        // The circle of the descendants below a person reached as (a, b) grows by one per
+        // generation from `a + b - [a > 0]`: a later visit no smaller is not walked.
+        const walked = new Map<PersonId, number>();
+        const ancestors = ancestorGenerations(data, personId, 'both', 'all');
+        const tops: PersonId[][] = [[personId], ...ancestors];
+        for (let a = 0; a < tops.length; a++) {
+            for (const top of tops[a]) {
+                let frontier: PersonId[] = [top];
+                for (let b = 0; frontier.length; b++) {
+                    const next: PersonId[] = [];
+                    const reach = a + b - (a > 0 ? 1 : 0);
+                    for (const id of frontier) {
+                        if (id !== personId) put(id, { ring: kinRingOf(a, b), a, b });
+                        const had = walked.get(id);
+                        if (had !== undefined && had <= reach) continue;
+                        walked.set(id, reach);
+                        for (const ch of descentChildren(data, id)) next.push(ch);
+                    }
+                    frontier = next;
+                }
+            }
+        }
+        for (const pid of partnersOf(data, personId)) if (pid !== personId && data.persons[pid]) put(pid, { ring: 1, a: 0, b: 0 });
+        for (const [id, k] of best) if (id !== personId && !data.persons[id]?.isPlaceholder) out.set(id, k);
+    }
+    if (index) {
+        let byPerson = kinRingsCache.get(index);
+        if (!byPerson) { byPerson = new Map(); kinRingsCache.set(index, byPerson); }
+        byPerson.set(personId, out);
+    }
+    return out;
+}
+
+/**
+ * The people of a circle: the person and every relative of kinRings in that
+ * circle or a smaller one ('all' = all of them; partners only the person's).
+ * A person not in the tree (or a placeholder) gives an empty set.
+ */
+export function ringSet(source: StromData | LineageIndex, personId: PersonId, ring: FamilyRing): Set<PersonId> {
+    const data = 'rodByPerson' in source ? source.data : source;
+    const p = data.persons[personId];
+    if (!p || p.isPlaceholder) return new Set();
+    const out = new Set<PersonId>([personId]);
+    const max = ring === 'all' ? Infinity : ring;
+    for (const [id, k] of kinRings(source, personId)) if (k.ring <= max) out.add(id);
+    return out;
+}
+
+/** The groups of the Family section (spec 164 §2), circle by circle; `blood` past circle 4, `inLaws` outside the circles (own axes). */
+export type RingGroupKey =
+    | 'parents' | 'siblings' | 'partners' | 'children'
+    | 'grandparents' | 'uncles' | 'nephews' | 'grandchildren'
+    | 'ggp' | 'greatUncles' | 'cousins' | 'greatNephews' | 'ggc'
+    | 'gggp' | 'greatGreatUncles' | 'parentsCousins' | 'cousinsKids' | 'siblingsGgc' | 'gggc'
+    | 'blood' | 'inLaws';
+
+/** The group of each (a, b) within circles 1 – 4, in the order of the section. */
+const RING_GROUPS: readonly (readonly [RingGroupKey, number, number])[] = [
+    ['parents', 1, 0], ['siblings', 1, 1], ['partners', 0, 0], ['children', 0, 1],
+    ['grandparents', 2, 0], ['uncles', 2, 1], ['nephews', 1, 2], ['grandchildren', 0, 2],
+    ['ggp', 3, 0], ['greatUncles', 3, 1], ['cousins', 2, 2], ['greatNephews', 1, 3], ['ggc', 0, 3],
+    ['gggp', 4, 0], ['greatGreatUncles', 4, 1], ['parentsCousins', 3, 2], ['cousinsKids', 2, 3], ['siblingsGgc', 1, 4], ['gggc', 0, 4],
+];
+const GROUP_ORDER = new Map<RingGroupKey, number>(RING_GROUPS.map(([k], i) => [k, i]));
+
+/** A relative's group by (a, b). */
+export function ringGroupKey(k: KinRing): RingGroupKey {
+    const hit = RING_GROUPS.find(([, a, b]) => a === k.a && b === k.b);
+    return hit && k.ring <= 4 ? hit[0] : 'blood';
+}
+
+/** One circle of the Family section: its groups in order, each with its people. */
+export interface RingGroups {
+    /** 1 … 4; 5 = past circle 4 (the rest of the blood relatives); 6 = outside the circles (`inLaws`). */
+    ring: number;
+    groups: { key: RingGroupKey; ids: PersonId[] }[];
+}
+
+/**
+ * Any set of a person's family by circle and group (spec 164 §2): the people
+ * of `ids` but the person, circle 1 first; the people outside kinRings (the
+ * partners of relatives by own axes) last as `inLaws`. Within a group by
+ * birth; `blood` by circle, then `a`, then birth. Empty circles left out.
+ */
+export function groupByRing(source: StromData | LineageIndex, personId: PersonId, ids: Iterable<PersonId>): RingGroups[] {
+    const data = 'rodByPerson' in source ? source.data : source;
+    const rings = kinRings(source, personId);
+    const byKey = new Map<RingGroupKey, PersonId[]>();
+    for (const id of ids) {
+        if (id === personId || !data.persons[id] || data.persons[id].isPlaceholder) continue;
+        const k = rings.get(id);
+        const key: RingGroupKey = k ? ringGroupKey(k) : 'inLaws';
+        let list = byKey.get(key);
+        if (!list) { list = []; byKey.set(key, list); }
+        list.push(id);
+    }
+    const out: RingGroups[] = [];
+    const circle = (n: number): RingGroups => {
+        let r = out.find(x => x.ring === n);
+        if (!r) { r = { ring: n, groups: [] }; out.push(r); }
+        return r;
+    };
+    for (const [key, , ] of RING_GROUPS) {
+        const list = byKey.get(key);
+        if (!list?.length) continue;
+        // The partners in the order of the marriages (spec 152), the others by birth.
+        const sorted = key === 'partners' ? partnersInMarriageOrder(data, personId, sortByBirth(data, list)) : sortByBirth(data, list);
+        // The (a, b) of a group sets its circle; a person in it has exactly that circle.
+        circle(rings.get(sorted[0])!.ring).groups.push({ key, ids: sorted });
+    }
+    const blood = byKey.get('blood');
+    if (blood?.length) {
+        const order = sortByBirth(data, blood);
+        const pos = new Map(order.map((id, i) => [id, i]));
+        order.sort((x, y) => rings.get(x)!.ring - rings.get(y)!.ring || rings.get(x)!.a - rings.get(y)!.a || pos.get(x)! - pos.get(y)!);
+        circle(5).groups.push({ key: 'blood', ids: order });
+    }
+    const inLaws = byKey.get('inLaws');
+    if (inLaws?.length) circle(6).groups.push({ key: 'inLaws', ids: sortByBirth(data, inLaws) });
+    out.sort((x, y) => x.ring - y.ring);
+    for (const r of out) r.groups.sort((x, y) => (GROUP_ORDER.get(x.key) ?? 99) - (GROUP_ORDER.get(y.key) ?? 99));
+    return out;
+}
+
+/** The Family section's groups of a circle (spec 164 §2): ringSet grouped by groupByRing. */
+export function ringGroups(source: StromData | LineageIndex, personId: PersonId, ring: FamilyRing): RingGroups[] {
+    return groupByRing(source, personId, ringSet(source, personId, ring));
+}
+
+/** The circle a family's axes stand for exactly (only a set `ring`; own axes never say one). */
+export function ringOf(spec: { ring?: FamilyRing | unknown }): FamilyRing | null {
+    return isFamilyRing(spec.ring) ? spec.ring : null;
+}
+
+/**
+ * One step − / + of the circle (spec 164 §1, K2.3). From a circle: the next
+ * one (null past 1 or 'all'). From own axes: − the largest circle whose people
+ * are all in the axes' set (none: 1), + the smallest circle that holds the
+ * whole set (none: 'all'): a step never drops people the axes added, nor adds
+ * others than a circle would.
+ */
+export function stepRing(source: StromData | LineageIndex, personId: PersonId, from: FamilyRing | FamilyAxes, dir: 1 | -1): FamilyRing | null {
+    if (isFamilyRing(from)) {
+        const i = FAMILY_RINGS.indexOf(from) + dir;
+        return i >= 0 && i < FAMILY_RINGS.length ? FAMILY_RINGS[i] : null;
+    }
+    const own = familySet(source, { personId, ...from });
+    const holds = (big: ReadonlySet<PersonId>, small: ReadonlySet<PersonId>): boolean => {
+        if (small.size > big.size) return false;
+        for (const id of small) if (!big.has(id)) return false;
+        return true;
+    };
+    if (dir < 0) {
+        for (let i = FAMILY_RINGS.length - 1; i >= 0; i--) if (holds(own, ringSet(source, personId, FAMILY_RINGS[i]))) return FAMILY_RINGS[i];
+        return 1;
+    }
+    for (const r of FAMILY_RINGS) if (holds(ringSet(source, personId, r), own)) return r;
+    return 'all';
+}
+
+/**
+ * Axes near a circle, stored beside `ring` in a list's condition (spec 164
+ * §7): an app that does not know `ring` uses them and shows a close list.
+ */
+export function ringApproxAxes(ring: FamilyRing): FamilyAxes {
+    switch (ring) {
+        case 1: return { ...FAMILY_PRESETS.closest };
+        case 2: return { up: 2, via: 'both', down: 2, width: 'siblings', spouses: 'spouses' };
+        case 3: return { up: 3, via: 'both', down: 3, width: 'cousins', cousins: 1, spouses: 'none' };
+        case 4: return { up: 4, via: 'both', down: 4, width: 'cousins', cousins: 2, spouses: 'none' };
+        case 'all': return { ...FAMILY_PRESETS.blood };
+    }
 }

@@ -15,6 +15,7 @@ import { announcedResearchScheme, isBridgelessWindow, storedResearchBridge } fro
 import { placesResearchAccess, type PlacesLinkCheck, type PlacesResearchAccess } from '../places-bridge.js';
 import { relayedPlacesLink, satResearchForward } from '../windows/window-sat-research.js';
 import { openResearchBusy } from './research-open-busy.js';
+import { researchHere } from './research-ui.js';
 import type { ResearchLinkMarkParams } from '../research-link.js';
 import { uiModule } from './module.js';
 
@@ -66,6 +67,7 @@ export const placesResearchMethods = uiModule({
         const features = up && researchId ? this.researchStatusOf(researchId)?.features ?? [] : [];
         const access = placesResearchAccess({
             hasResearch: !!researchId, bridgeLocal: up && (viaMain || !!base), features, phoneLayout: isPhoneBar(),
+            bridgeStored: !viaMain && !!base, researchHere: researchHere(),
         });
         const mainClosed = viaMain && access === 'ok' && !satResearchForward()?.mainOpen();
         const stepAccess: PlacesResearchAccess = mainClosed ? 'elsewhere' : access;
@@ -83,9 +85,11 @@ export const placesResearchMethods = uiModule({
     placesResearchNote(access: PlacesResearchAccess): string {
         const d = strings.places.dialog;
         switch (access) {
-            case 'elsewhere': return this.placesResearchContext().mainClosed ? d.mainClosed : d.elsewhere;
-            case 'phone': return d.phoneLine;
-            case 'old': return strings.places.research.oldResearch;
+            // One sentence for another computer and a phone (§9), as the steps of Places say it.
+            case 'elsewhere': return this.placesResearchContext().mainClosed ? d.mainClosed : d.steps.away;
+            case 'phone': return d.steps.away;
+            case 'old': return d.steps.old;
+            // Off here: the mark "Research off" says it (spec 172 §3).
             default: return '';
         }
     },

@@ -14,11 +14,14 @@
 import { DataManager } from '../data.js';
 import { TreeRenderer } from '../renderer.js';
 import { strings, getCurrentLanguage } from '../strings.js';
-import { rods } from '../lineage.js';
+import { rods, stepRing } from '../lineage.js';
 import {
-    SelectionPickRow, SelectionPickerMarkup, SelectionPickerTexts, rodPickKey, rodPickerItems, rodPickerSmallItems, selectionFoundRowsHtml,
-    selectionIcon, selectionPickerHtml,
+    SelectionPickRow, SelectionPickerMarkup, SelectionPickerTexts, rodPickKey, rodPickerItems, rodPickerSmallItems, selectionBlockHtml,
+    selectionFoundRowsHtml, selectionIcon, selectionPickerHtml,
 } from '../rod-picker.js';
+import { familyRingOf, sanitizeFamilyAxes } from '../view-selection-ref.js';
+import { ringStepperHtml } from './ring-stepper.js';
+import { familyRuleWords } from './family-axes-dialog.js';
 import { ensureFamilyPagesAppCss } from '../family-pages-css.js';
 import { listDisplayName, listKind, listSummary, ruleLabel } from '../person-lists.js';
 import { researchLinesOf, selectionLines } from './table-view/table-research.js';
@@ -28,7 +31,7 @@ import { shownName } from '../person-name.js';
 import { displayYear } from '../dates.js';
 import { isPhoneBar } from '../breakpoints.js';
 import type { Person, PersonId, PersonList } from '../types.js';
-import { encodeSelectionRef, decodeSelectionRef, selectionLabel, selectionPersonIds, type SelectionRef } from '../view-selection.js';
+import { encodeSelectionRef, decodeSelectionRef, selectionFamilyCond, selectionLabel, selectionPersonIds, type SelectionRef } from '../view-selection.js';
 import { wireRodPicker } from './rod-picker-ui.js';
 import { listKindIcon } from './list-kind-icon.js';
 import { openPersonPopover } from './person-popover.js';
@@ -114,16 +117,42 @@ function personSub(p: Person): string {
     return [years, place].filter(Boolean).join(' · ');
 }
 
-/** "Ancestors: X" and "Descendants: X" of a person (the current one marked). */
+/**
+ * "Family of X" (circle 1, spec 164 §6), "Ancestors: X" and "Descendants: X"
+ * of a person (the current one marked).
+ */
 function personRows(id: PersonId, sub: string): SelectionPickRow[] {
     const cur = getSelection().ref;
-    return (['ancestors', 'descendants'] as const).map(kind => {
+    const p = realPerson(id);
+    const fam: SelectionRef = { kind: 'family', personId: id };
+    const family: SelectionPickRow[] = p ? [{
+        sel: encodeSelectionRef(fam), label: strings.selection.famRow(shownName(p)), sub: [sub, strings.timeline.ring.short(1)].filter(Boolean).join(' · '),
+        count: countOf(fam), icon: selectionIcon('family'), current: cur?.kind === 'family' && cur.personId === id,
+    }] : [];
+    return [...family, ...(['ancestors', 'descendants'] as const).map(kind => {
         const ref: SelectionRef = { kind, personId: id };
         return {
             sel: encodeSelectionRef(ref), label: selectionText(ref), sub, count: countOf(ref), icon: selectionIcon(kind),
             current: cur?.kind === kind && cur.personId === id,
         };
-    });
+    })];
+}
+
+/**
+ * The block of a person's family (spec 164 §6): the circle control with what
+ * it adds (own axes: "custom" and the rule) and "Edit…" (not on an exported
+ * page).
+ */
+export function familyBlock(ref: Extract<SelectionRef, { kind: 'family' }>): NonNullable<SelectionPickerMarkup['block']> | null {
+    const p = realPerson(ref.personId);
+    if (!p) return null;
+    const axes = ref.axes ? sanitizeFamilyAxes(ref.axes) : undefined;
+    const words = axes ? familyRuleWords(ref.personId, axes) : null;
+    const ring = ringStepperHtml({ value: axes ? 'custom' : familyRingOf(ref.ring) ?? 1, ...(words ? { ruleText: words.text, ruleTitle: words.title } : {}) });
+    return {
+        title: strings.lists.rules.cond.family, count: countOf(ref), person: shownName(p), ring,
+        ...(DataManager.isReadOnly() ? {} : { edit: strings.selection.edit }),
+    };
 }
 
 /** The line under a list's name: its kind, and the rule of an automatic one or what a checklist has left. */
@@ -175,6 +204,8 @@ function pickerMarkup(): SelectionPickerMarkup {
     if (ref && (ref.kind === 'ancestors' || ref.kind === 'descendants')) {
         const p = realPerson(ref.personId);
         if (p) block = { title: selectionText(ref), count: countOf(ref), person: shownName(p), generations: ref.generations };
+    } else if (ref?.kind === 'family') {
+        block = familyBlock(ref);
     }
     const label = ref ? selectionLabel(ref, data, selectionIndex().labels) : null;
     return {
@@ -189,11 +220,17 @@ function pickerMarkup(): SelectionPickerMarkup {
     };
 }
 
+/** The closed choice before it first opens (no selection): its button, an empty list. */
+function shellMarkup(): SelectionPickerMarkup {
+    return { label: null, current: '', treeCount: 0, rods: null, focus: [], lines: [], lists: [], block: null, canSave: false, texts: pickerTexts() };
+}
+
 /**
  * A few selections to change to at once (the phone's map scope sheet, §10
- * 10e): the family lines, the ancestors of the person in focus and the
- * lists, the current one left out, at most `limit` (two lines first, then
- * the ancestors, the lists, more lines).
+ * 10e): the family lines, the family and the ancestors of the person in
+ * focus (spec 164 §9) and the lists, the current one left out, at most
+ * `limit` (two lines first, then the family, the ancestors, the lists, more
+ * lines).
  */
 export function selectionQuickRows(limit = 5): SelectionPickRow[] {
     const m = pickerMarkup();
@@ -202,7 +239,7 @@ export function selectionQuickRows(limit = 5): SelectionPickRow[] {
         .filter(i => i.id !== 'tree' && i.id !== 'other')
         .map(i => ({ sel: `rod:${encodeURIComponent(i.id)}`, label: i.label, count: i.members, icon: rodIc }))
         .filter(r => r.sel !== m.current);
-    const anc = m.focus.filter(r => r.sel.startsWith('anc:') && !r.current);
+    const anc = m.focus.filter(r => (r.sel.startsWith('fam:') || r.sel.startsWith('anc:')) && !r.current);
     const lists = m.lists.filter(r => !r.current);
     const out: SelectionPickRow[] = [...rods.slice(0, 2), ...anc, ...lists, ...rods.slice(2)];
     return out.slice(0, limit);
@@ -216,7 +253,7 @@ function pickSelection(sel: string, origin: 'picker' | 'map' = 'picker'): void {
 }
 
 /** The selection as the dialog "Save as list of people" takes it. */
-function saveListOptions(ref: SelectionRef): NewPersonListOptions | null {
+export function saveListOptions(ref: SelectionRef): NewPersonListOptions | null {
     switch (ref.kind) {
         case 'rod': return { source: 'rod', rule: { kind: 'rods', rodIds: [ref.rodId] } };
         case 'line': {
@@ -227,6 +264,11 @@ function saveListOptions(ref: SelectionRef): NewPersonListOptions | null {
         case 'descendants':
             return { source: 'selection', rule: { kind: ref.kind, personId: ref.personId, ...(ref.generations ? { generations: ref.generations } : {}) } };
         case 'list': return null;
+        case 'family': {
+            // A custom rule of one "Family of a person" with the same people (spec 164 §7).
+            const cond = selectionFamilyCond(ref, DataManager.getData());
+            return cond ? { source: 'selection', custom: { t: 'group', op: 'all', items: [cond] } } : null;
+        }
     }
 }
 
@@ -291,6 +333,41 @@ export const selectionPickerMethods = uiModule({
             }
             const ref = getSelection().ref;
             const change = t.closest<HTMLElement>('.sp-selpick-change');
+            if (change && ref?.kind === 'family') {
+                // Another person's family by the same circle or axes (spec 164 §6).
+                e.preventDefault();
+                openPop(change, ref.personId, (id) => {
+                    close();
+                    this.selectPersonFamily(id, ref.axes ? { axes: ref.axes } : { ring: familyRingOf(ref.ring) ?? 1 }, 'picker');
+                });
+                return;
+            }
+            const ringStep = t.closest<HTMLButtonElement>('.sp-selpick-ring [data-ring-step]');
+            if (ringStep && ref?.kind === 'family') {
+                e.preventDefault();
+                if (ringStep.disabled) return;
+                const axes = ref.axes ? sanitizeFamilyAxes(ref.axes) : undefined;
+                const next = stepRing(selectionIndex().index, ref.personId, axes ?? familyRingOf(ref.ring) ?? 1, ringStep.dataset.ringStep === '-1' ? -1 : 1);
+                if (!next) return;
+                const nextRef: SelectionRef = { kind: 'family', personId: ref.personId, ...(next !== 1 ? { ring: next } : {}) };
+                setSelection(nextRef, 'picker');
+                // The block follows in place, the focus kept on its button (the list is built again once closed).
+                const block = pick.querySelector<HTMLElement>('.sp-selpick-cur');
+                const b = familyBlock(nextRef);
+                if (block && b) {
+                    const dir = ringStep.dataset.ringStep;
+                    block.outerHTML = selectionBlockHtml(b, pickerTexts());
+                    const again = pick.querySelector<HTMLButtonElement>(`.sp-selpick-ring [data-ring-step="${dir}"]`);
+                    (again && !again.disabled ? again : pick.querySelector<HTMLButtonElement>('.sp-selpick-ring [data-ring-step]:not([disabled])'))?.focus({ preventScroll: true });
+                }
+                return;
+            }
+            if (t.closest('.sp-selpick-edit') && ref?.kind === 'family') {
+                e.preventDefault();
+                close();
+                this.editSelectionFamily();
+                return;
+            }
             if (change && ref && (ref.kind === 'ancestors' || ref.kind === 'descendants')) {
                 e.preventDefault();
                 openPop(change, ref.personId, (id) => {
@@ -374,14 +451,17 @@ export const selectionPickerMethods = uiModule({
         if (!reopen && el.querySelector('details[open]')) return;
         if (hostTimer) { clearTimeout(hostTimer); hostTimer = null; }
         hostKey = currentHostKey();
-        hostGeneration = selectionIndexGeneration();
+        // Closed without a selection, the button names nothing of the tree: the list (the family lines,
+        // the counts: the whole tree read) is built as it opens (spec 160 U2), the shell marked stale.
+        const shell = !reopen && !getSelection().ref;
+        hostGeneration = shell ? -1 : selectionIndexGeneration();
         hostFocus = TreeRenderer.getFocusPersonId();
         // A query typed before the open's toggle came (it arrives as a task of its own) stays.
         const typed = reopen ? el.querySelector<HTMLInputElement>('.sp-rodpick-q')?.value ?? '' : '';
         hostAbort?.abort();
         hostAbort = null;
         ensureFamilyPagesAppCss();
-        const m = pickerMarkup();
+        const m = shell ? shellMarkup() : pickerMarkup();
         el.innerHTML = selectionPickerHtml(m);
         const pick = el.querySelector<HTMLDetailsElement>('details.sp-rodpick');
         if (!pick) return;

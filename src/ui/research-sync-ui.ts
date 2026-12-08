@@ -21,6 +21,7 @@
  */
 
 import { inShowcase, researchMarkNone, showcaseResearchKnown, showcaseWhy } from '../research-link.js';
+import { forgetFindAnswered } from '../research-find.js';
 import { showcaseOffAttrs } from './sample-why.js';
 import { canvasBusy } from './canvas-busy.js';
 import { researchActionLabel, researchMarkFlags, researchLinkFlags } from './research-open-mark.js';
@@ -30,12 +31,12 @@ import { researchCitationsOut, setCitationFeaturesLookup } from '../citation-gat
 import { deletedSourcesToSend, forgetDeletedSources, forgetDeletedSourcesBack, setSourceRetractLookup } from '../source-retract.js';
 import { TreeRenderer } from '../renderer.js';
 import { strings, getCurrentLanguage } from '../strings.js';
-import { TreeId, PersonId, ResearchLink, ResearchSend, ResearchSendMode, StromData, TreeMetadata, ResearchConflict, ResearchHypothesis } from '../types.js';
+import { TreeId, PersonId, ResearchLink, ResearchSend, ResearchSendMode, StromData, TreeMetadata, ResearchConflict, ResearchHypothesis, Person } from '../types.js';
 import { HypothesisPick, hypothesisPickable } from '../research-hypothesis-pick.js';
 import { formatLiveClock } from '../live-time.js';
 import { PhoneSummary } from '../phone.js';
 import { localNetworkDenied } from '../local-network.js';
-import { BRIDGE_ANSWER_MS, askOnce, tallyBridgeAsk, waitAtMost } from '../bridge-ask.js';
+import { BRIDGE_ANSWER_MS, BridgeStatusBusy, askOnce, statusBusyOf, tallyBridgeAsk, waitAtMost } from '../bridge-ask.js';
 import { completeStatus, statusAskUrl } from '../status-parts.js';
 import { currentAppBrowser } from '../research-transfer.js';
 import { isTreeStale } from '../tab-sync.js';
@@ -50,7 +51,7 @@ import {
     researchMediaOut, researchSendDeclaresMedia, researchSyncUrl, researchMediaFirstSendDue, researchKeepsAppMedia,
     noteResearchDeviceActions, researchDeviceAllows,
 } from '../research-link.js';
-import { deviceComputerName, inDeviceMode } from './device-mode-ui.js';
+import { deviceAwayNow, deviceComputerName, inDeviceMode } from './device-mode-ui.js';
 import { isDeviceReplay } from '../device/gateway-client.js';
 import { SettingsManager } from '../settings.js';
 import { loadResearchCopy } from '../research-copy.js';
@@ -75,7 +76,9 @@ import {
 import { MATERIAL_ASSIGN_FEATURE } from '../materials.js';
 import { rememberedMaterialFeatures } from './materials-ui.js';
 import { setResearchConflictsProvider } from '../card-signals.js';
-import { ConflictDecideMode, conflictDecideMode, DecideKind, DecideBody, DecideResult, postBridgeDecide, canDecideInApp } from '../research-decide.js';
+import { ConflictDecideMode, DecideMode, decideMode, DecideKind, DecideBody, DecideResult, postDecide, decideTarget, canDecideInApp, canDecideClaimsInApp, DECIDE_CLAIMS_FEATURE, DECIDE_HERE_FEATURE, DecideBulkItem, DecideBulkResult, postDecideBulk as postDecideBulkTo } from '../research-decide.js';
+import { researchDeviceState } from '../research-link.js';
+import { finishHerePairing, herePairingFor, loadHerePairings, onHerePairingChange, startHerePairing, type HerePaired, type HerePairRefused, type HereStart } from '../research-here.js';
 import { postBridgeRevert, researchShowsOrigin, RevertRequest, RevertResult } from '../research-revert.js';
 import { researchConflictTitle } from './person-research-ui.js';
 import { uiModule } from './module.js';
@@ -220,6 +223,11 @@ interface BridgeRuntime {
     blocked: boolean;
     /** It answered 503 (busy): asked again from this time (ms), sooner than a bridge that is down. */
     busyUntil?: number;
+    /**
+     * It said 503 `research.busy` before any state of it was known in this page: it runs but
+     * is still working its state out ("busy", never "not running" nor the way to start it).
+     */
+    busy?: boolean;
     /** Since when it does not answer (ms; 0 = it answers). */
     downSince: number;
     /**
@@ -326,6 +334,17 @@ let justWritten: { treeId: TreeId; until: number } | null = null;
 let lastActiveTree: TreeId | null = null;
 /** The research's numbers are going onto the tree: that is not the user's edit. */
 let quietLoading = false;
+/**
+ * The research's heads ("<research id>|<head>") a decision made here wrote and whose version this page loads next
+ * (spec 174 U4 K1.5): while it reads and loads (or asks to load), that head is no "newer version"
+ * (researchDecideLoadEnd forgets it).
+ */
+const decideLoading = new Set<string>();
+/**
+ * A pairing here asked of the active research's bridge (spec 174 U4): its id and secret until the code shown in the
+ * research's window is typed (researchHerePairFinish); never stored, never shown.
+ */
+let herePending: { researchId: string; base: string; start: HereStart; own?: boolean } | null = null;
 /**
  * The fingerprints of the active tree, worked out lazily (cleared by every
  * edit), for the data they were worked out from: data read in since (the
@@ -484,6 +503,11 @@ export function researchStatusNow(researchId: string): LiveStatus | null {
 /** How fresh a failed ask must be to call the bridge down (waiting buttons §3.1). */
 const BRIDGE_DOWN_FRESH_MS = 30_000;
 
+/** How a research not reached is named on its marks: busy working its state out, else not running. */
+function bridgeDownWord(researchId: string): string {
+    return runtime.get(researchId)?.busy ? strings.sync.stateBusy : strings.sync.stateBridgeDown;
+}
+
 /**
  * The research's bridge is down for sure: its last ask, less than 30 s ago, got no answer (not a slow or stuck
  * bridge, not one answering busy, not a browser refusing the address).
@@ -583,6 +607,15 @@ export const researchSyncMethods = uiModule({
         });
         started = true;
         lastActiveTree = DataManager.getCurrentTreeId();
+        // A pairing here made, read or forgotten (spec 174 U4): the conflicts' cards decide here, or ask for it, again.
+        // The research panel's pairing line and a check's "Pair and send" too (spec 175 K1.3, K4).
+        onHerePairingChange(() => {
+            this.refreshResearchConflictCards();
+            this.renderLivePanel();
+        });
+        // A research just connected: pairing offered once when it answers (spec 174 U4 §7).
+        onBridgeStatus((researchId, status) => this.researchHerePairOffer(researchId, status));
+        void loadHerePairings();
         // The page was closed while something was written to the research: its result is not known (§2.7).
         const left = takeLeftPending();
         if (left) {
@@ -726,27 +759,75 @@ export const researchSyncMethods = uiModule({
     },
 
     /**
-     * How a conflict of the active research tree is decided here (src/research-decide.ts):
-     * its bridge answering in this page with `conflict.decide`, else a link into the research, else not on this device.
+     * How a conflict of the active research tree is decided here (src/research-decide.ts, spec 174 U4): sealed as the
+     * app paired here (its bridge says `decide.here`; not paired yet: `pair`), through a device's gateway, else a link
+     * into the research, else not on this device.
      */
     researchConflictDecideMode(): ConflictDecideMode {
-        // View mode (spec 153 §5): the conflict's sides only to read, no choice.
+        return this.researchDecideMode('conflict');
+    },
+
+    /**
+     * The app offers to decide this conflict by a side (canDecideInApp) with the active research's features as its
+     * bridge says them now, else as it said them last in this page: a child's parents and a person removed on one
+     * side only when the research decides them so (spec 174 U4 §1, §2).
+     */
+    researchConflictDecidable(c: ResearchConflict | null | undefined, person: Pick<Person, 'refn'> | null | undefined): boolean {
+        const id = this.activeResearchId();
+        const features = id ? (this.researchStatusOf(id) ?? lastBridgeStatus(id))?.features : null;
+        return canDecideInApp(c, person, features);
+    },
+
+    /**
+     * The app offers to decide this conflict of the sources by a claim or a conclusion (canDecideClaimsInApp, spec 177
+     * §1) with the active research's features as its bridge says them now, else as it said them last in this page.
+     */
+    researchClaimsDecidable(c: ResearchConflict | null | undefined, person: Pick<Person, 'refn'> | null | undefined): boolean {
+        // A device of the home network: its gateway's actions say it (`conflict.claims`, spec 177 §9), not the features.
+        if (inDeviceMode() && !DataManager.isBrowse()) {
+            return canDecideClaimsInApp(c, person, researchDeviceAllows('conflict-claim') ? [DECIDE_CLAIMS_FEATURE, DECIDE_HERE_FEATURE] : []);
+        }
+        const id = this.activeResearchId();
+        const features = id ? (this.researchStatusOf(id) ?? lastBridgeStatus(id))?.features : null;
+        return canDecideClaimsInApp(c, person, features);
+    },
+
+    /**
+     * How a conflict of the sources is decided here (spec 177 §9): as any conflict (researchDecideMode), on a device
+     * only when its gateway announced deciding them (`conflict.claims`), else not on this device.
+     */
+    researchClaimsDecideMode(): DecideMode {
+        if (inDeviceMode() && !DataManager.isBrowse()) return researchDeviceAllows('conflict-claim') && !deviceAwayNow() ? 'device' : 'none';
+        return this.researchDecideMode('conflict');
+    },
+
+    /** How a conflict or a hypothesis of the active research tree is decided here (researchConflictDecideMode). */
+    researchDecideMode(kind: DecideKind): DecideMode {
+        // View mode (spec 153 §5): the sides only to read, no choice.
         if (DataManager.isBrowse()) return 'none';
         // A device of the home network (spec 094 §4, 4.8): through its gateway when announced, never a link.
-        if (inDeviceMode()) return researchDeviceAllows('conflict') ? 'bridge' : 'none';
+        // Away from home (spec 174 U4 §8): decided on the computer or a device at home.
+        if (inDeviceMode()) return researchDeviceAllows(kind) && !deviceAwayNow() ? 'device' : 'none';
         // The showcase (spec 143 K4.1): never through its bridge (only read); its links drawn greyed.
-        if (inShowcase()) return this.researchLinkAvailable('conflict') ? 'link' : 'none';
+        if (inShowcase()) return this.researchLinkAvailable(kind) ? 'link' : 'none';
         const id = this.activeResearchId();
         const status = id ? this.researchStatusOf(id) : null;
-        return conflictDecideMode({ bridge: status ? { features: status.features } : null, linkAvailable: this.researchLinkAvailable('conflict') });
+        return decideMode({
+            features: status?.features ?? null,
+            paired: !!id && herePairingFor(id) !== null,
+            device: false,
+            deviceAllows: false,
+            linkAvailable: this.researchLinkAvailable(kind),
+        });
     },
 
     /**
      * How the card of a hypothesis of the active research tree is offered (spec 074, DEV §2):
      * the research's features as its bridge says them now, else as it said them last in this
      * page; the `hypothesis` link announced on this computer; a tree that takes no edits only read.
+     * `direct: false`: as through the link only (the surfaces that do not decide here yet).
      */
-    researchHypothesisPickable(h: ResearchHypothesis): HypothesisPick {
+    researchHypothesisPickable(h: ResearchHypothesis, opts: { direct?: boolean } = {}): HypothesisPick {
         const id = this.activeResearchId();
         const status = id ? this.researchStatusOf(id) ?? lastBridgeStatus(id) : null;
         return hypothesisPickable(h, {
@@ -754,26 +835,78 @@ export const researchSyncMethods = uiModule({
             features: status?.features ?? null,
             // A device decides through its gateway when announced (spec 094 §4, 4.8).
             linkAvailable: inDeviceMode() ? researchDeviceAllows('hypothesis') : this.researchLinkAvailable('hypothesis'),
+            // The research's bridge decides as the app paired here, or a device's gateway (spec 174 U4 §5, §8): no terminal.
+            ...(opts.direct === false ? {} : { decide: this.researchDecideMode('hypothesis') }),
         });
     },
 
     /**
-     * Decide a conflict (later a hypothesis) of the active research tree through its bridge: one
-     * request, as the only window doing a research step for the tree (a send of another window
-     * goes first). The answer typed; never throws. Changes nothing of the tree (the research's new
-     * head is noted).
+     * Ask the active research's bridge to pair this page here (spec 174 U4): the code shows in a window of the
+     * research's computer, typed then into researchHerePairFinish. Refused: why (HerePairRefused); no research
+     * bridge known for the active tree: `unknown`. `target`: a research of its own (the followed one's bridge, spec
+     * 175 K1.3, K4.2) in place of the active tree's.
      */
-    async postDecide<K extends DecideKind>(kind: K, id: string, body: DecideBody<K>): Promise<DecideResult> {
+    async researchHerePairStart(target?: { base: string; researchId: string }): Promise<{ ok: true; tries: number; expiresAt: number } | HerePairRefused> {
+        const ctx = target ? null : this.researchSyncLink();
+        const bridge = ctx ? parseLiveBridge(storedResearchBridge(ctx.link.id)?.base) : null;
+        const to = target ?? (ctx && bridge ? { base: bridge.base, researchId: ctx.link.id } : null);
+        herePending = null;
+        if (!to) return { ok: false, code: 'unknown', status: 0, reason: '' };
+        const r = await startHerePairing(to.base);
+        if (!r.ok) return r;
+        herePending = { researchId: to.researchId, base: to.base, start: r.start, ...(target ? { own: true } : {}) };
+        return { ok: true, tries: r.start.tries, expiresAt: r.start.expiresAt };
+    },
+
+    /**
+     * Finish the pairing asked (researchHerePairStart) by the code the research's window shows: kept for that research
+     * (its key in this browser's IndexedDB only). None asked, or asked of another research than the active one:
+     * `pair.expired` (ask again). A wrong code: `pair.code` with the tries left (the pairing asked stays).
+     */
+    async researchHerePairFinish(code: string): Promise<{ ok: true; paired: HerePaired } | HerePairRefused> {
+        const pending = herePending;
+        const ctx = this.researchSyncLink();
+        if (!pending || (!pending.own && (!ctx || ctx.link.id !== pending.researchId))) {
+            herePending = null;
+            return { ok: false, code: 'pair.expired', status: 0, reason: '' };
+        }
+        const r = await finishHerePairing(pending.base, pending.researchId, pending.start, code);
+        if (r.ok || r.code !== 'pair.code') herePending = null;
+        if (r.ok) this.refreshResearchSyncUi();
+        return r;
+    },
+
+    /**
+     * Decide a conflict or a hypothesis of the active research tree: sealed as the app paired here, or through a
+     * device's gateway (never unsealed through the bridge: a mode that is not one of those sends nothing); one
+     * request, as the only window doing a research step for the tree (a send of another window goes first). The
+     * answer typed; never throws. Changes nothing of the tree. `ownHead`: the decision leaves the tree's data as
+     * they are (the app's value kept) — its commit is the tree's own, the research's new head taken
+     * (researchTakeOwnWriteHead; K1.5: no "newer version" for a tree that did not change); else the research's new
+     * head is only noted (its version brings the value: loaded as after any decision for the research's side).
+     */
+    async postDecide<K extends DecideKind>(kind: K, id: string, body: DecideBody<K>, opts: { ownHead?: boolean; claims?: boolean } = {}): Promise<DecideResult> {
         const ctx = this.researchSyncLink();
         const bridge = ctx ? parseLiveBridge(storedResearchBridge(ctx.link.id)?.base) : null;
         let result: DecideResult = { ok: false, code: 'network', status: 0, reason: '' };
         if (!ctx || !bridge) return result;
+        // A conflict of the sources (spec 177): on a device by its own right of the gateway.
+        const mode = opts.claims ? this.researchClaimsDecideMode() : this.researchDecideMode(kind);
+        const target = decideTarget(mode, bridge.base, ctx.link.id);
+        if (!target) return { ok: false, code: mode === 'pair' ? 'unpaired' : 'invalid', status: 0, reason: '' };
         await this.researchWindowLock(ctx.treeId, false, async () => {
-            result = await postBridgeDecide(bridge.base, kind, id, body, { device: inDeviceMode() });
+            result = await postDecide(target, kind, id, body);
         });
-        // The research's version after the write: known at once (not only at the next ask).
+        // The research's version after the write: known at once (not only at the next ask). Its own: the commit's
+        // `parent` the research says with every decision is the head before it (nothing asked first — a status that
+        // hangs would hold the decision); an answer without it is only noted (an agent's commit meanwhile is never
+        // taken in as the tree's own).
         const answer = result as DecideResult;
-        if (answer.ok && answer.head) {
+        if (answer.ok && answer.head && answer.parent && opts.ownHead) {
+            this.researchTakeOwnWriteHead(ctx.link.id, '', answer.head, answer.parent);
+        } else if (answer.ok && answer.head) {
+            // Its version loads next (the caller ends that: researchDecideLoadEnd), never said as newer meanwhile.
+            decideLoading.add(`${ctx.link.id}|${answer.head}`);
             const rt = runtime.get(ctx.link.id);
             if (rt?.status) runtime.set(ctx.link.id, { ...rt, status: { ...rt.status, head: answer.head } });
             noteResearchBridgeStatus(ctx.link.id, null, answer.head);
@@ -781,6 +914,50 @@ export const researchSyncMethods = uiModule({
         // Its "Awaiting action" as the research has it now in the overview viewed without following.
         if (answer.ok) this.researchViewedStatusAfterWrite(ctx.link.id);
         return answer;
+    },
+
+    /**
+     * Decide several of the active research tree at once (spec 174 U4 §6): sealed as the app paired here, or through a
+     * device's gateway (several in one request when it announces that, else one by one); as postDecide — nothing of
+     * the tree changes, `ownHead`: none of them changes the tree's data, the research's new head is the tree's own
+     * (K1.5), else only noted (its version is loaded after).
+     */
+    async postDecideBulk(kind: DecideKind, items: readonly DecideBulkItem[], note: string, opts: { ownHead?: boolean } = {}): Promise<DecideBulkResult> {
+        const ctx = this.researchSyncLink();
+        const bridge = ctx ? parseLiveBridge(storedResearchBridge(ctx.link.id)?.base) : null;
+        let result: DecideBulkResult = { ok: false, code: 'network', status: 0, reason: '' };
+        if (!ctx || !bridge) return result;
+        const mode = this.researchDecideMode(kind);
+        const target = decideTarget(mode, bridge.base, ctx.link.id, mode === 'device' ? researchDeviceState()?.actions ?? [] : []);
+        if (!target) return { ok: false, code: mode === 'pair' ? 'unpaired' : 'invalid', status: 0, reason: '' };
+        // The tree's head as the run starts: the research writes the items one after another under its write lock, a
+        // commit each, and says the last one's parent — with several written that is the one before it, its own too.
+        const before = ctx.link.head ?? '';
+        await this.researchWindowLock(ctx.treeId, false, async () => {
+            result = await postDecideBulkTo(target, items, note);
+        });
+        const answer = result as DecideBulkResult;
+        if (answer.ok && answer.decided > 0 && answer.head && answer.parent && opts.ownHead) {
+            this.researchTakeOwnWriteHead(ctx.link.id, '', answer.head, answer.decided === 1 ? answer.parent : before);
+        } else if (answer.ok && answer.head) {
+            if (answer.decided > 0) decideLoading.add(`${ctx.link.id}|${answer.head}`);
+            const rt = runtime.get(ctx.link.id);
+            if (rt?.status) runtime.set(ctx.link.id, { ...rt, status: { ...rt.status, head: answer.head } });
+            noteResearchBridgeStatus(ctx.link.id, null, answer.head);
+        }
+        if (answer.ok && answer.decided > 0) this.researchViewedStatusAfterWrite(ctx.link.id);
+        return answer;
+    },
+
+    /**
+     * The version of a decision made here is loaded, or left for later (the Load dialog's "Later", not readable,
+     * another tree): its head (the decision's answer's) is said as any again — a newer version when not loaded.
+     */
+    researchDecideLoadEnd(head: string | undefined): void {
+        if (!head || decideLoading.size === 0) return;
+        let gone = false;
+        for (const key of [...decideLoading]) if (key.endsWith(`|${head}`)) gone = decideLoading.delete(key) || gone;
+        if (gone) this.refreshResearchSyncUi();
     },
 
     /**
@@ -912,10 +1089,17 @@ export const researchSyncMethods = uiModule({
         }
         const { treeId, link } = ctx;
         if (target === 'base') {
-            const lastCopy = researchAutoState(treeId).lastCopy;
+            const { lastCopy, held, settledConflicts } = researchAutoState(treeId);
+            const from = link.head ?? '';
             TreeManager.patchResearchLink(treeId, { head });
+            // An edit undone later stays on the research's head: the write left the data as they were.
+            DataManager.rebaseUndoHead(treeId, from, head);
             // The copy the research took in still is the base of the next send (no version was loaded).
             if (lastCopy?.base === (parent || before)) patchResearchAutoState(treeId, { lastCopy: { ...lastCopy, base: head } });
+            // The conflicts read from a version not loaded and those decided from here still go with the tree's
+            // head (the read ones are read again from the new head: researchConflictSettle, the next ask).
+            if (held?.base === from) patchResearchAutoState(treeId, { held: { ...held, base: head } });
+            if (settledConflicts?.base === from) patchResearchAutoState(treeId, { settledConflicts: { ...settledConflicts, base: head } });
         } else {
             TreeManager.patchResearchLink(treeId, { sent: { ...link.sent!, replyHead: head } });
         }
@@ -1084,6 +1268,7 @@ export const researchSyncMethods = uiModule({
         const rt = runtime.get(researchId);
         if (!rt || rt.up) return null;
         const s = strings.sync;
+        if (rt.busy) return { title: s.stateBusy, sub: s.busySub, warn: false };
         if (rt.why === 'hung') return { title: s.stateNotResponding, sub: s.notRespondingSub, warn: true };
         if (rt.why === 'refused') return { title: s.stateAddressRefused, sub: s.addressRefusedSub, warn: true };
         if (rt.why === 'denied') return { title: s.stateBlocked, sub: blockedSub(), warn: true };
@@ -1182,6 +1367,7 @@ export const researchSyncMethods = uiModule({
             safari,
             remoteHead,
             ownHead: link.sent?.state === 'written' && link.sent.ownBase ? link.sent.replyHead ?? '' : '',
+            ownLoading: !!remoteHead && decideLoading.has(`${link.id}|${remoteHead}`),
             stale: isTreeStale(treeId),
             heldConflicts: (this.researchHeld(treeId)?.takeovers.length ?? 0) > 0,
             openConflicts: this.researchSendsOpenConflicts(treeId, link) > 0,
@@ -1225,6 +1411,7 @@ export const researchSyncMethods = uiModule({
             let status: LiveStatus | null = null;
             let blocked = false;
             let busyFor = 0;
+            let busy: BridgeStatusBusy | null = null;
             let why: BridgeRuntime['why'] = '';
             let timedOut = false;
             let deviceActions: unknown;
@@ -1240,11 +1427,16 @@ export const researchSyncMethods = uiModule({
                     status = sanitizeLiveStatus(await completeStatus(url, json, readStatusPart));
                 }
                 // Busy (starting up, a long write): ask again after the time it names.
-                else if (res.status === 503) busyFor = retryAfterMs(res.headers.get('Retry-After'));
+                else if (res.status === 503) {
+                    busy = await statusBusyOf(res);
+                    busyFor = busy?.retryMs ?? retryAfterMs(res.headers.get('Retry-After'));
+                }
                 // Something answers there, but not to this address (an old token, another tree's bridge).
                 else if (res.status === 401 || res.status === 403 || res.status === 404) why = 'refused';
             } catch (err) {
-                blocked = err instanceof TypeError;
+                // A part of the status said research.busy (/status/<part>): busy as the status itself.
+                if (err instanceof BridgeStatusBusy) { busy = err; busyFor = err.retryMs; }
+                else blocked = err instanceof TypeError;
                 // No answer in time: slow, or stuck once it happens a few times in a row (B5 of the rc.22 round).
                 if ((err as { name?: string })?.name === 'AbortError' || (err as { name?: string })?.name === 'TimeoutError') timedOut = true;
                 // Refused by the browser itself: never said as "not running" (F4 of the Windows round).
@@ -1255,12 +1447,23 @@ export const researchSyncMethods = uiModule({
             const prev = runtime.get(researchId);
             // Slow, not stuck: what it said last stands (nothing is called off, no "strom live stop").
             if (tally.keepLast) return prev?.up ? prev.status : null;
+            // Busy working its state out (503 research.busy): it runs. What it said last stands, as with
+            // a slow answer; asked again after its Retry-After. Nothing known yet: "busy", not "not running".
+            if (busy && !status) {
+                const until = Date.now() + busyFor;
+                if (prev?.up) { prev.busyUntil = until; return prev.status; }
+                runtime.set(researchId, { up: false, checkedAt: Date.now(), status: null, blocked: false,
+                    downSince: prev?.downSince || Date.now(), busyUntil: until, busy: true, why: '' });
+                return null;
+            }
             if (tally.hung) why = 'hung';
             // An address of another research (the port went to another tree's bridge): not ours.
             if (status && status.treeId !== researchId) { status = null; why = 'refused'; }
             const downSince = status ? 0 : (prev?.up || !prev?.downSince ? Date.now() : prev.downSince);
             runtime.set(researchId, { up: !!status, checkedAt: Date.now(), status, blocked: !status && blocked, downSince,
                 busyUntil: busyFor ? Date.now() + busyFor : 0, why: status ? '' : why });
+            // Down: the research builds its search index again when it comes back, its first query waits longer (spec 165 §7).
+            if (!status) forgetFindAnswered(bridge.base);
             // A showcase (spec 143 K4): its snapshot, read as any status; nothing of it kept as this computer's
             // research's links or what waits there.
             if (status && showcaseResearchKnown(researchId)) tellBridgeStatus(researchId, status);
@@ -3235,7 +3438,7 @@ export const researchSyncMethods = uiModule({
         if (found.size !== 1) return null;
         const [[conflictId, { personId, conflict }]] = [...found];
         const person = DataManager.getPerson(personId);
-        if (!person || !canDecideInApp(conflict, person)) return null;
+        if (!person || !this.researchConflictDecidable(conflict, person)) return null;
         // Between two sends of two devices (spec 094 K2.4): whose edits, after whom and what.
         const devices = conflictDeviceWords(researchConflictSides(treeId, conflictId));
         return { personId, conflictId, devices, lead: [shownNameOrEmpty(person), researchConflictTitle(conflict), devices ? conflictDevicePair(devices) : ''].filter(Boolean).join(' · ') };
@@ -3568,7 +3771,9 @@ export const researchSyncMethods = uiModule({
             waitThenLoad: () => ({ tone: 'neutral', title: s.stateSent(when(state.sent?.at), state.sent?.changes ?? null),
                 sub: s.waitThenLoadSub, actions: [{ action: 'cancelLoad', label: s.cancelLoad, asLink: true }] }),
             // Stuck or blocked by the browser: the way out first, starting the research always beside it (never neither).
-            bridgeDown: () => rt?.why === 'hung'
+            bridgeDown: () => rt?.busy
+                ? { tone: 'quiet', title: s.stateBusy, sub: s.busySub }
+                : rt?.why === 'hung'
                 ? { tone: 'warn', title: s.stateNotResponding, sub: s.notRespondingSub, actions: start.map(a => ({ ...a, asLink: true })) }
                 : rt?.why === 'denied'
                     ? { tone: 'warn', title: s.stateBlocked, sub: blockedSub(), actions: [{ action: 'allowHow', label: s.allowHow }, ...start.map(a => ({ ...a, asLink: true }))] }
@@ -3624,6 +3829,14 @@ export const researchSyncMethods = uiModule({
         if (connNote && !['bridgeDown', 'unsentBridgeDown', 'autoBridgeDown', 'writtenConflicts', 'rejected', 'safari', 'stale'].includes(state.kind)) {
             b.sub = [b.sub, `${connNote.title}.`, connNote.sub].filter(Boolean).join(' ');
             if (connNote.warn) b.tone = 'warn';
+        }
+        // The bridge there but busy working its state out: no "not running", no way to start it.
+        if (rt && !rt.up && rt.busy && ['unsentBridgeDown', 'autoBridgeDown'].includes(state.kind)) {
+            b.tone = 'quiet';
+            b.title = s.stateBusy;
+            b.note = undefined;
+            b.sub = [b.sub, s.busySub].filter(Boolean).join(' ');
+            b.actions = [];
         }
         // The bridge there but stuck, or answering not to this app: said as such whatever waits (B4, B5).
         if (rt && !rt.up && (rt.why === 'hung' || rt.why === 'refused' || rt.why === 'denied') && ['unsentBridgeDown', 'autoBridgeDown'].includes(state.kind)) {
@@ -3840,10 +4053,39 @@ export const researchSyncMethods = uiModule({
     researchConflictsShown(personId: PersonId): ResearchConflict[] {
         const treeId = DataManager.getCurrentTreeId();
         const held = treeId ? this.researchHeld(treeId) : null;
-        const list = held && personId in held.persons ? held.persons[personId] : DataManager.getPerson(personId)?.research?.conflicts ?? [];
+        const own = held && personId in held.persons ? held.persons[personId] : DataManager.getPerson(personId)?.research?.conflicts ?? [];
+        // A child's parents (FAMC) are shown at the parents of both sides too (spec 174 U4 §1).
+        const parents = this.researchParentConflicts(personId);
+        const list = parents.length ? [...own, ...parents] : own;
         const settled = treeId ? this.researchSettledConflicts(treeId) : null;
         if (!settled) return list;
         return list.filter(c => !(c.status === 'open' && settled.has(c.id)) || !!this.researchConflictCardState(researchConflictRef(c.id) ?? ''));
+    },
+
+    /**
+     * The conflicts of a child's parents (FAMC) a person is a parent of on either side — as the research names the
+     * parents by their numbers —, from the children's conflicts (held from a version not loaded, else the data's).
+     */
+    researchParentConflicts(personId: PersonId): ResearchConflict[] {
+        const refn = DataManager.getPerson(personId)?.refn?.trim();
+        if (!refn) return [];
+        const treeId = DataManager.getCurrentTreeId();
+        const held = treeId ? this.researchHeld(treeId) : null;
+        const found: ResearchConflict[] = [];
+        const seen = new Set<string>();
+        const scan = (list: readonly ResearchConflict[] | undefined): void => {
+            for (const c of list ?? []) {
+                if (c.fact.trim().toUpperCase() !== 'FAMC' || seen.has(c.id) || c.child === refn) continue;
+                if (!c.values.some(v => v.parents?.persons.includes(refn))) continue;
+                seen.add(c.id);
+                found.push(c);
+            }
+        };
+        for (const p of DataManager.getAllPersons()) {
+            if (p.id === personId) continue;
+            scan(held && p.id in held.persons ? held.persons[p.id] : p.research?.conflicts);
+        }
+        return found;
     },
 
     /**
@@ -4178,7 +4420,7 @@ export const researchSyncMethods = uiModule({
             if (researchSendMode(link) === 'off') {
                 if (quietMarkOff) { hide(); return; }
                 const down = kind === 'bridgeDown';
-                const label = down ? s.stateBridgeDown : s.sendOffLine;
+                const label = down ? bridgeDownWord(ctx.link.id) : s.sendOffLine;
                 set('is-send', `<button type="button" class="research-sync-mark" id="research-sync-mark" data-look="${down ? 'ghost' : 'off'}"`
                     + ` title="${esc(label)}" aria-label="${esc(label)}" onclick="${call('openResearchSyncMenu')}">`
                     + `<span class="research-sync-mark-${down ? 'ghost' : 'dot'}" aria-hidden="true"></span></button>`);
@@ -4192,8 +4434,9 @@ export const researchSyncMethods = uiModule({
                 // Changes waiting for a research that is not running: their number stays in sight beside the mark (audit 017 a-D6).
                 const waiting = kind === 'unsentBridgeDown' ? this.researchRestingWaitingCount() : 0;
                 const lwm = researchAutoState(ctx.treeId).lastWritten;
-                const label = waiting ? `${s.stateBridgeDown} · ${s.waitingN(waiting)}`
-                    : down ? (lwm ? s.markBridgeDown(when(lwm.at)) : s.stateBridgeDown) : lwm ? s.writtenAt(when(lwm.at)) : s.stateInSync;
+                const downWord = bridgeDownWord(ctx.link.id);
+                const label = waiting ? `${downWord} · ${s.waitingN(waiting)}`
+                    : down ? (lwm && !runtime.get(ctx.link.id)?.busy ? s.markBridgeDown(when(lwm.at)) : downWord) : lwm ? s.writtenAt(when(lwm.at)) : s.stateInSync;
                 set('is-send is-reserved', `<button type="button" class="research-sync-mark research-sync-mark--reserved${waiting ? ' research-sync-mark--count' : ''}" id="research-sync-mark" data-look="${down ? 'ghost' : 'dot'}"`
                     + ` title="${esc(label)}" aria-label="${esc(label)}" onclick="${call('openResearchSyncMenu')}">`
                     + `<span class="research-sync-mark-${down ? 'ghost' : 'dot'}" aria-hidden="true"></span>${markCount(waiting)}</button>`
@@ -4236,7 +4479,7 @@ export const researchSyncMethods = uiModule({
             look = known ? 'ghost' : 'ring';
             count = this.researchRestingWaitingCount();
             const waiting = count ? s.waitingN(count) : s.stateUnsentShort;
-            label = known ? `${s.stateBridgeDown} · ${waiting}` : waiting;
+            label = known ? `${bridgeDownWord(ctx.link.id)} · ${waiting}` : waiting;
         } else if (kind === 'autoWaiting') {
             look = 'ring';
             label = s.markWaiting(this.researchAutoDueClock(ctx.treeId));
@@ -4245,7 +4488,7 @@ export const researchSyncMethods = uiModule({
             label = s.markPending(when(state.sent?.at));
         } else if (kind === 'bridgeDown' || kind === 'autoBridgeDown') {
             look = 'ghost';
-            label = lw ? s.markBridgeDown(when(lw.at)) : s.stateBridgeDown;
+            label = lw && !runtime.get(ctx.link.id)?.busy ? s.markBridgeDown(when(lw.at)) : bridgeDownWord(ctx.link.id);
         } else if (kind === 'notTaken') {
             look = 'dot';
             label = s.stateUnsent;

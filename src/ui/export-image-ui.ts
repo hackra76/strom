@@ -11,7 +11,7 @@ import { strings } from '../strings.js';
 import {
     buildTreeSvg, computeBounds, escapeXml, PosterOptions, PosterFooterMeta, posterFooterHeight, posterViewLabel, POSTER_PADDING, PNG_SCALE,
 } from '../export-image.js';
-import { buildFanModel, buildFanPosterSvg, fanPosterGeometry, fanLineages, FAN_SVG_TEXT_FLOOR_PX } from '../fan-chart.js';
+import { buildFanModel, buildFanPosterSvg, fanPosterGeometry, fanLineages, FAN_SVG_TEXT_FLOOR_PX, fanKeepWithoutLiving } from '../fan-chart.js';
 import { svgToPngDataUrl } from './svg-png.js';
 import { fanStyleFont } from '../fan-colors.js';
 import { fanMeasureFor } from '../fan-labels.js';
@@ -25,7 +25,9 @@ import { runBusy, activatedElement, nextPaint } from './busy.js';
 import { imagesBeforeOutput } from './output-images.js';
 import { LayoutConfig, Person, PersonId, StromData, TreeSpacing, ViewMode } from '../types.js';
 import { layoutConfigFor, personCardHeight } from '../layout-config.js';
-import { applyLivingPrivacy, PrivacyMode, protectedPersonIds } from '../privacy.js';
+import { PrivacyMode, protectedPersonIds } from '../privacy.js';
+import { protectForOutput } from '../output-privacy.js';
+import { defaultOutputPrivacy, rememberOutputPrivacy } from '../output-privacy-default.js';
 import { bindPrivacyBlock, privacyBlockHtml } from './privacy-block.js';
 import { MQ_MOBILE } from '../breakpoints.js';
 import { classifyBranches, BranchSet } from '../branch-colors.js';
@@ -60,9 +62,11 @@ function posterFilename(ext: string): string {
 }
 
 /**
- * The poster's protection of the living (spec 151 §4): the Settings' default
- * at the first opening of the page, then kept while the page is open (null:
- * not opened yet); `posterPrivacyTouched`: chosen by hand.
+ * The poster's protection of the living (spec 151 §4, spec 166 K1.5): at each
+ * opening the mode chosen for the tree, else the Settings' default
+ * (defaultOutputPrivacy, as every output's dialog); a choice is remembered for
+ * the tree (null: not opened yet); `posterPrivacyTouched`: not Settings' own
+ * default (chosen for the tree or by hand).
  */
 let posterPrivacyChoice: PrivacyMode | null = null;
 let posterPrivacyTouched = false;
@@ -85,16 +89,10 @@ function posterData(): { data: StromData; living: ReadonlySet<string>; omit: boo
     // cards, empty sectors, no rows — so the data keeps them nameless ("Living person").
     const omit = mode === 'omit';
     return {
-        data: applyLivingPrivacy(full, mode, year, { keepDeceasedSources: true, ...(omit ? { omitAsBlank: true } : {}) }),
+        data: protectForOutput(full, mode, 'poster', { year }),
         living: new Set<string>(protectedPersonIds(full, year)),
         omit,
     };
-}
-
-/** The fan's kept sectors without the living (spec 151 P2): within the view's own "Hide others", else the whole tree. */
-function fanKeepWithoutLiving(data: StromData, viewKeep: ReadonlySet<PersonId> | null | undefined, living: ReadonlySet<string>): ReadonlySet<PersonId> {
-    const pool: Iterable<PersonId> = viewKeep ?? (Object.keys(data.persons) as PersonId[]);
-    return new Set([...pool].filter(id => !living.has(id)));
 }
 
 /** The people the poster of the current view prints (its cards, the fan's sectors, the timeline's rows). */
@@ -460,16 +458,18 @@ function buildCurrentPoster(look?: FanLook, file = false): PosterBuild | null {
         const marker = SettingsManager.getBranchMarker();
         const timelineFocus = TreeRenderer.getFocusPersonId();
         const signs = marker !== 'none' && timelineFocus ? classifyBranches(data, timelineFocus) : null;
+        const branches = signs ? { marker, numbered: signs.numbered, lines: signs.map as ReadonlyMap<string, BranchSet> } : null;
         const svg = buildTimelinePosterSvg(model, {
             esc: escapeXml,
             focusId: TreeRenderer.getFocusPersonId(),
             maleColor: rootStyle.getPropertyValue('--male').trim() || '#5b7f9e',
             femaleColor: rootStyle.getPropertyValue('--female').trim() || '#a1706e',
             unknownColor: rootStyle.getPropertyValue('--unknown').trim() || '#857d6c',
-            branches: signs ? { marker, numbered: signs.numbered, lines: signs.map as ReadonlyMap<string, BranchSet> } : null,
+            branches,
             slice: !!slice,
         }, meta);
-        const geom = timelinePosterGeometry(model, meta);
+        // The same name column as the SVG's (DEV osa-jmena §7): the tiles and the picture one width.
+        const geom = timelinePosterGeometry(model, meta, branches);
         return { svg, widthPx: geom.width, heightPx: geom.height, hasContent: geom.hasContent };
     }
 
@@ -717,8 +717,10 @@ export const exportImageMethods = uiModule({
         document.querySelectorAll<HTMLInputElement>('input[name="poster-spacing"]').forEach(radio => {
             radio.checked = radio.value === current;
         });
-        // The protection of the living (spec 151 §4): the Settings' default at the page's first opening, then kept.
-        posterPrivacyChoice ??= SettingsManager.getOutputPrivacy();
+        // The protection of the living (spec 151 §4, spec 166 K1.5): chosen for the tree, else the Settings' default.
+        const privacyStart = defaultOutputPrivacy('poster', TreeManager.getActiveTreeId());
+        posterPrivacyChoice = privacyStart.mode;
+        posterPrivacyTouched = privacyStart.origin === 'tree';
         this.renderPosterPrivacyBlock();
         this.updatePosterSheets();
     },
@@ -734,12 +736,13 @@ export const exportImageMethods = uiModule({
         const mode = posterPrivacyMode();
         const fromSettings = !posterPrivacyTouched && mode === SettingsManager.getOutputPrivacy();
         host.innerHTML = privacyBlockHtml({
-            name: 'poster-privacy', mode, origin: fromSettings ? 'settings' : null, heading: 'field',
+            name: 'poster-privacy', mode, origin: fromSettings ? 'settings' : posterPrivacyTouched ? 'tree' : null, heading: 'field',
             living: posterLivingCount(), short: window.matchMedia(MQ_MOBILE).matches,
         });
         bindPrivacyBlock(host, (m) => {
             posterPrivacyChoice = m;
             posterPrivacyTouched = true;
+            rememberOutputPrivacy('poster', TreeManager.getActiveTreeId(), m);
             host.querySelector('.pv-origin')?.remove();
             this.updatePosterSheets();
         });

@@ -9,7 +9,7 @@
  */
 
 import { rewriteStorySources, storySourceIds } from './story-sources.js';
-import { StromData, Person, PersonId, Partnership, SourceExcerpt } from './types.js';
+import { StromData, Person, PersonId, Partnership, SourceExcerpt, type EventParticipant } from './types.js';
 import { strings } from './strings.js';
 import { latestYearOf, yearOf } from './dates.js';
 import { collectHouses } from './houses.js';
@@ -21,6 +21,7 @@ import { allMedia, dropMediaPlaces, mediaSourceIds, placePartnershipId, placePer
 import { stripAttachments, stripExcerpts } from './attachments.js';
 import { extractSubtree } from './subtree.js';
 import { LAST_FOCUSED, oppositeGender } from './model-values.js';
+import { protectResearchRefs, type CutOutside } from './gift-research-trace.js';
 
 /**
  * How an output shows the living. 'omit' (spec 151 P2, story 4): the living
@@ -91,6 +92,11 @@ export interface ContentOptions {
      * hand still without) or left out (false), applyHouseLocations. Missing: the data's as they are (JSON, a backup).
      */
     houseLocations?: boolean;
+    /**
+     * An output that leaves the tree (spec 167 §4, the HTML; the gift calls applyReliability itself): each fact's
+     * reliability goes with the file (true) or is left out (false, applyReliability). Missing: the data as they are.
+     */
+    reliability?: boolean;
 }
 
 export type SourceImagesChoice = 'none' | 'app' | 'all';
@@ -137,8 +143,8 @@ export function matchContentPreset(opts: ContentOptions): ContentPreset | null {
 
 /**
  * Deep copy with every free-text note removed: person notes, partnership notes,
- * life-event notes, event-participant notes and the narratives (which are the
- * longest free text in the tree). Identity, structure and all other fields are
+ * life-event notes, event-participant notes, the narratives (which are the
+ * longest free text in the tree) and the open question about a person. Identity, structure and all other fields are
  * preserved. Does not mutate the input.
  */
 export function stripNotes(data: StromData): StromData {
@@ -146,6 +152,8 @@ export function stripNotes(data: StromData): StromData {
     for (const person of Object.values(copy.persons)) {
         delete person.notes;
         delete person.story;
+        // The open question is free text about the person too (GEDCOM _QUESTION).
+        delete person.question;
         // What the research knows is free text too (hypotheses, searches).
         delete person.research;
         for (const ev of person.events ?? []) {
@@ -283,6 +291,7 @@ export function applyContentOptions(data: StromData, content: boolean | ContentO
     // The merge history keeps the values a merge changed (notes, sources among them): not without them.
     if (!opts.notes || !opts.sources) delete out.merges;
     if (opts.houseLocations !== undefined) applyHouseLocations(out, opts.houseLocations);
+    if (opts.reliability !== undefined) applyReliability(out, opts.reliability);
     // A fact left out takes its stored import value with it.
     for (const person of Object.values(out.persons)) forgetHiddenImports(person, false);
     for (const ps of Object.values(out.partnerships)) forgetHiddenImports(ps, false);
@@ -335,6 +344,19 @@ export function isLivingPerson(
     const birthYear = bounds?.get(person.id) ?? latestYearOf(person.birthDate);
     if (birthYear === null || birthYear === undefined) return true;
     return currentYear - birthYear < ASSUMED_MAX_AGE;
+}
+
+/**
+ * The living of the tree (spec 151 K1.1): the one set the outputs, the cards'
+ * † and the Timeline share (spec 166 K2.8) — isLivingPerson with the tree's
+ * birth bounds (inferBirthUpperBounds), so a person without dates of their own
+ * but with a child born in 1880 is not living anywhere. No placeholders.
+ */
+export function livingPersonIds(data: StromData, currentYear: number = new Date().getFullYear()): Set<PersonId> {
+    const bounds = inferBirthUpperBounds(data);
+    const out = new Set<PersonId>();
+    for (const p of Object.values(data.persons)) if (!p.isPlaceholder && isLivingPerson(p, currentYear, bounds)) out.add(p.id);
+    return out;
 }
 
 /**
@@ -511,6 +533,57 @@ export function applyHouseLocations(data: StromData, show: boolean): StromData {
     return data;
 }
 
+/** The research's statuses of a holder's facts (`_STROM_STATUS`), see reliability.ts factStatusOf. */
+const STATUS_FIELDS = ['nameStatus', 'marriedNameStatus', 'birthStatus', 'deathStatus', 'startStatus', 'endStatus'] as const;
+
+/**
+ * Each fact's reliability in an output that leaves the tree (spec 167 §4, the HTML and the gift): `on` keeps it;
+ * false leaves out all a fact's mark is read from — the research's origin and status of each fact (events'
+ * too), the confirmations and the research's re-verifications (verify.ts: `confirmed`, `researchVerify` with
+ * its readers), the imports' records and the values and links that came from them. The tree's data (values,
+ * citations, sources) stay. The file then opens with no mark, whatever the reader's Settings say. Mutates `data`.
+ */
+export function applyReliability(data: StromData, on: boolean): StromData {
+    if (on) return data;
+    const holders: (Person | Partnership)[] = [...Object.values(data.persons), ...Object.values(data.partnerships)];
+    for (const h of holders) forgetReliability(h);
+    delete data.imports;
+    return data;
+}
+
+/** One person's or couple's facts without all their marks are read from (applyReliability). Mutates the holder and its events. */
+export function forgetReliability(h: Person | Partnership): void {
+    const rec = h as unknown as Record<string, unknown>;
+    for (const f of STATUS_FIELDS) delete rec[f];
+    for (const e of h.events ?? []) if (e) delete e.status;
+    delete h.researchOrigins;
+    delete h.confirmed;
+    delete h.researchVerify;
+    delete h.importId;
+    delete h.importedValues;
+    if ('importedParents' in h) delete h.importedParents;
+}
+
+/**
+ * A copy of `data` whose people and couples carry no reliability (forgetReliability): all of them, or those
+ * `only` picks (a gift's protected living, spec 167 §4); the others and everything else shared with `data`,
+ * which stays as it is. All of them: the imports' records go too, as applyReliability leaves them out.
+ */
+export function withoutReliability(data: StromData, only?: (h: Person | Partnership) => boolean): StromData {
+    const copyOf = <T extends Person | Partnership>(h: T): T => {
+        const c = { ...h, ...(h.events ? { events: h.events.map(e => (e ? { ...e } : e)) } : {}) } as T;
+        forgetReliability(c);
+        return c;
+    };
+    const persons = { ...data.persons };
+    for (const [id, p] of Object.entries(data.persons)) if (p && (!only || only(p))) persons[id as keyof typeof persons] = copyOf(p);
+    const partnerships = { ...data.partnerships };
+    for (const [id, u] of Object.entries(data.partnerships)) if (u && (!only || only(u))) partnerships[id as keyof typeof partnerships] = copyOf(u);
+    const out: StromData = { ...data, persons, partnerships };
+    if (!only) delete out.imports;
+    return out;
+}
+
 /** First letter + '.', e.g. "Jan" -> "J.". Empty stays empty. */
 function initial(name: string): string {
     const trimmed = name.trim();
@@ -591,10 +664,12 @@ function stripKeepingNames(person: Person): void {
  * Drop a couple's details when either partner is living: when and where they
  * married (or split), the note and the witnesses. The union itself (partners,
  * status, children) is structure and stays. 'initials' keeps the start YEAR,
- * mirroring the birth year it keeps on the person.
+ * mirroring the birth year it keeps on the person, while a partner is not
+ * protected: a union of two protected living people loses its year too
+ * (spec 166 B3, Milan 4 Dec 2026), it would date them both.
  */
-function stripPartnershipDetails(partnership: Partnership, mode: PrivacyMode): void {
-    const startYear = mode === 'initials' ? yearOf(partnership.startDate) : null;
+function stripPartnershipDetails(partnership: Partnership, mode: PrivacyMode, keepYear = true): void {
+    const startYear = mode === 'initials' && keepYear ? yearOf(partnership.startDate) : null;
     delete partnership.startDate;
     delete partnership.startPlace;
     delete partnership.endDate;
@@ -666,6 +741,8 @@ export interface LivingPrivacyOptions {
      * are left out with their links (`omitLivingPersons`).
      */
     omitAsBlank?: boolean;
+    /** The name of a living person under "Hide names" and "Surname only": "Living person" in the output's language (default: the app's). */
+    livingLabel?: string;
 }
 
 /**
@@ -902,6 +979,7 @@ export function namedAsLiving(person: Person, mode: PrivacyMode, label?: string)
     obscureLiving(copy, mode, label);
     delete copy.birthDate;
     forgetHiddenImports(copy, true);
+    forgetReliability(copy);
     return copy;
 }
 
@@ -996,8 +1074,13 @@ export function applyLivingPrivacy(
     for (const partnership of Object.values(copy.partnerships)) {
         if (obscured.has(partnership.person1Id) || obscured.has(partnership.person2Id)) {
             const byName = recent && (recent.has(partnership.person1Id) || recent.has(partnership.person2Id));
-            stripPartnershipDetails(partnership, byName ? 'anonymous' : mode);
+            // Both partners protected living: no year of their union (spec 166 B3).
+            const bothProtected = obscured.has(partnership.person1Id)
+                && !!partnership.person2Id && obscured.has(partnership.person2Id);
+            stripPartnershipDetails(partnership, byName ? 'anonymous' : mode, !bothProtected);
             forgetHiddenImports(partnership, true);
+            // What is left of the union (the year) carries no mark (spec 167 §4).
+            forgetReliability(partnership);
         } else if (shown.has(partnership.person1Id) || shown.has(partnership.person2Id)) {
             const mask = coupleMask(partnership);
             if (mask) maskSensitiveCouple(partnership, mask);
@@ -1018,6 +1101,7 @@ export function applyLivingPrivacy(
         if (recent?.has(person.id) && (mode === 'full' || !living.has(person.id))) {
             stripKeepingNames(person);
             forgetHiddenImports(person, true);
+            forgetReliability(person);
             continue;
         }
         if (!living.has(person.id)) {
@@ -1025,9 +1109,11 @@ export function applyLivingPrivacy(
             continue;
         }
 
-        obscureLiving(person, mode);
+        obscureLiving(person, mode, options.livingLabel);
         // Initials keep the birth year: not of a person kept to their name (K1.4a).
         if (recent?.has(person.id)) delete person.birthDate;
+        // A protected person's facts say nothing, not how well they are backed either (spec 167 §4).
+        forgetReliability(person);
         // The file's values of what was just hidden must not stay behind.
         forgetHiddenImports(person, true);
     }
@@ -1063,6 +1149,14 @@ export function applyLivingPrivacy(
             }
         }
     }
+    // A godparent or witness linked to a protected living person (spec 151, O1) keeps the role and the
+    // link, which now leads to the protected record: never the name the register gives them nor what
+    // the record says about them, which the person's own record no longer shows.
+    forEachParticipant(copy, part => {
+        if (!part.personId || !obscured.has(part.personId)) return;
+        delete part.name;
+        delete part.note;
+    });
     tidyShares(copy);
     // A "?" of a loaded file (a spouse the file names without a name) goes out
     // as its record, with nothing of its own to hide but its ids there, which
@@ -1116,11 +1210,12 @@ export function applyLivingPrivacy(
  * to stand beside goes too. Takes the protected copy (`applyLivingPrivacy`,
  * whose details of the omitted are gone already); returns a new tree.
  */
-export function omitLivingPersons(data: StromData, omitted: ReadonlySet<string>, opts: { dropParticipants?: boolean } = {}): StromData {
+export function omitLivingPersons(data: StromData, omitted: ReadonlySet<string>): StromData {
     if (omitted.size === 0) return data;
     const src = structuredClone(data);
     const gone = (id: string): boolean => omitted.has(id);
-    if (opts.dropParticipants) dropParticipantsOf(src, gone);
+    // A godparent or witness left out goes from the event, never kept there by name (spec 151, O1).
+    dropParticipantsOf(src, gone);
     for (const union of Object.values(src.partnerships)) {
         const out1 = gone(union.person1Id), out2 = gone(union.person2Id);
         if (out1 === out2) continue;
@@ -1181,22 +1276,31 @@ export function omitLivingPersons(data: StromData, omitted: ReadonlySet<string>,
  */
 export function omitLivingForText(tree: StromData, living: ReadonlySet<string>): StromData {
     if (living.size === 0) return structuredClone(tree);
-    return omitLivingPersons(tree, living, { dropParticipants: true });
+    return omitLivingPersons(tree, living);
 }
 
 /** The participants of every event and wedding who are `gone`, left out (not kept by name). Mutates. */
 function dropParticipantsOf(data: StromData, gone: (id: string) => boolean): void {
-    const keep = <T extends { participants?: { personId?: PersonId }[] }>(holder: T): void => {
+    forEachParticipantHolder(data, holder => {
         if (!holder.participants) return;
         const left = holder.participants.filter(part => !part.personId || !gone(part.personId));
         if (left.length === holder.participants.length) return;
         if (left.length) holder.participants = left; else delete holder.participants;
-    };
-    for (const p of Object.values(data.persons)) for (const ev of p.events ?? []) keep(ev);
+    });
+}
+
+/** Every holder of participants: the people's events, the couples (their wedding) and the couples' events. */
+function forEachParticipantHolder(data: StromData, fn: (holder: { participants?: EventParticipant[] }) => void): void {
+    for (const p of Object.values(data.persons)) for (const ev of p.events ?? []) fn(ev);
     for (const u of Object.values(data.partnerships)) {
-        keep(u);
-        for (const ev of u.events ?? []) keep(ev);
+        fn(u);
+        for (const ev of u.events ?? []) fn(ev);
     }
+}
+
+/** Every participant of the people's events, the couples' weddings and the couples' events. */
+function forEachParticipant(data: StromData, fn: (part: EventParticipant) => void): void {
+    forEachParticipantHolder(data, holder => { for (const part of holder.participants ?? []) fn(part); });
 }
 
 /**
@@ -1285,6 +1389,11 @@ export function privacyMarkOf(mode: unknown, living: unknown): PrivacyMark | nul
     return m ? { mode: m, living: markCount(living) } : null;
 }
 
+/** Whether a file's own word on its protection (a mark's or an envelope's mode) protects its living. */
+export function protectsLiving(mode: unknown): boolean {
+    return parsePrivacyFileMode(mode) !== null;
+}
+
 /** The mark of a JSON file (its `privacy` field); null: not a protected file. */
 export function readPrivacyMark(parsed: unknown): PrivacyMark | null {
     if (!parsed || typeof parsed !== 'object') return null;
@@ -1307,19 +1416,26 @@ export function privacyMarkJson(mark: PrivacyMark): { mode: string; living: numb
 }
 
 /**
- * The filter of an output that leaves the tree (spec 151 §12, K1.4): the
- * living as `mode` says, the deceased whole with their sources, citations
- * and attachments; a protected result carries its mark (`privacy`, §13).
- * Full data: a copy, no mark. A house's location hidden by hand is never in a
- * protected result, nor in a `shared` one (spec 145 T10).
+ * The filter of a file that leaves the tree (spec 151 §12, K1.4): the 'html'
+ * or 'share' row of the one protection of the outputs (output-privacy.ts).
  */
-export function applyOutputPrivacy(
-    data: StromData, mode: PrivacyMode, currentYear: number = new Date().getFullYear(), opts: Pick<LivingPrivacyOptions, 'shared'> = {},
-): StromData {
-    const out = applyLivingPrivacy(data, mode, currentYear, { keepDeceasedSources: true, ...(opts.shared ? { shared: true } : {}) });
-    const mark = privacyMarkFor(data, mode, currentYear);
-    if (mark) (out as StromData & { privacy?: unknown })[PRIVACY_MARK_FIELD] = privacyMarkJson(mark);
-    return out;
+export { applyOutputPrivacy } from './output-privacy.js';
+
+/**
+ * The people of `whole` outside the cut `cut` (spec 163 K1.4): the living as
+ * the whole tree's protection takes them (K1.1, by the whole tree's bounds),
+ * the deceased. A cut's research texts name them no more than the whole
+ * tree's output with the same protection does.
+ */
+export function cutOutside(whole: StromData, cut: StromData, currentYear: number = new Date().getFullYear()): CutOutside {
+    const bounds = inferBirthUpperBounds(whole);
+    const living: Person[] = [];
+    const deceased: Person[] = [];
+    for (const p of Object.values(whole.persons)) {
+        if (p.isPlaceholder || cut.persons[p.id]) continue;
+        (isLivingPerson(p, currentYear, bounds) ? living : deceased).push(p);
+    }
+    return { living, deceased };
 }
 
 /**
@@ -1358,29 +1474,16 @@ export function droppedSources(
 }
 
 /**
- * Presumed-deceased set for the † marker (renderer + poster export share this):
- * a recorded death or isDeceased, or an age beyond 120. A person with a birth
- * year is judged by it alone; one without by the latest year they can have
- * been born (inferBirthUpperBounds: their own events, weddings, children's
- * births), unless marked as alive. A descendant's death alone never marks an
- * ancestor (T35: a parent born in 1937 of a child who died is not †). Looser
- * than the privacy heuristic above on purpose — it only drives a display marker.
+ * The people drawn with † (the renderer's cards; the poster has its own
+ * protected copy): everyone the rule of the living (livingPersonIds, 110 years
+ * with the tree's birth bounds) does not keep living — the same line the
+ * Table, the Timeline and every output draw (spec 166 K2.8). A descendant's
+ * death alone never marks an ancestor (T35): it bounds the ancestor's birth
+ * only by the child's own dates. No placeholders.
  */
 export function presumedDeceasedSet(data: StromData, currentYear: number = new Date().getFullYear()): Set<string> {
-    const MARKER_MAX_AGE = 120;
+    const living = livingPersonIds(data, currentYear);
     const out = new Set<string>();
-    let bounds: Map<string, number> | null = null;
-    for (const p of Object.values(data.persons)) {
-        if (p.deathDate || p.isDeceased === true) { out.add(p.id); continue; }
-        const birthYear = yearOf(p.birthDate);
-        if (birthYear !== null) {
-            if (currentYear - birthYear > MARKER_MAX_AGE) out.add(p.id);
-            continue;
-        }
-        if (p.isDeceased === false) continue;
-        bounds ??= inferBirthUpperBounds(data);
-        const latestBirth = bounds.get(p.id);
-        if (latestBirth !== undefined && currentYear - latestBirth > MARKER_MAX_AGE) out.add(p.id);
-    }
+    for (const p of Object.values(data.persons)) if (!p.isPlaceholder && !living.has(p.id)) out.add(p.id);
     return out;
 }

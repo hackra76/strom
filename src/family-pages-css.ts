@@ -172,6 +172,14 @@ button.sp-clip { margin: 0; padding: 0; border: 0; background: none; font: inher
 .sp-kidcard--young { background: var(--card-bg-2); color: var(--text-light); }
 .sp-kid-name { font-size: 15px; font-weight: 600; }
 .sp-kid-note { font-size: 13px; color: var(--text-light); }
+.sp-kid-rel { font-size: 13px; font-style: italic; color: var(--text-light); }
+.sp-aka { font-size: 13.5px; color: var(--text-faint); overflow-wrap: anywhere; }
+.sp-together-note { color: var(--text-light); }
+.sp-couple-photo { margin: 0; max-width: 420px; display: flex; flex-direction: column; gap: 6px; }
+.sp-couple-img { display: block; box-sizing: border-box; width: 100%; border-radius: 6px; border: 1px solid var(--border); }
+img.sp-couple-img { height: auto; }
+span.sp-couple-img { aspect-ratio: var(--pp-ar, 4 / 3); background-size: contain; }
+.sp-couple-photo figcaption { font-size: 12.5px; color: var(--text-light); }
 .sp-story .pp-couple-story { margin: 0; }
 .sp-pfam { display: flex; flex-direction: column; gap: 10px; margin-top: 16px; }
 .sp-pfam-none { margin: 0; font-size: 14px; color: var(--text-light); }
@@ -215,6 +223,7 @@ button.sp-clip { margin: 0; padding: 0; border: 0; background: none; font: inher
   .sp-fam-page { gap: 24px; }
   .sp-partner { padding: 14px 14px; }
   .sp-clipbox { flex-basis: 100%; }
+  .sp-couple-photo { max-width: 100%; }
 }
 /* A phone held sideways: the phone's margins, partners' cards beside each other (8c). */
 @media (max-width: 1024px) and (max-height: 500px) and (orientation: landscape) {
@@ -259,6 +268,24 @@ button.sp-clip { margin: 0; padding: 0; border: 0; background: none; font: inher
   .sp-anc-sum { min-height: 44px; }
   .sp-sel-n > .pp-link, .sp-anc-n > .pp-link { display: inline-flex; align-items: center; min-height: 44px; padding-block: 0; margin-block: 0; }
   .sp-sel-row, .sp-anc-row { padding: 2px 0; }
+}
+/* The fan over the table of ancestors (spec 169 §5): the person page's Ancestors section (person-page-css), the column's
+   whole width; a fan of six rings or more is taller (the phone's less), the touch line only on touch, the note always
+   (in print too). */
+.sp-anc-fan { margin: 4px 0 20px; width: 100%; align-self: stretch; }
+.sp-anc-fan > .pp { width: 100%; max-width: none; margin: 0; padding: 0; background: none; gap: 0; }
+.sp-anc-fan > .pp > * { max-width: none; }
+.sp-anc-fan .pp-anc-fan { margin-top: 0; }
+.sp-anc-fan .pp-anc-fan.sp-fan-deep { --fan-grow: 140px; }
+.sp-anc-fan .pp-anc-tap { display: none; }
+.sp-anc-fan .sp-anc-fan-note { display: block; }
+@media (pointer: coarse) { .sp-anc-fan .pp-anc-tap { display: block; } }
+@media (max-width: 640px) {
+  /* Edge to edge as on a person page, the bleed on the section itself: nothing past its box. */
+  .sp-anc-fan { margin-inline: -16px; width: auto; }
+  .sp-anc-fan .pp-anc-fan { margin-inline: 0; }
+  .sp-anc-fan .pp-anc-legend, .sp-anc-fan .pp-anc-tap { padding-inline: 16px; }
+  .sp-anc-fan .pp-anc-fan.sp-fan-deep { --fan-grow: 84px; }
 }
 /* The whole tree (spec 026 P3 §1, §2.3): its introduction, the choice of a line, "Other families". */
 .sp-counts { display: flex; flex-wrap: wrap; gap: 2px 6px; }
@@ -582,8 +609,12 @@ ${PRINT_ROOT_CSS}  body { background: #fff; }
   .sp-map-people { display: flex !important; flex-wrap: wrap; gap: 0 12px; }
   details.sp-ix-more::details-content, details.sp-anc-more::details-content { content-visibility: visible; display: contents; }
   .sp-anc-sum { display: none !important; }
+  .sp-anc-fan .pp-anc-zoom, .sp-anc-fan .pp-anc-tap { display: none !important; }
+  /* The touch line goes (here and in person-page-css); the note on the ten rings stays: it says why the fan ends before the table (169 V7). */
+  .sp-anc-fan .sp-anc-fan-note { display: block !important; }
+  .sp-anc-fan .pp-anc-fan { height: 90mm; margin-inline: 0; background: none; }
   .sp-on .sp-print-foot { display: block; margin-top: 24px; padding-top: 8px; border-top: 1px solid #cfcfcf; font-size: 11px; color: #4d4d4d; }
-  .sp-card, .sp-row, .sp-union, .sp-partner, .sp-kidcard, .sp-mar { break-inside: avoid; }
+  .sp-card, .sp-row, .sp-union, .sp-partner, .sp-kidcard, .sp-mar, .sp-couple-photo { break-inside: avoid; }
   .sp-tl-ctl, .sp-tl-go, .sp-card-tl { display: none !important; }
   .sp-tl-c > summary .sp-tl-cc::after { content: none; }
   details.sp-tl-c::details-content { content-visibility: visible; display: contents; }

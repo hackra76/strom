@@ -7,7 +7,7 @@ const notWrittenPl = (n: number): string =>
 /** Polish past-tense ending by sex: '' (man), 'a' (woman), '(a)' (not given). */
 const sexEndPl = (sex: string | undefined): string => sex === 'female' ? 'a' : sex === 'male' ? '' : '(a)';
 
-export const plPart2: Pick<StringsType, 'crop' | 'portrait' | 'importImages' | 'outputWebPhotos' | 'outputHouseLocation' | 'imageViewer' | 'attachments' | 'duplicates' | 'minimap' | 'legend' | 'bulk'
+export const plPart2: Pick<StringsType, 'crop' | 'portrait' | 'importImages' | 'outputWebPhotos' | 'outputHouseLocation' | 'outputReliability' | 'imageViewer' | 'attachments' | 'duplicates' | 'minimap' | 'legend' | 'bulk'
     | 'name' | 'person' | 'titles' | 'spacing' | 'marriageOrder' | 'genLabels' | 'branchColors' | 'tour' | 'anniversaries' | 'releaseNotes'
     | 'familyWizard' | 'pwa' | 'fileAccess' | 'sync' | 'researchUpdate' | 'researchImages' | 'treeSettings' | 'media'
     | 'mediaQueue' | 'batch'> = {
@@ -35,6 +35,7 @@ export const plPart2: Pick<StringsType, 'crop' | 'portrait' | 'importImages' | '
         done: 'Gotowe',
         preview: 'Podgląd',
         onCard: (size: string) => `Karta · ${size}`,
+        notOnCard: 'Karty w drzewie nie pokazują zdjęcia (Ustawienia → Karta osoby).',
         personPage: 'Strona osoby',
         familyPages: 'Strony rodzinne',
         savedCircle: 'Na karcie koło, zapisuje się cały kwadrat.',
@@ -74,6 +75,7 @@ export const plPart2: Pick<StringsType, 'crop' | 'portrait' | 'importImages' | '
         others: (n: number) => `i jeszcze ${n}`,
         alsoIn: (names: string) => `Na zdjęciu także: ${names}`,
         researchDown: (n: number) => `Zdjęcia z badania (${n}) są dostępne, gdy badanie działa.`,
+        researchOffWhy: 'Zdjęcia z badania są dostępne, gdy badanie będzie działać.',
         pickLoading: 'Wczytywanie zdjęcia z badania…',
         pickFailed: 'Nie udało się wczytać zdjęcia.',
     },
@@ -91,6 +93,12 @@ export const plPart2: Pick<StringsType, 'crop' | 'portrait' | 'importImages' | '
         housesSwitchHint: 'Wycinek dzisiejszej mapy z punktem każdego domu, współrzędne i pewność dopasowania numeru; wyłączone: tylko miejscowość. Dom z ręcznie ukrytym położeniem pozostaje bez niego.',
         dataSwitchHint: 'Współrzędne domów trafiają do pliku; wyłączone: tylko miejscowość. Dom z ręcznie ukrytym położeniem pozostaje bez nich.',
         handHidden: 'Położenie domu jest ukryte ręcznie; plik poda tylko miejscowość.',
+    },
+
+    outputReliability: {
+        setting: 'Wiarygodność danych w wynikach',
+        settingHint: 'Książka, strony rodzinne, zapisany HTML i Prezent pokazują przy danych, kto za nimi stoi. W każdym wyniku można to wyłączyć.',
+        label: 'Wiarygodność danych',
     },
 
     // Web photos in outputs (spec 145 T8, 1129): the houses' and towns' pictures put into the saved file, loaded from the web or only linked.
@@ -305,7 +313,7 @@ export const plPart2: Pick<StringsType, 'crop' | 'portrait' | 'importImages' | '
         step5Bar: 'Przełączanie widoków: Rodzina, Potomkowie i Tabela są tutaj; Wachlarz przodków, Mapa i Oś czasu są w Więcej.',
         step6: 'Powiększanie, pomniejszanie, widok domyślny lub całe drzewo na ekranie – obszar drzewa można też przeciągać myszą i powiększać kółkiem; klawisz 0 przywraca widok domyślny.',
         step6Touch: 'Powiększanie, pomniejszanie, widok domyślny lub całe drzewo na ekranie – obszar drzewa można też przesuwać palcem i powiększać, rozsuwając dwa palce.',
-        step7: 'Wyszukiwanie dowolnej osoby po imieniu i nazwisku; lejek filtruje według nazwiska, miejsca, lat urodzenia, płci lub statusu żyjący/zmarły.',
+        step7: 'Wyszukiwanie dowolnej osoby po imieniu i nazwisku, w osobach i tekstach drzewa; lejek filtruje według nazwiska, miejsca, lat urodzenia, płci lub statusu żyjący/zmarły.',
         step8: 'Tutaj są rocznice, eksport, rzeczy dla rodziny, ustawienia i Jak działa Strom. Strom eksportuje drzewo jako jeden samodzielny plik, który można wysłać rodzinie.',
     },
 
@@ -446,6 +454,8 @@ export const plPart2: Pick<StringsType, 'crop' | 'portrait' | 'importImages' | '
         unsentNewerSub: 'W badaniu jest też nowsza wersja. Najpierw wymagane jest wysłanie zmian; wczytać ją można w dowolnej chwili później (wcześniej zapisywana jest kopia zapasowa).',
         waitThenLoadSub: 'Po potwierdzeniu w badaniu zostanie wczytana nowa wersja.',
         stateBridgeDown: 'Badanie nie działa',
+        stateBusy: 'Badanie jest zajęte',
+        busySub: 'Ustala swój stan; status pojawi się za chwilę.',
         stateBlocked: 'Przeglądarka nie dopuszcza aplikacji do badania',
         blockedSub: (setting: string) => `Badanie być może działa. W ustawieniach witryny (ikona na lewo od adresu) wymagane jest zezwolenie: ${setting}.`,
         settingApps: '„Aplikacje na urządzeniu” (Apps on device; w starszych wersjach „Dostęp do sieci lokalnej”)',
@@ -528,6 +538,8 @@ export const plPart2: Pick<StringsType, 'crop' | 'portrait' | 'importImages' | '
             'media.eventMissing': 'badanie nie zna tego wydarzenia: plik pozostał przy osobie lub parze',
             'media.unreadable.text': 'znaku w nazwie, tytule lub notatce pliku nie da się odczytać; plik zapisano tak, jak przyszedł',
             'media.unreadable.data': 'danych pliku nie da się odczytać; pliku nie zapisano',
+            'app.unreadable': 'badanie nie mogło tego odczytać; zostaje tylko tutaj w aplikacji',
+            'app.tooLarge': 'ponad limit badania (rozmiar lub liczba list i widoków); zostaje tylko tutaj w aplikacji',
             // A source deleted in the app, not retracted (spec 117 §4; by the research's `why`); a citation of a retracted one.
             'source.retract-skipped:partial': 'źródło niewycofane: plik jest tylko częścią drzewa',
             'source.retract-skipped:stillCited': 'źródło niewycofane: w drzewie jest nadal cytowane',
@@ -746,7 +758,7 @@ export const plPart2: Pick<StringsType, 'crop' | 'portrait' | 'importImages' | '
         bulkLeft: 'Niewczytane zostają w filtrze „Obraz tylko w badaniu”.',
         bulkStopped: (done: number, total: number, size: string) => `Wczytano ${done} z ${total} ${plPl(total, 'źródła', 'źródeł', 'źródeł')} (${size}).`,
         bulkStoppedRest: 'Reszta zostaje w filtrze „Obraz tylko w badaniu” i można ją wczytać tą samą opcją.',
-        bulkBridgeOff: 'Badanie nie działa na tym komputerze.',
+        researchOffWhy: 'Brakujące obrazy zostaną wczytane, gdy badanie będzie działać.',
         bulkBridgeOffRest: 'Reszta zostanie wczytana tą opcją, gdy badanie będzie działać.',
         settings: {
             section: 'Obrazy źródeł',
@@ -787,6 +799,7 @@ export const plPart2: Pick<StringsType, 'crop' | 'portrait' | 'importImages' | '
         originalsEncrypted: 'Drzewo jest zaszyfrowane: gdy badanie nie działa, zapisywany jest tylko podgląd.',
         title: 'Badanie dla drzewa',
         channelBeta: 'Badanie: beta',
+        offWhy: 'Zmiany ustawień i wartości na żywo będą dostępne, gdy badanie zacznie działać.',
         subtitle: (tree: string, research: string, n: number) => `${tree} → badanie „${research}” · ${nPl(n, 'osoba', 'osoby', 'osób')}`,
         transcripts: 'Moje transkrypcje źródeł',
         guide: 'Wskazówka',
@@ -843,7 +856,7 @@ export const plPart2: Pick<StringsType, 'crop' | 'portrait' | 'importImages' | '
         effectArchive: 'Badanie od razu zapisuje każdą wysyłkę. To, co zostanie tutaj usunięte, badanie odkłada i można to przywrócić.',
         deviceNote: 'Zmiany są wysyłane z komputera, na którym działa badanie. Ten wybór obowiązuje dla tego drzewa także tam.',
         statusLast: (t: string, n: number) => `Ostatni zapis w badaniu ${t}${n ? ` · ${syncChangesPl(n)}` : ''}`,
-        statusBridgeDown: 'Badanie nie działa. Zmiany zostaną wysłane, gdy zacznie działać.',
+        statusBridgeDown: 'Zmiany zostaną wysłane, gdy badanie zacznie działać.',
         statusBlocked: 'Przeglądarka blokuje badanie. Zmiany zostaną wysłane, gdy przeglądarka zezwoli na dostęp.',
         statusArchiveBridgeDown: (t: string, n: number) => `Archiwum Strom nie działa od ${t}. ${capFirstPl(syncWaitingPl(n))}, ${plPl(n, 'zostanie wysłana', 'zostaną wysłane', 'zostanie wysłanych')} po jego uruchomieniu.`,
         statusStopped: (r: string) => r ? `Automatyczne wysyłanie zatrzymane: ${r}.` : 'Automatyczne wysyłanie zatrzymane.',

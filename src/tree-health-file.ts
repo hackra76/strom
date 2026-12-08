@@ -19,7 +19,8 @@ import {
 import { summaryKind } from './quality-dismiss.js';
 import { yearOf } from './dates.js';
 import { shownNameOrEmpty } from './person-name.js';
-import { inferBirthUpperBounds, isLivingPerson, type PrivacyMode } from './privacy.js';
+import { inferBirthUpperBounds, isLivingPerson, namedAsLiving, textPrivacyMode, type PrivacyMode } from './privacy.js';
+import { livingIdsOf, protectForOutput } from './output-privacy.js';
 
 /** The title of a group: the type's name; a possible duplicate without the old "(same name and birth year)". */
 /**
@@ -37,6 +38,26 @@ export function healthLivingNames(data: StromData, mode: PrivacyMode, currentYea
         .map(p => shownNameOrEmpty(p))
         .filter(n => n.length > 1)
         .sort((a, b) => b.length - a.length);
+}
+
+/**
+ * What a saved or printed report writes in place of each living person's
+ * name (spec 151, 091 §7; N12 of the review of 4 Dec 2026): the name as the
+ * mode of Settings names them (initials, "Living person", "Living person"
+ * with the surname; under "Leave out the living" as a text names them,
+ * `textPrivacyMode`), "…" where the mode leaves no name. Longest name first,
+ * so a longer name is replaced before a shorter one inside it; none at full
+ * data.
+ */
+export function healthLivingReplacements(data: StromData, mode: PrivacyMode, currentYear: number = new Date().getFullYear()): [string, string][] {
+    if (mode === 'full') return [];
+    const bounds = inferBirthUpperBounds(data);
+    const textMode = textPrivacyMode(mode);
+    return Object.values(data.persons)
+        .filter(p => !p.isPlaceholder && isLivingPerson(p, currentYear, bounds))
+        .map((p): [string, string] => [shownNameOrEmpty(p), shownNameOrEmpty(namedAsLiving(p, textMode)).trim() || '…'])
+        .filter(([n]) => n.length > 1)
+        .sort((a, b) => b[0].length - a[0].length);
 }
 
 export function validationGroupTitle(type: string): string {
@@ -79,6 +100,10 @@ export interface HealthErrorsFileInput {
     extra?: (issue: ValidationIssue) => HealthFileRowExtra | null;
     /** The findings marked "not an error" (a line with their count). */
     dismissed?: number;
+    /** The protection of the living (the mode of Settings; missing: full data). */
+    privacy?: PrivacyMode;
+    /** The year the living are judged by (default: this year). */
+    year?: number;
 }
 
 type FileSeverity = 'error' | 'warning' | 'trace';
@@ -101,9 +126,10 @@ function fileParts(issues: readonly ValidationIssue[]): Array<{ id: FileSeverity
 }
 
 /** One finding: its people with their years, the research's word, what it is about, the detail. */
-function fileRowHtml(issue: ValidationIssue, data: StromData, extra: HealthFileRowExtra | null): string {
+function fileRowHtml(issue: ValidationIssue, data: StromData, extra: HealthFileRowExtra | null, living: ReadonlySet<string>): string {
     const dup = issue.type === 'possibleDuplicate';
-    const ids = extra?.hidePeople ? [] : (issue.personIds ?? []);
+    // A person "Leave out the living" left out of the protected tree goes from the row too.
+    const ids = extra?.hidePeople ? [] : (issue.personIds ?? []).filter(id => !living.has(id) || !!data.persons[id as PersonId]);
     const people = ids.map((id, k) => {
         const person = data.persons[id as PersonId];
         const name = person ? (shownNameOrEmpty(person) || id) : id;
@@ -115,6 +141,8 @@ function fileRowHtml(issue: ValidationIssue, data: StromData, extra: HealthFileR
     let detail = issue.detail ?? '';
     if (issue.subject && detail.startsWith(`${issue.subject} — `)) detail = detail.slice(issue.subject.length + 3);
     if (extra?.hideDetail) detail = '';
+    // The detail of a finding about a protected living person writes their dates and places: never in the file (spec 166 K1.5).
+    if (living.size && (issue.personIds ?? []).some(id => living.has(id))) detail = '';
     const lines = [
         issue.subject ? `<span class="kf-subject">${textEsc(issue.subject)}</span>` : '',
         people ? `<span class="kf-people">${people}</span>` : '',
@@ -133,7 +161,16 @@ function fileRowHtml(issue: ValidationIssue, data: StromData, extra: HealthFileR
 export function healthErrorsFileHtml(input: HealthErrorsFileInput): string {
     const s = strings.treeManager;
     const h = strings.health;
-    const { issues, data } = input;
+    // One protection for the outputs (spec 166 K1.5, finding 1 of the check of 4 Dec 2026): the rows are written from
+    // the protected tree (the treeHealth row of OUTPUT_STEPS), so a living person keeps no more than the mode leaves
+    // (no birth year under "Hide names"); under "Leave out the living" a finding of the living alone is not in the file.
+    const mode = input.privacy ?? 'full';
+    const year = input.year ?? new Date().getFullYear();
+    const living: ReadonlySet<string> = mode === 'full' ? new Set() : livingIdsOf(input.data, year);
+    const data = living.size ? protectForOutput(input.data, mode, 'treeHealth', { year, living }) : input.data;
+    const issues = mode === 'omit' && living.size
+        ? input.issues.filter(i => !(i.personIds?.length && i.personIds.every(id => living.has(id))))
+        : input.issues;
     let html = '<div class="kf-errors">';
     if (issues.length === 0) {
         html += `<p class="kf-passed">${textEsc(s.validationPassed)}</p>`;
@@ -154,7 +191,7 @@ export function healthErrorsFileHtml(input: HealthErrorsFileInput): string {
                     : group.issues;
                 html += `<section class="kf-group kf-group--${severityClass(group.severity)}"><h4 class="kf-group-h">`
                     + `${textEsc(validationGroupTitle(group.type))} <span class="kf-n">${group.issues.length}</span></h4><ul class="kf-rows">`
-                    + rows.map(issue => fileRowHtml(issue, data, extras.get(issue) ?? null)).join('')
+                    + rows.map(issue => fileRowHtml(issue, data, extras.get(issue) ?? null, living)).join('')
                     + '</ul></section>';
             }
             html += '</section>';

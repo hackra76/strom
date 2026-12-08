@@ -49,6 +49,7 @@ import {
     PlaceRecord,
     PersonResearch,
     ResearchConflictValue,
+    ResearchConflict,
     ResearchEdge,
     ResearchEdgeBook,
     ResearchEdgeHypo,
@@ -78,6 +79,12 @@ import { isGedcomDateFormOf } from './gedcom-date-form';
 import { placeKey } from './places';
 import { isPlaceRecordId, sanitizePlaceRecord, PLACE_TEXT_LIMITS } from './place-records';
 import { openHouseRecord, readHouseRecordLine, housesFromRecords, type RawHouseRecord } from './ged-houses.js';
+import { portraitSourceExists } from './photo.js';
+import {
+    appRecordsInOf, CROP_TAG, CROPS_MARK, droppedOf, type GedcomRefsIn, LIST_RECORD, LISTS_MARK, listsFromRecords, MAX_LISTS, MAX_NOTERRS, MAX_VIEWS,
+    noErrsFromRecords, NOTERR_RECORD, NOTERRS_MARK, openAppItem, openNoErr, portraitSourceOf, type RawAppItem, type RawAppMarks, type RawCrop,
+    rawLineValue, readAppItemLine, readCropLine, readNoErrLine, type RawNoErr, VIEW_RECORD, VIEWS_MARK, viewsFromRecords, workingCopySha,
+} from './ged-lists.js';
 import { convertLegacyCensusEvents, coupleEventTypeOfTag, eventValueIsOnTag } from './events';
 import {
     applyShareMark, convertGedShares, isHouseholdShareRole, type PendingCoupleShars, type PendingPersonShars, type RawRoleAt,
@@ -261,7 +268,9 @@ function toStory(raw: RawStory | undefined, mapRefs: (refs?: string[]) => string
  * only): conflicting sources, hypotheses, what was searched.
  */
 interface RawResearch {
-    conflicts: { id: string; fact: string; title: string; stat: string; take: string; kind?: string; review?: string; values: RawResearchValue[]; decision?: RawResearchValue }[];
+    conflicts: { id: string; fact: string; title: string; stat: string; take: string; kind?: string; review?: string; child?: string; values: RawResearchValue[]; decision?: RawResearchValue;
+        /** 3 _STROM_WHY (4 CONC/CONT), 3 _BY, 3 _AT, 3 _STROM_DEVICE under 2 DECI (spec 177), as written. */
+        decided?: { why?: string; by?: string; at?: string; device?: string } }[];
     hypotheses: RawResearchHypothesis[];
     searched: { title: string; date: string; resn: string; at: string }[];
     /** The _STROM_EDGE / _STROM_ISLAND block: its value and the lines under it (level, tag, value). */
@@ -287,6 +296,12 @@ interface RawResearchValue {
     raw?: string;
     /** 3 _STROM_RETRACTED S0042 under a value or the decision: a deleted source it stood on (spec 117 §8). */
     retracted?: string[];
+    /** 3 _STROM_FAM / 3 _STROM_PARENT under a side of a child's parents (FAMC), pointers as written (spec 174 U4). */
+    fam?: string;
+    parents?: string[];
+    /** 3 _STROM_EFFECT / 3 _STROM_SENT under a side of a person removed on one side (PERSON). */
+    effect?: string;
+    sent?: string;
 }
 
 /** `1 _STROM_HYPO` as written (spec 060, 074). */
@@ -324,6 +339,8 @@ interface RawResearchVariant {
 interface ResearchRefs {
     person: (xref: string) => string | undefined;
     familyPartners: (xref: string) => string[] | undefined;
+    /** A family in the file by its research id ("F0003"), else undefined. */
+    family?: (xref: string) => string | undefined;
 }
 
 /** The research block being read, the level-2 line inside it and the level-3 line under that. */
@@ -446,6 +463,26 @@ function conflictReviewOf(value: string | undefined): string | undefined {
     return v && /^[A-Za-z][\w.-]{0,59}$/.test(v) ? v : undefined;
 }
 
+/**
+ * Why, by whom and when a conflict was decided (spec 177, under 2 DECI), cleaned: the reason one line (at most 600
+ * characters), `by` one word, `at` an ISO day, the device's name one line; null when nothing is said.
+ */
+function conflictDecidedOf(raw: { why?: string; by?: string; at?: string; device?: string } | undefined): ResearchConflict['decided'] | null {
+    if (!raw) return null;
+    const line = (v: string | undefined, max: number): string => (v ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
+    const why = line(raw.why, 600);
+    const by = raw.by?.trim().toLowerCase();
+    const at = raw.at?.trim().match(/^\d{4}-\d{2}-\d{2}/)?.[0];
+    const device = line(raw.device, 80);
+    const out = {
+        ...(why ? { why } : {}),
+        ...(by && /^[a-z][a-z-]{0,19}$/.test(by) ? { by } : {}),
+        ...(at ? { at } : {}),
+        ...(device ? { device } : {}),
+    };
+    return Object.keys(out).length > 0 ? out : null;
+}
+
 /** Whose value a conflict proposes to change (GEDCOM 2 _STROM_KIND import | user); anything else says nothing. */
 function conflictKindOf(value: string | undefined): 'import' | 'user' | undefined {
     const v = value?.trim().toLowerCase();
@@ -457,11 +494,24 @@ function toPersonResearch(raw: RawResearch | undefined, mapRefs: (refs: string[]
     const value = (v: RawResearchValue): ResearchConflictValue => {
         const ids = mapRefs(v.sourceRefs);
         // A batch's source label left in front of the claim goes (researchClaimValue).
+        const shown = researchClaimValue(v.value);
+        // A source the claim names that is not in the file (spec 177 §5): its research number, shown without a link.
+        const missing = v.sourceRefs.filter(r => mapRefs([r]).length === 0).map(r => r.replace(/@/g, '').trim()).filter(r => /^S\d{1,9}$/.test(r));
         return {
-            value: researchClaimValue(v.value),
+            value: shown,
+            ...(shown !== v.value ? { asWritten: v.value } : {}),
             ...(ids.length > 0 ? { sourceIds: ids } : {}),
+            ...(missing.length > 0 ? { missingSourceIds: [...new Set(missing)] } : {}),
             ...(v.retracted?.length ? { retracted: [...new Set(v.retracted)] } : {}),
         };
+    };
+    // A side's family (by the research's id, only one in the file) and its parents (their numbers; one not in the
+    // file, or without its number, is not named). Neither said: no parents told (an older research).
+    const sideParents = (v: RawResearchValue): ResearchConflictValue['parents'] | undefined => {
+        if (!v.fam && !v.parents?.length) return undefined;
+        const family = v.fam ? refs?.family?.(v.fam) : undefined;
+        const persons = [...new Set((v.parents ?? []).map(x => refs?.person(x)?.trim()).filter((x): x is string => !!x && RESEARCH_ID.P.test(x)))];
+        return { ...(family ? { family } : {}), persons };
     };
     const sideOf = (v: RawResearchValue): 'user' | 'research' | undefined => {
         const side = v.side?.trim().toLowerCase();
@@ -471,11 +521,21 @@ function toPersonResearch(raw: RawResearch | undefined, mapRefs: (refs: string[]
     const claim = (v: RawResearchValue, fact: string): ResearchConflictValue => {
         const side = sideOf(v);
         const raw = fact === 'SEX' ? v.raw?.trim().toUpperCase() : undefined;
+        const parents = side && fact === 'FAMC' ? sideParents(v) : undefined;
+        const effect = side && fact === 'PERSON' ? v.effect?.trim().toLowerCase() : undefined;
+        const sent = effect === 'remove' ? v.sent?.trim() : undefined;
         return {
             ...value(v),
             ...(side ? { side } : {}),
             ...(raw === 'M' || raw === 'F' || raw === 'U' ? { raw } : {}),
+            ...(parents ? { parents } : {}),
+            ...(effect === 'keep' || effect === 'remove' ? { effect } : {}),
+            ...(sent && /^I\d{1,9}$/.test(sent) ? { sent } : {}),
         };
+    };
+    const conflictChild = (xref: string | undefined): string | undefined => {
+        const refn = xref ? refs?.person(xref)?.trim() : undefined;
+        return refn && RESEARCH_ID.P.test(refn) ? refn : undefined;
     };
     const out: PersonResearch = {};
     const conflicts = raw.conflicts
@@ -492,9 +552,11 @@ function toPersonResearch(raw: RawResearch | undefined, mapRefs: (refs: string[]
                 // (2 VAL with no text, 3 _STROM_SIDE user) — still one of the two sides to decide between.
                 values: c.values.filter(v => v.value || sideOf(v)).map(v => claim(v, fact)),
                 ...(decided && c.decision?.value ? { decision: value(c.decision) } : {}),
+                ...(decided && c.decision?.value && conflictDecidedOf(c.decided) ? { decided: conflictDecidedOf(c.decided)! } : {}),
                 ...(c.take.trim().toUpperCase() === 'Y' ? { take: true as const } : {}),
                 ...(conflictKindOf(c.kind) ? { kind: conflictKindOf(c.kind)! } : {}),
                 ...(conflictReviewOf(c.review) ? { review: conflictReviewOf(c.review)! } : {}),
+                ...(fact === 'FAMC' && conflictChild(c.child) ? { child: conflictChild(c.child)! } : {}),
             };
         })
         .filter(c => c.values.some(v => v.value));
@@ -1232,6 +1294,8 @@ interface RawMedia {
     sha?: string;
     /** _STROM_ORIENT: that original's EXIF orientation. */
     orient?: number;
+    /** `_STROM_CROP`: where the portrait was cut from (spec 168 U3), as written. */
+    crop?: RawCrop;
     /** _DATE: the picture's date as written (MyHeritage), kept with the picture (spec 066 G8). */
     date?: string;
     /**
@@ -1893,6 +1957,12 @@ export interface ParsedGedcom {
     placeRefs?: Map<string, string>;
     /** What a person said about houses (`0 @Hn@ _HOUSE`, spec 030 U4b), as written: see src/ged-houses.ts. */
     houseRecords?: RawHouseRecord[];
+    /** The app's lists and saved views (`_STROM_LIST`, `_STROM_VIEW`, spec 168 U3), as written: see src/ged-lists.ts. */
+    appItems?: RawAppItem[];
+    /** The "not an error" marks (`_STROM_NOTERR`), as written. */
+    noErrs?: RawNoErr[];
+    /** The header's marks of the app's records (`_STROM_LISTS` with its `_DROP`, `_STROM_VIEWS`, `_STROM_CROPS`, `_STROM_NOTERRS`). */
+    appMarks?: RawAppMarks;
     /** Surname-variant groups read from the header NOTE (see exporter marker). */
     surnameGroups: string[][];
     /** Rejected spelling suggestions read from their header NOTE (SURNAME_REJECTIONS_MARKER). */
@@ -2721,15 +2791,20 @@ const MEDIA_CUTOUT_TAG = /^_(?:[A-Z0-9]+_)*CUTOUT(?:_[A-Z0-9]+)*$|^_(?:[A-Z0-9]+
  * keeps the list complete: every `'_XXX'` the reader names is in it.
  */
 export const GEDCOM_READ_UNDERSCORE_TAGS: ReadonlySet<string> = new Set([
-    '_ACCESS', '_AGAINST', '_AT', '_BASIS', '_BOOK', '_BRANCH', '_BY', '_CHOSEN', '_CONF', '_CONFLICT', '_COST', '_COUNT', '_COVERED', '_DATE',
-    '_DIRECTION', '_DRAFT', '_DUP', '_END', '_EST', '_EXPORTED_FROM_SITE_ID', '_FAM', '_FOCUS', '_FREL', '_FSFTID', '_GEN',
-    '_GROUP', '_HELD', '_HOUSE', '_HYPO', '_INTREE', '_ISLAND', '_JOIN', '_KEY', '_LAST', '_LEFT', '_LEVEL', '_LINK', '_MARNM', '_MILI',
+    '_ACCESS', '_AGAINST', '_ANGLE', '_AT', '_BASIS', '_BOOK', '_BRANCH', '_BY', '_CHOSEN', '_CONF', '_CONFLICT', '_COST', '_COUNT', '_COVERED', '_DATA', '_DATE', '_DEL',
+    '_DIRECTION', '_DRAFT', '_DROP', '_DUP', '_END', '_EST', '_EXPORTED_FROM_SITE_ID', '_FAM', '_FOCUS', '_FREL', '_FSFTID', '_GEN',
+    '_GROUP', '_HELD', '_HOUSE', '_HYPO', '_INTREE', '_ISLAND', '_JOIN', '_KEY', '_LAST', '_LEFT', '_LEVEL', '_LINK', '_MARNM', '_MILI', '_MIRROR',
     '_MILT', '_MODE', '_MREL', '_NEAREST', '_NEXT', '_NORECORDS', '_ON', '_PAR', '_PART', '_PARTIAL', '_PEOPLE', '_PERS',
     '_PERSONALPHOTO', '_PICK', '_POS', '_PREV', '_PRIM', '_PRIMARY', '_PRIO', '_PROJECT_GUID', '_PROP', '_QUESTION', '_READERS',
     '_RECORDS', '_REF', '_RELATIONSHIP_STATUS', '_REOPEN', '_RESEARCH', '_ROLE', '_SCOPE', '_SEARCHES', '_SENT', '_SESSIONS',
-    '_SHAN', '_SHAR', '_SOUR', '_STAT', '_STAYS', '_STORY', '_TASK',
-    '_TEST', '_TRIED', '_TXT', '_UID', '_UNTIL', '_UPD', '_URL', '_VAR', '_VIA', '_WHY', '_WITN', '_XREF',
+    '_SHAN', '_SHAR', '_SOUR', '_STAT', '_STAYS', '_STORY', '_SUBJ', '_TASK',
+    '_TEST', '_TRIED', '_TURN', '_TXT', '_UID', '_UNTIL', '_UPD', '_URL', '_VAR', '_VIA', '_WHY', '_WITN', '_XREF',
 ]);
+
+/** A record of the app's own (spec 168 U3): read, never counted as not taken over. */
+function isAppRecordType(type: string): boolean {
+    return type === LIST_RECORD || type === VIEW_RECORD || type === NOTERR_RECORD;
+}
 
 /** Another program's `_XXX` the reader takes nowhere (and no bookkeeping, no id). */
 export function isUnreadUnderscoreTag(tag: string): boolean {
@@ -3417,6 +3492,16 @@ export function* parseGedcomSteps(content: string): Generator<GedcomStep, Parsed
     /** What a person said about houses (`0 @Hn@ _HOUSE`), and the record being read. */
     const houseRecords: RawHouseRecord[] = [];
     let houseRecord: RawHouseRecord | null = null;
+    /** The app's own records (spec 168 U3, src/ged-lists.ts) and the header's marks of them. */
+    const appItems: RawAppItem[] = [];
+    let appItem: RawAppItem | null = null;
+    let listCount = 0;
+    let viewCount = 0;
+    const noErrs: RawNoErr[] = [];
+    let noErr: RawNoErr | null = null;
+    const appMarks: RawAppMarks = { dropped: [] };
+    /** The header's level-1 tag the level-2 lines are under. */
+    let headSub = '';
     const closePlaceRecord = (): void => {
         if (!openPlaceRecord) return;
         const done = finishPlaceRecord(openPlaceRecord);
@@ -3784,6 +3869,22 @@ export function* parseGedcomSteps(content: string): Generator<GedcomStep, Parsed
         if (level === 0 && GED_POINTER.test(tag) && value.trim() === '_HOUSE' && houseRecords.length < 50000) {
             houseRecord = openHouseRecord(tag);
             houseRecords.push(houseRecord);
+        }
+        // The app's lists, saved views and "not an error" marks (spec 168 U3): read here alone, `_DATA` as written.
+        if (level === 0) { appItem = null; noErr = null; }
+        if (appItem && level > 0) {
+            readAppItemLine(appItem, level, tag, value, rawLineValue(lines[rec.src]));
+            continue;
+        }
+        if (noErr && level > 0) {
+            readNoErrLine(noErr, level, tag, value);
+            continue;
+        }
+        if (level === 0 && GED_POINTER.test(tag)) {
+            const kind = value.trim();
+            if (kind === LIST_RECORD && ++listCount <= MAX_LISTS) appItems.push(appItem = openAppItem('list'));
+            else if (kind === VIEW_RECORD && ++viewCount <= MAX_VIEWS) appItems.push(appItem = openAppItem('view'));
+            else if (kind === NOTERR_RECORD && noErrs.length < MAX_NOTERRS) noErrs.push(noErr = openNoErr());
         }
 
         // Citation DATA > DATE (the entry recording date) may sit under a
@@ -4200,7 +4301,7 @@ export function* parseGedcomSteps(content: string): Generator<GedcomStep, Parsed
                 currentRecord = null;
                 currentType = null;
                 currentSource = null;
-                if (!KNOWN_RECORD_TYPES.has(recordType) && recordType && !openPlaceRecord && !houseRecord) drop(recordType);
+                if (!KNOWN_RECORD_TYPES.has(recordType) && recordType && !openPlaceRecord && !houseRecord && !isAppRecordType(recordType)) drop(recordType);
             }
             currentSubTag = null;
             currentEvent = null;
@@ -4261,12 +4362,19 @@ export function* parseGedcomSteps(content: string): Generator<GedcomStep, Parsed
                 else if (tag === '_STROM_ASOF') researchAsOf = value.trim();
                 else if (tag === '_STROM_DIRECTIONS') headDirectionsComplete = value.trim().toUpperCase() === 'Y';
                 else if (tag === '_STROM_LINES') lineageMarker = true;
+                else if (tag === LISTS_MARK) appMarks.lists = true;
+                else if (tag === VIEWS_MARK) appMarks.views = true;
+                else if (tag === CROPS_MARK) appMarks.crops = true;
+                else if (tag === NOTERRS_MARK) appMarks.notErrs = true;
                 else if (tag === MARRIED_LAST_TAG) marriedLast = /^(y|yes)$/i.test(value.trim());
+                headSub = tag;
                 openHeadDirection = null;
                 if ((tag === '_STROM_DIRECTION' || tag === '_STROM_BRANCH') && headDirectionBlocks.length < 5000) {
                     openHeadDirection = { tag, value, lines: [] };
                     headDirectionBlocks.push(openHeadDirection);
                 }
+            } else if (level === 2 && headSub === LISTS_MARK && tag === '_DROP') {
+                if (appMarks.dropped.length < 10) appMarks.dropped.push(value.trim());
             } else if (openHeadDirection && level >= 2) {
                 openHeadDirection.lines.push({ level, tag, value });
             } else if (level === 2 && inPrivacy && tag === STROM_LIVING_TAG) {
@@ -4812,14 +4920,32 @@ export function* parseGedcomSteps(content: string): Generator<GedcomStep, Parsed
                         else if (tag === '_STROM_TAKE') c.take = value;
                         else if (tag === '_STROM_KIND') c.kind = value;
                         else if (tag === '_STROM_REVIEW') c.review = value;
+                        else if (tag === '_STROM_CHILD' && GED_POINTER.test(value)) c.child = value.trim();
                         else if (tag === 'VAL') c.values.push({ value: value.trim(), sourceRefs: [] });
                         else if (tag === 'DECI') c.decision = { value: value.trim(), sourceRefs: [] };
+                        open.sub3 = null;
+                    } else if (level === 4 && open.sub === 'DECI' && open.sub3 === '_STROM_WHY' && c.decided && (tag === 'CONC' || tag === 'CONT')) {
+                        c.decided.why = (c.decided.why ?? '') + (tag === 'CONT' ? ' ' : '') + value;
+                    } else if (level === 3 && open.sub === 'DECI' && (tag === '_STROM_WHY' || tag === '_BY' || tag === '_AT' || tag === '_STROM_DEVICE')) {
+                        // Why, by whom and when it was decided (spec 177).
+                        open.sub3 = tag;
+                        const d = (c.decided ??= {});
+                        if (tag === '_STROM_WHY') d.why = value;
+                        else if (tag === '_BY') d.by = value;
+                        else if (tag === '_AT') d.at = value;
+                        else d.device = value;
                     } else if (level === 3) {
+                        open.sub3 = null;
                         const v = lastValue();
                         if (open.sub === 'TITL' && (tag === 'CONC' || tag === 'CONT')) c.title += tag === 'CONT' ? ' ' + value : value;
                         else if (v && tag === 'SOUR' && GED_POINTER.test(value)) v.sourceRefs.push(value);
                         else if (v && open.sub === 'VAL' && tag === '_STROM_SIDE') v.side = value;
                         else if (v && open.sub === 'VAL' && tag === '_STROM_RAW') v.raw = value;
+                        // A side's family and parents (FAMC), what it does to the person and the send that removed them (PERSON).
+                        else if (v && open.sub === 'VAL' && tag === '_STROM_FAM' && GED_POINTER.test(value)) v.fam ??= value.trim();
+                        else if (v && open.sub === 'VAL' && tag === '_STROM_PARENT' && GED_POINTER.test(value)) (v.parents ??= []).push(value.trim());
+                        else if (v && open.sub === 'VAL' && tag === '_STROM_EFFECT') v.effect = value;
+                        else if (v && open.sub === 'VAL' && tag === '_STROM_SENT') v.sent = value;
                         // A deleted source the value or the decision stood on (spec 117 §8): its id, never a pointer.
                         else if (v && tag === '_STROM_RETRACTED' && /^S\d{1,9}$/.test(value.trim())) (v.retracted ??= []).push(value.trim());
                         else if (v && tag === 'CONC') v.value += value;
@@ -5091,6 +5217,7 @@ export function* parseGedcomSteps(content: string): Generator<GedcomStep, Parsed
                         else if (tag === '_STROM_ORIENT' && /^[2-8]$/.test(value.trim())) currentMedia.orient = Number(value.trim());
                         else if ((tag === '_PRIM' || tag === '_PRIMARY' || tag === '_PERSONALPHOTO') && value === 'Y') currentMedia.primary = true;
                         else if (tag === '_DATE') { if (!currentMedia.date) currentMedia.date = mediaDateValue(value); }
+                        else if (tag === CROP_TAG && !currentMedia.crop) currentMedia.crop = { region: value };
                     } else if (NOTED_INDI_TAGS.has(currentSubTag ?? '') && indi.noteFacts.length > 0) {
                         attachToFact(indi.noteFacts[indi.noteFacts.length - 1], tag, value);
                     } else if (currentSubTag === 'SOUR' && tag === 'PAGE' && currentCitationId) {
@@ -5322,6 +5449,9 @@ export function* parseGedcomSteps(content: string): Generator<GedcomStep, Parsed
                         noteQuay(currentCitationId, value);
                     }
                 }
+            } else if (level === 3 && currentMedia && currentMediaSubTag === CROP_TAG && currentMedia.crop) {
+                // Where the portrait was cut from (spec 168 U3): its source, turns, straightening, mirror.
+                readCropLine(currentMedia.crop, tag, value);
             } else if (level === 3 && currentMedia && currentMediaSubTag === 'FILE' && tag === 'CONC') {
                 // Data-URL payloads are CONC-wrapped (255-char physical lines).
                 currentMedia.file += value;
@@ -5654,6 +5784,9 @@ export function* parseGedcomSteps(content: string): Generator<GedcomStep, Parsed
         ...(placeRecords.size > 0 ? { placeRecords } : {}),
         ...(placeRefs.size > 0 ? { placeRefs } : {}),
         ...(houseRecords.length > 0 ? { houseRecords } : {}),
+        ...(appItems.length > 0 ? { appItems } : {}),
+        ...(noErrs.length > 0 ? { noErrs } : {}),
+        ...(appMarks.lists || appMarks.views || appMarks.crops || appMarks.notErrs ? { appMarks } : {}),
         ...(surnameRejections.length > 0 ? { surnameRejections } : {}),
         ...(surnameMarkers.groups || surnameMarkers.rejections ? { surnameMarkers } : {}),
         ...(lineageMarker ? { lineageMarker } : {}),
@@ -5843,12 +5976,18 @@ export function* convertToStromSteps(gedcom: ParsedGedcom, options: GedcomConver
         for (const p of places) if (!att.places.some(q => samePlace(q, p))) att.places.push(p);
         return true;
     };
+    /** The working copy's hash of each image the file named by its hash (a crop's `_STROM_DATA`, spec 168 U3). */
+    const workingShaOfFile = new Map<string, string>();
+    /** Each portrait's crop as written, until the person's files and the couples are read (spec 168 U3). */
+    const portraitCrops = new Map<PersonId, RawCrop>();
     /** A file of the tree read as an OBJE in place: its media record's lines, an image by its hash resolved, a file this browser holds by its hash. */
     const fileMedia = (link: RawMedia): RawMedia | null => {
         const linked = linkedMedia(link);
         if (!linked) return null;
         // An image named by its hash: the image itself, else left out (never a file path).
-        const resolved = imageRefSha(linked.file) ? { ...linked, file: resolveImageFile(linked.file, options.images, options.pendingImages) } : linked;
+        const refSha = imageRefSha(linked.file);
+        const resolved = refSha ? { ...linked, file: resolveImageFile(linked.file, options.images, options.pendingImages) } : linked;
+        if (refSha && resolved.file) workingShaOfFile.set(resolved.file, refSha.toLowerCase());
         // A file the archive names only (its name and hash, spec 108 §5) that this browser holds (the
         // tree's own attachment, found by its hash): the file itself, as the tree had it.
         const heldFile = resolved.file && !isImageFile(resolved.file) && resolved.sha && resolved.stromKind !== 'photo'
@@ -5974,6 +6113,7 @@ export function* convertToStromSteps(gedcom: ParsedGedcom, options: GedcomConver
     /** The research's pointers in what its hypotheses say: a person's number, a family's partners. */
     const researchRefs: ResearchRefs = {
         person: xref => individuals.get(xref)?.refn || undefined,
+        family: xref => families.has(xref) ? researchFamilyRef(/^@([^@]+)@$/.exec(xref)?.[1]) ?? undefined : undefined,
         familyPartners: xref => {
             const fam = families.get(xref);
             return fam ? [fam.husb, fam.wife].filter((x): x is string => !!x) : undefined;
@@ -6285,6 +6425,10 @@ export function* convertToStromSteps(gedcom: ParsedGedcom, options: GedcomConver
                     person.photo = media.file;
                     if (media.title) person.photoOriginalName = media.title;
                     if (media.date) person.photoDate = media.date;
+                    // Where it was cut from (spec 168 U3): known once the person's files and the couples are.
+                    const crop = link.crop ?? (link.ref ? gedcom.mediaRecords?.get(link.ref)?.crop : undefined);
+                    if (crop) portraitCrops.set(personId, crop);
+                    else portraitCrops.delete(personId);
                 } else putFile(media, { personId });
             } else if (media.file && media.sha && /^[0-9a-f]{64}$/.test(media.sha) && media.stromKind !== 'photo') {
                 // Only the original, held by Strom Research by its hash (no preview yet).
@@ -7090,6 +7234,43 @@ export function* convertToStromSteps(gedcom: ParsedGedcom, options: GedcomConver
         : null;
 
     const gedcomHouses = gedcom.houseRecords ? housesFromRecords(gedcom.houseRecords) : undefined;
+
+    // Each portrait's crop (spec 168 U3 §5): the person's file by its
+    // original's hash or its working copy's, or the couple's photo; a source
+    // the tree does not have leaves the portrait without one.
+    for (const [personId, crop] of portraitCrops) {
+        const person = persons[personId];
+        if (!person?.photo) continue;
+        let source: { attachmentId: string } | { partnershipId: string } | null = null;
+        if (crop.family) {
+            const union = famPartnership.get(crop.family.trim());
+            if (union && partnerships[union.id]) source = { partnershipId: union.id };
+        } else if (crop.sha || crop.dataSha) {
+            const own = Object.values(files).filter(a => !a.originalOnly && a.places.some(pl => 'personId' in pl && pl.personId === personId));
+            const sha = crop.sha?.trim().toLowerCase();
+            const dataSha = crop.dataSha?.trim().toLowerCase();
+            const att = (sha ? own.find(a => a.original?.sha256?.toLowerCase() === sha) : undefined)
+                ?? (dataSha ? own.find(a => (workingShaOfFile.get(a.dataUrl) ?? workingCopySha(a.dataUrl)) === dataSha) : undefined);
+            if (att) source = { attachmentId: att.id };
+        }
+        const photoSource = portraitSourceOf(crop, source);
+        if (photoSource) {
+            person.photoSource = photoSource;
+            if (!portraitSourceExists({ persons, partnerships, media: files }, person)) delete person.photoSource;
+        }
+    }
+
+    // The app's lists, saved views and "not an error" marks (spec 168 U3): the file's ids as the tree's.
+    const refsIn: GedcomRefsIn = {
+        person: x => { const id = personIdMap.get(x); return id && persons[id] ? id : undefined; },
+        family: x => { const u = famPartnership.get(x); return u && partnerships[u.id] ? u.id : undefined; },
+    };
+    const appIn = appRecordsInOf(gedcom.appMarks);
+    const fileLists = gedcom.appItems ? listsFromRecords(gedcom.appItems, refsIn) : undefined;
+    const fileViews = gedcom.appItems ? viewsFromRecords(gedcom.appItems, refsIn) : undefined;
+    const fileDropped = droppedOf(gedcom.appMarks);
+    const fileNoErrs = gedcom.noErrs ? noErrsFromRecords(gedcom.noErrs, refsIn) : [];
+
     const data: StromData = {
             persons,
             partnerships,
@@ -7114,6 +7295,15 @@ export function* convertToStromSteps(gedcom: ParsedGedcom, options: GedcomConver
             // Like the surname markers: with the header mark the file's list
             // (even an empty one) is what it says; without it, nothing said.
             ...(lineageOverrides || gedcom.lineageMarker ? { lineageOverrides: lineageOverrides ?? {} } : {}),
+            // The app's own records (spec 168 U3): what the file has; the
+            // header marks (appRecordsIn) tell a merge they are the whole word.
+            ...(fileLists?.items.length ? { personLists: fileLists.items } : {}),
+            ...(fileLists?.deleted.length ? { personListsDeleted: fileLists.deleted } : {}),
+            ...(fileDropped ? { personListsDropped: fileDropped } : {}),
+            ...(fileViews?.items.length ? { tableViews: fileViews.items } : {}),
+            ...(fileViews?.deleted.length ? { tableViewsDeleted: fileViews.deleted } : {}),
+            ...(fileNoErrs.length ? { qualityDismissed: fileNoErrs } : {}),
+            ...(appIn ? { appRecordsIn: appIn } : {}),
     };
 
     // A person with several names after marriage keeps the one of her last

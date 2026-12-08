@@ -11,9 +11,10 @@
  */
 
 import { HouseId, Partnership, Person, PersonId, PartnershipId, StromData, Story, StoryDraft } from './types.js';
-import { applyLivingPrivacy, inferBirthUpperBounds, isLivingPerson, isRecentPerson, omitLivingForText, stripResearchWork, textPrivacyMode } from './privacy.js';
-import { stripMedia } from './attachments.js';
-import { formatFlexDate, yearOf } from './dates.js';
+import { inferBirthUpperBounds, isLivingPerson, isRecentPerson, omitLivingForText, textPrivacyMode } from './privacy.js';
+import { protectForOutput } from './output-privacy.js';
+import { stripMedia, stripPhotosKeepFiles } from './attachments.js';
+import { formatFlexDate, yearOf, yearSpanOf, yearSpanText } from './dates.js';
 import { getStringsForLang } from './strings.js';
 import { researchOpenSvg } from './history-symbols.js';
 import { researchLinkMark } from './research-link.js';
@@ -24,18 +25,27 @@ import { shownName } from './person-name.js';
 import { buildLineages, type LineageIndex } from './lineage.js';
 import { PersonPageContext } from './person-page.js';
 import { BookChapter, BookModel, BookTextTree, buildBookModel } from './book-model.js';
-import { BookLang, BookOptions, BookParts, autoBookTitle, bookChapterHouses, bookHouseMaps, bookHouseRecent, bookHouses, defaultBookOptions, effectiveBookParts, estimateBook } from './book-options.js';
+import {
+    BookLang, BookOptions, BookParts, autoBookTitle, bookChapterHouses, bookFanCenter, bookHouseMaps, bookHouseRecent, bookHouses, clampBookFanGenerations,
+    defaultBookOptions, effectiveBookParts, estimateBook,
+} from './book-options.js';
+import { bookFanHtml, bookFanTitle } from './book-fan.js';
+import { fanKeepWithoutLiving } from './fan-chart.js';
+import { fanZoomInlineScript } from './fan-zoom.js';
+import type { FanStyle } from './fan-colors.js';
 import { collectHouses, houseLabel, withResearchNumbers, type TreeHouse } from './houses.js';
 import type { HouseResearch } from './house-bridge.js';
 import { houseOutputFilter, housePrivacyContext, houseStoryForOutput } from './house-privacy.js';
 import { bookHouseAnchor, housesChapterHtml, type BookHouseChapterEntry } from './book-houses.js';
 import type { HouseMapShot } from './house-map-shot.js';
 import {
-    BookCtx, BookHouseEntry, BookLinkTarget, BookSourceNumbers, BookStoryExtras, familyChapterHtml, houseIndexHtml, indexHtml, pairFirstNames, pairName,
+    BookCtx, BookHouseEntry, BookLinkTarget, BookSourceNumbers, BookStoryExtras, bookHowtoHtml, familyChapterHtml, houseIndexHtml, indexHtml, pairFirstNames, pairName, personBookHtml,
     rodHasMaleLine, rodLabelOf, rodLineageHtml, rodOverviewHtml, smallRodsHtml, sourcesHtml,
 } from './book-blocks.js';
 import { BOOK_CSS, rodPagesCss } from './book-css.js';
-import { BOOK_WINDOW_CSS, BOOK_WINDOW_SCRIPT, BookSideEntry, bookSideHtml, bookToolbarHtml } from './book-window.js';
+import { OutputMarkOptions, reliabilityOptionsOf } from './reliability.js';
+import { treeHasAnySource } from './evidence-level.js';
+import { BOOK_FAN_PRINT_SCRIPT, BOOK_WINDOW_CSS, BOOK_WINDOW_SCRIPT, BookSideEntry, bookSideHtml, bookToolbarHtml } from './book-window.js';
 
 export type { BookOptions, BookLang, BookDetail, BookParts, BookPreset, BookSelectionSpec, BookEstimate } from './book-options.js';
 export { estimateBook, defaultBookOptions } from './book-options.js';
@@ -47,6 +57,11 @@ export type BookBuildOptions = Partial<BookOptions> & { lang: BookLang };
 export interface BookBuildEnv {
     /** The tree's name: the title of a whole-tree book. */
     treeName?: string;
+    /**
+     * People the caller protected before the book (the gift's package under Full details over its protected
+     * data): their records stay out of the title page's and the lineages' periods (spec 166 B1, B2).
+     */
+    periodHidden?: ReadonlySet<PersonId>;
     /** "compiled …" on the title page (supplied so the output is deterministic). */
     dateLabel?: string;
     /** The @font-face rules of the book's serif (the app's embedded faces + the italic). */
@@ -90,6 +105,18 @@ export interface BookBuildEnv {
      * default true): false gives their captions with the links only.
      */
     webPhotos?: boolean;
+    /**
+     * How the facts' marks are worked out when the book has them (spec 167 §3; the app's outputMarkOptionsNow);
+     * none: from the tree alone (no bridge, not the research's tree).
+     */
+    marks?: OutputMarkOptions;
+    /**
+     * The ancestor fan's look (spec 169 D3): Settings' default style and the Kekulé numbers (the app's
+     * readFanLookDefault, SettingsManager.isFanKekuleEnabled); default the colour style without numbers.
+     */
+    fanLook?: { style: FanStyle; kekule: boolean };
+    /** The person in focus of the view: the fan's centre of a book without a main person and without a chosen one (D1). */
+    focusId?: PersonId;
 }
 
 function esc(text: string): string {
@@ -135,6 +162,10 @@ function tocFamilyHtml(ctx: BookCtx, ch: BookChapter): string {
 export function tocHtml(ctx: BookCtx, parts: BookParts): string {
     const B = getStringsForLang(ctx.lang).book;
     const rows: string[] = [];
+    // "How to read this book" first, when the book has the facts' marks (spec 167 §3).
+    if (ctx.marks) rows.push(`<li class="book-toc-rod"><a href="#book-howto">${esc(B.howto)}</a></li>`);
+    // The ancestor fan's page after it (spec 169 §2).
+    if (parts.fan) rows.push(`<li class="book-toc-rod"><a href="#book-fan">${esc(B.parts.fan)}</a></li>`);
     if (ctx.model.groups.length) {
         ctx.model.groups.forEach((g, i) => {
             if (!g.chapters.length) return;
@@ -146,6 +177,7 @@ export function tocHtml(ctx: BookCtx, parts: BookParts): string {
         for (const ch of ctx.model.chapters) rows.push(tocFamilyHtml(ctx, ch));
     }
     const back = (id: string, label: string): string => `<li class="book-toc-rod"><a href="#${id}">${esc(label)}</a></li>`;
+    if (ctx.model.otherIds.length) rows.push(back('book-others', B.otherPersons));
     if (parts.smallRods && ctx.model.smallRods.length) rows.push(back('book-small-rods', B.parts.smallRods));
     if (parts.houses) rows.push(back('book-houses', B.parts.houses));
     if (parts.sources && ctx.sources.no.size) rows.push(back('book-sources', B.sources));
@@ -155,23 +187,24 @@ export function tocHtml(ctx: BookCtx, parts: BookParts): string {
 }
 
 /** The span of the book's dated records over the protected tree ('' without dates). */
-function protectedPeriod(tree: StromData, model: BookModel): string {
-    let from = Infinity, to = -Infinity;
-    const see = (date: string | undefined): void => {
-        const y = yearOf(date);
-        if (y === null) return;
-        if (y < from) from = y;
-        if (y > to) to = y;
-    };
+function protectedPeriod(tree: StromData, model: BookModel, hidden: ReadonlySet<PersonId>): string {
+    // Each end keeps the uncertainty of its record: "~1798–2015" (spec 166 C19). A protected living person's years
+    // and a union with one say nothing (spec 166 B4: the rule of a line's period, the same for every choice): the
+    // period ends with the last unprotected record.
+    const dates: (string | undefined)[] = [];
+    const see = (date: string | undefined): void => { dates.push(date); };
     for (const id of model.personIds) {
         const p = tree.persons[id];
-        if (!p || p.isPlaceholder) continue;
+        if (!p || p.isPlaceholder || hidden.has(id)) continue;
         see(p.birthDate);
         see(p.deathDate);
     }
-    for (const ch of model.chapters) see(tree.partnerships[ch.unionId]?.startDate);
-    if (from === Infinity) return '';
-    return from === to ? String(from) : `${from}–${to}`;
+    for (const ch of model.chapters) {
+        const u = tree.partnerships[ch.unionId];
+        if (u && !hidden.has(u.person1Id) && !(u.person2Id && hidden.has(u.person2Id))) see(u.startDate);
+    }
+    const span = yearSpanOf(dates);
+    return span ? yearSpanText(span) : '';
 }
 
 /** Who is living, judged on the data before protection (the protection strips the very dates it reads). */
@@ -187,13 +220,13 @@ function bookLiving(data: StromData, year: number): Set<PersonId> {
  * house (spec 030 K1.4a), "Living person" in the book's language, not the app's. `omit` ("Leave out the living",
  * spec 151 P2, story 4): then the living left out of it altogether (omitLivingForText, judged on `data`).
  */
-function protectedBookTree(data: StromData, opts: BookOptions, year: number, living: ReadonlySet<PersonId>, omit = false): StromData {
-    const tree = applyLivingPrivacy(data, opts.privacy, year, { keepDeceasedSources: true, ...(bookHouseRecent(opts) ? { recentByName: true } : {}) });
-    if (opts.privacy === 'anonymous' || opts.privacy === 'minimal') {
-        const S = getStringsForLang(opts.lang);
-        for (const id of living) { const p = tree.persons[id]; if (p) p.firstName = S.privacy.livingPerson; }
-    }
-    return omit ? omitLivingForText(tree, living) : tree;
+function protectedBookTree(
+    data: StromData, opts: BookOptions, year: number, living: ReadonlySet<PersonId>, omit = false, beforeWorkshop?: (tree: StromData) => void,
+): StromData {
+    // One protection for the outputs (spec 166 K1.5): the book's row of OUTPUT_STEPS (the research's texts, its workshop gone).
+    return protectForOutput(data, omit ? 'omit' : opts.privacy, 'book', {
+        year, lang: opts.lang, living, ...(bookHouseRecent(opts) ? { houseRecent: true } : {}), ...(beforeWorkshop ? { beforeWorkshop } : {}),
+    });
 }
 
 /** The tree without the living a book under "Leave out the living" tells (its families, lineages, people). */
@@ -205,7 +238,7 @@ function bookTextTree(data: StromData, living: ReadonlySet<PersonId>): BookTextT
 /** The person a book of one person starts from (ancestors, descendants, a person's family tree), or null. */
 function startPerson(spec: BookOptions['selection']): PersonId | null {
     if (spec.kind === 'ancestors' || spec.kind === 'descendants') return spec.person;
-    if (spec.kind === 'gift') return spec.personId;
+    if (spec.kind === 'gift' || spec.kind === 'family') return spec.personId;
     return null;
 }
 
@@ -214,19 +247,25 @@ function startPerson(spec: BookOptions['selection']): PersonId | null {
  * A book of a living person under "Leave out the living" (`omit`) is named without the person: "Ancestors".
  */
 function titlePageOf(data: StromData, tree: StromData, opts: BookOptions, model: BookModel, living: ReadonlySet<PersonId>,
-    index: LineageIndex, treeName: string | undefined, omit = false): { title: string; period: string } {
+    index: LineageIndex, treeName: string | undefined, omit = false, periodHidden?: ReadonlySet<PersonId>): { title: string; period: string } {
     const start = startPerson(opts.selection);
+    const own: ReadonlySet<PersonId> = opts.privacy !== 'full' || omit ? living : new Set();
+    const hidden: ReadonlySet<PersonId> = periodHidden?.size ? new Set([...own, ...periodHidden]) : own;
     if (omit && start && living.has(start)) {
         const B = getStringsForLang(opts.lang).book;
         const kind = opts.selection.kind;
-        const title = kind === 'ancestors' ? B.titleAncestorsOnly : kind === 'descendants' ? B.titleDescendantsOnly : B.titleGiftOnly;
-        return { title, period: protectedPeriod(tree, model) };
+        const title = kind === 'ancestors' ? B.titleAncestorsOnly : kind === 'descendants' ? B.titleDescendantsOnly
+            : kind === 'family' ? B.titleFamilyOnly : B.titleGiftOnly;
+        return { title, period: protectedPeriod(tree, model, hidden) };
     }
     // A house's name after the farm stays out under privacy where people of the last ~100 years lived (spec 030 §10).
-    const titleData = ((opts.selection.kind === 'ancestors' || opts.selection.kind === 'descendants')
-        && living.has(opts.selection.person) || opts.selection.kind === 'house') && opts.privacy !== 'full' ? tree : data;
-    const title = autoBookTitle(titleData, opts.selection, opts.lang, { ...(titleData === data ? { index } : {}), ...(treeName ? { treeName } : {}) });
-    return { title, period: protectedPeriod(tree, model) };
+    const titleData = (start && living.has(start) || opts.selection.kind === 'house') && opts.privacy !== 'full' ? tree : data;
+    const title = autoBookTitle(titleData, opts.selection, opts.lang, {
+        ...(titleData === data ? { index } : {}), ...(treeName ? { treeName } : {}),
+        // A list's name names the living as the book does (spec 166 C29); a lineage's takes nothing of theirs (D-b).
+        ...(opts.privacy !== 'full' ? { shown: tree, hidden: living } : {}),
+    });
+    return { title, period: protectedPeriod(tree, model, hidden) };
 }
 
 /**
@@ -239,7 +278,7 @@ export function bookTitlePage(data: StromData, bookOptions: BookOptions, env: Pi
     const year = (env.now ?? new Date()).getFullYear();
     const index = env.index && env.index.data === data ? env.index : buildLineages(data);
     const living = bookLiving(data, year);
-    const model = buildBookModel(data, options.selection, index, omit ? bookTextTree(data, living) : undefined);
+    const model = buildBookModel(data, options.selection, index, omit ? bookTextTree(data, living) : undefined, options.privacy !== 'full' ? living : undefined);
     return titlePageOf(data, protectedBookTree(data, options, year, living, omit), options, model, living, index, env.treeName, omit);
 }
 
@@ -251,6 +290,8 @@ function bookSideEntries(ctx: BookCtx, parts: BookParts): BookSideEntry[] {
     const B = getStringsForLang(ctx.lang).book;
     const out: BookSideEntry[] = [{ kind: 'link', href: '#book-title-page', label: esc(B.win.titlePage) }];
     if (parts.toc) out.push({ kind: 'link', href: '#book-toc', label: esc(B.contents) });
+    if (ctx.marks) out.push({ kind: 'link', href: '#book-howto', label: esc(B.howto) });
+    if (parts.fan) out.push({ kind: 'link', href: '#book-fan', label: esc(B.parts.fan) });
     const chapter = (ch: BookChapter, kind: 'link' | 'sub'): BookSideEntry | null => {
         const u = ctx.tree.partnerships[ch.unionId];
         return u ? { kind, href: `#kap-${ch.no}`, label: B.win.chapter(ch.no, pairFirstNames(ctx, u)) } : null;
@@ -265,12 +306,40 @@ function bookSideEntries(ctx: BookCtx, parts: BookParts): BookSideEntry[] {
     } else {
         for (const ch of ctx.model.chapters) { const e = chapter(ch, 'link'); if (e) out.push(e); }
     }
+    if (ctx.model.otherIds.length) out.push({ kind: 'link', href: '#book-others', label: esc(B.otherPersons) });
     if (parts.smallRods && ctx.model.smallRods.length) out.push({ kind: 'link', href: '#book-small-rods', label: esc(B.parts.smallRods) });
     if (parts.houses) out.push({ kind: 'link', href: '#book-houses', label: esc(B.parts.houses) });
     if (parts.sources && ctx.sources.no.size) out.push({ kind: 'link', href: '#book-sources', label: esc(B.sources) });
     if (parts.index) out.push({ kind: 'link', href: '#book-index', label: esc(B.index) });
     if (parts.houseIndex) out.push({ kind: 'link', href: '#book-house-index', label: esc(B.parts.houseIndex) });
     return out;
+}
+
+/**
+ * The ancestor fan's page (spec 169 §2, §4), or '' (no centre, no known ancestor). The fan is drawn from the
+ * book's protected tree of the whole tree; under "Leave out the living" from the tree protected as "Living person"
+ * with the living as empty outlines (`keepOnly`), a living centre an empty disc and the heading without a name.
+ * A sector of a person told by a chapter links to it (the index's target), in the window only (print: no links).
+ */
+function bookFanPage(data: StromData, opts: BookOptions, env: BookBuildEnv,
+    book: { tree: StromData; living: ReadonlySet<PersonId>; omit: boolean; year: number; index: LineageIndex; model: BookModel }): string {
+    const centerId = bookFanCenter(data, opts, { ...(env.focusId ? { focusId: env.focusId } : {}) });
+    if (!centerId) return '';
+    const { living, omit, model } = book;
+    // Under "Leave out the living" the book's tree has lost them and the ancestors above them: the fan keeps their places.
+    const fanTree = omit ? protectedBookTree(data, opts, book.year, living, false) : book.tree;
+    const keepOnly = omit ? fanKeepWithoutLiving(fanTree, null, living) : undefined;
+    const blankFocus = omit && living.has(centerId);
+    const others = new Set(model.otherIds);
+    const chapterOf = (id: PersonId): string | null => {
+        const n = model.ownChapter.get(id) ?? model.birthChapter.get(id);
+        return n !== undefined ? `#kap-${n}` : others.has(id) ? '#book-others' : null;
+    };
+    return bookFanHtml({
+        data: fanTree, centerId, generations: clampBookFanGenerations(opts.fanGenerations),
+        look: env.fanLook ?? { style: 'color', kekule: false }, lineages: book.index, lang: opts.lang,
+        ...(keepOnly ? { keepOnly } : {}), ...(blankFocus ? { blankFocus } : {}), chapterOf,
+    }, bookFanTitle(fanTree, centerId, opts.lang, blankFocus));
 }
 
 /** The license notice of the embedded serif (OFL 1.1 asks it to travel with the font). */
@@ -325,6 +394,7 @@ export function* buildFamilyBookSteps(data: StromData, options: BookBuildOptions
         index, houses: treeHouses,
         ...(env.hasHistory !== undefined ? { hasHistory: env.hasHistory } : {}),
         ...(env.finishedHouses ? { finishedHouses: env.finishedHouses } : {}),
+        ...(env.focusId ? { focusId: env.focusId } : {}),
     };
     const asked = effectiveBookParts(data, opts, partsEnv);
 
@@ -332,7 +402,8 @@ export function* buildFamilyBookSteps(data: StromData, options: BookBuildOptions
     // and on the whole tree: never again on the tree without the living.
     const bounds = inferBirthUpperBounds(data);
     const living = bookLiving(data, year);
-    const model = buildBookModel(data, opts.selection, index, omit ? bookTextTree(data, living) : undefined);
+    // The lineages' names take nothing of a protected living person (spec 166 D-b).
+    const model = buildBookModel(data, opts.selection, index, omit ? bookTextTree(data, living) : undefined, opts.privacy !== 'full' ? living : undefined);
     // Nothing left once the living are left out (spec 151 P2, story 4): a sentence instead of the chapters, no indexes.
     const nothingLeft = omit && ![...model.personIds].some(id => !!data.persons[id] && !data.persons[id].isPlaceholder);
     const parts: BookParts = nothingLeft ? { ...asked, index: false, houseIndex: false } : asked;
@@ -343,14 +414,15 @@ export function* buildFamilyBookSteps(data: StromData, options: BookBuildOptions
     if (byName) for (const p of Object.values(data.persons)) if (isRecentPerson(data, p, year, bounds)) recent.add(p.id);
 
     // Privacy before anything is rendered; only the living lose their sources (as on the person page).
-    let tree = protectedBookTree(data, opts, year, living, omit);
     // New versions of stories wait in the research's workshop: kept aside for the screen, gone from the tree.
     const personDrafts = new Map<PersonId, StoryDraft>();
     const coupleDrafts = new Map<PartnershipId, StoryDraft>();
-    for (const p of Object.values(tree.persons)) if (p.story?.draft) personDrafts.set(p.id, p.story.draft);
-    for (const u of Object.values(tree.partnerships)) if (u.story?.draft) coupleDrafts.set(u.id, u.story.draft);
-    stripResearchWork(tree);
-    if (!parts.media) tree = stripMedia(tree);
+    let tree = protectedBookTree(data, opts, year, living, omit, (t) => {
+        for (const p of Object.values(t.persons)) if (p.story?.draft) personDrafts.set(p.id, p.story.draft);
+        for (const u of Object.values(t.partnerships)) if (u.story?.draft) coupleDrafts.set(u.id, u.story.draft);
+    });
+    // Without the photos and clippings the people's own images and documents stay for the Materials (spec 166 C33).
+    if (!parts.media) tree = parts.materials ? stripPhotosKeepFiles(tree) : stripMedia(tree);
 
     // Research controls (compare a new version, approve a draft): on the screen only, never in a saved file.
     // Both are the research's story links (keep, final, approve): the mark of their group (RESEARCH_LINK_MARKS).
@@ -426,12 +498,18 @@ export function* buildFamilyBookSteps(data: StromData, options: BookBuildOptions
         mode: 'book', lang, privacy: opts.privacy, detail: opts.detail, parts, notes: opts.notes, research: opts.research,
         linkTo, tree, living, model, now,
         ...(byName ? { recent } : {}),
+        ...(env.periodHidden?.size ? { periodHidden: env.periodHidden } : {}),
         sources: new BookSourceNumbers(tree.sources ?? {}, parts.sources),
         ...(env.personHistory ? { personHistory: byName ? (id: PersonId) => (recent.has(id) ? undefined : env.personHistory!(id)) : env.personHistory } : {}),
         ...(extras ? { extras } : {}),
         ...(storyHouses.size ? { storyHouses: (id: PersonId) => storyHouses.get(id) ?? [] } : {}),
         described: new Map(),
         protectedTree: { tree, privacy: opts.privacy, living, drafts: new Set(personDrafts.keys()), lineages: model.index, rodLabels: model.labels },
+        // The facts' marks over the protected tree (spec 167 §3); off: nothing of them anywhere in the book.
+        ...(opts.reliability ? {
+            marks: env.marks ?? { ...reliabilityOptionsOf(tree, false, false), treeHasSources: treeHasAnySource(tree) },
+            marksDrawn: { marks: [], conflict: false },
+        } : {}),
     };
 
     // ── The body: lineages (or the families of a book of ancestors / descendants) ──
@@ -464,6 +542,12 @@ export function* buildFamilyBookSteps(data: StromData, options: BookBuildOptions
     } else if (nothingLeft) {
         body.push(`<section class="book-sheet book-families"><p class="book-omit-empty">${esc(B.omitNothing)}</p></section>`);
     }
+    // The chosen people no chapter tells (spec 166 C29): each described after the chapters.
+    if (model.otherIds.length) {
+        const people = model.otherIds.map(id => personBookHtml(id, ctx, { chapter: 0 })).join('');
+        body.push(`<section class="book-sheet book-families book-others" id="book-others"><h2>${esc(B.otherPersons)}</h2>`
+            + `<p class="book-muted">${esc(B.otherPersonsIntro)}</p><div class="book-section book-partners">${people}</div></section>`);
+    }
     // Named pages need a name for every index, even of a group without chapters.
     const rodCss = rodPagesCss(model.groups.map((g, i) => heads[i] ?? B.rodName(g.label)));
 
@@ -487,17 +571,24 @@ export function* buildFamilyBookSteps(data: StromData, options: BookBuildOptions
         back.push(`<section class="book-sheet book-back book-index-page" id="book-house-index">${houseIndexHtml(ctx, entries, hctx.from)}</section>`);
     }
 
+    // ── The ancestor fan's page (spec 169 §2, §4): from the protected tree of the WHOLE tree (D5) ──
+    const fan = parts.fan ? bookFanPage(data, opts, env, { tree, living, omit, year, index, model }) : '';
+    if (!fan) parts.fan = false;
+
     // ── The front: the title page and the contents ──
     // The title page's title and period from the protected tree, as the dialog shows them (bookTitlePage).
-    const titlePage = titlePageOf(data, tree, opts, model, living, index, env.treeName, omit);
+    const titlePage = titlePageOf(data, tree, opts, model, living, index, env.treeName, omit, env.periodHidden);
     const title = opts.title?.trim() || titlePage.title;
     const period = titlePage.period;
-    const persons = [...model.personIds].filter(id => tree.persons[id] && !tree.persons[id].isPlaceholder).length;
+    // The people the book is about: the chosen ones of a book of chosen people, as its dialog counts them (spec 166 C29).
+    const persons = model.toldIds.filter(id => tree.persons[id] && !tree.persons[id].isPlaceholder).length;
     const meta = nothingLeft ? [] : [B.persons(persons)];
     const front = `<section class="book-sheet book-front book-title-page" id="book-title-page"><div class="book-kicker">${esc(B.subtitle)}</div>`
         + `<h1>${esc(title)}</h1>${period ? `<div class="book-title-sub">${esc(period)}</div>` : ''}<hr class="book-rule">`
         + `<div class="book-title-meta">${esc(meta.join(' · '))}${env.dateLabel ? `<br>${esc(env.dateLabel)}` : ''}</div></section>`;
     const toc = parts.toc ? `<nav class="book-sheet book-front book-toc" id="book-toc">${tocHtml(ctx, parts)}</nav>` : '';
+    // "How to read this book" after the contents (after the title page without them), from the marks the body drew.
+    const howto = bookHowtoHtml(ctx);
 
     // ── The window: the toolbar, the side contents (§6.1, §6.2) ──
     const pages = estimateBook(data, opts, partsEnv).pages;
@@ -519,12 +610,12 @@ ${toolbar}
 ${side}
 <main class="book">
 ${front}
-${toc}
+${toc}${howto ? `\n${howto}` : ''}${fan ? `\n${fan}` : ''}
 ${body.join('\n')}
 ${back.join('\n')}
 </main>
 </div>
 ${compareDialogs.join('\n')}
-<script>${BOOK_WINDOW_SCRIPT}</script>
+<script>${BOOK_WINDOW_SCRIPT}${fan ? `\n${fanZoomInlineScript()}\n${BOOK_FAN_PRINT_SCRIPT}` : ''}</script>
 </body></html>`;
 }

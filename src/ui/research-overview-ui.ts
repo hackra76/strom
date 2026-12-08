@@ -28,7 +28,7 @@ import { guardEdit } from './browse-mode-ui.js';
 import { TreeRenderer } from '../renderer.js';
 import { ZoomPan } from '../zoom.js';
 import { strings, getCurrentLanguage } from '../strings.js';
-import { Person, PersonId, ResearchHypothesis } from '../types.js';
+import { Person, PersonId, ResearchConflict, ResearchHypothesis } from '../types.js';
 import { acceptBatch, acceptBatchRowResult } from '../research-hypothesis-waiting.js';
 import { computeEvidenceGaps } from '../stats.js';
 import { LiveBook, type LiveDirection, LiveChangeKind, LiveWaiting, LiveWorker, ResearchActionMark, WAITING_SECTIONS, type QueueTaskKind, booksOn, waitingGainOn, researchConflictRef, researchPersonRef, researchTaskRef, recentAddsCount, researchDeviceAllows, researchLinkMark, inShowcase, showcaseOff, researchNow } from '../research-link.js';
@@ -42,7 +42,7 @@ import {
     WaitActionView, imagesState, splitWaitingActions, waitingActions, waitingAllImagesOffered, waitingForImages, waitingGroupBandLines, waitingGroupMissing, waitingPhaseLines, textWithLinks,
     waitingRetryCount, waitingRetryLimitText, waitingRetryMain, waitingRetryReason,
     WaitingGroupRetry, groupRetryAria, groupRetryConfirmText, groupRetryCountText, groupRetryLaterText, waitingGroupRetry, waitingGroupRetryReason,
-    scopedWaiting, type WaitingScope,
+    scopedWaiting, waitingItemOpenKeys, type WaitingScope,
 } from '../research-waiting.js';
 import { WaitingAnswerForm, WaitingAnswerMode, allImagesAnswerTexts, answerFormKey, waitingAnswerChangedNote } from './waiting-answer-form.js';
 import { appendImagesDetail, bindImagesDrop, clearImagesSeen, forgetImagesArrived, imagesShortEl, itemKey, noteImagesArrived } from './waiting-images-ui.js';
@@ -57,6 +57,7 @@ import {
     groupTitleMoreEl, waitingOnMoreEl, waitingGainEl, waitingGroupTagEl, waitingOrderLabel, waitingSideEl, waitingSinceEl, watchWaitingOrderStorage,
 } from './waiting-order-ui.js';
 import { browserGroupNote, browserNote } from '../research-browser.js';
+import { closeDecideBatchRuns } from '../research-decide-bulk.js';
 import { uiModule } from './module.js';
 import { LiveChangeItem, LiveFold, LiveSession, appendChangeText, el, ensureLiveTicker, liveDuration, liveSection, liveSession, nowHelpTopic, timeEl, appendAllHidden, noteWaitingShown, waitingChip, waitingNewChip, liveState, pausedText, appendWorkingHold, workingHoldEl, workingSavingEl, waitsOnUser, appendLinkedText, newWaitingView, waitingKindLabel, appendFollowNote, holdFollowNoteIn, markWaitingFocus, waitingWhyEl, overviewViewing, OverviewViewing, lightsGroup, markOverviewLit, researchSession, researchTableLive, researchHere, periodChangeItems, sectionAwayRow, LiveSectionParts, overviewViewingForWindows, setOverviewViewingForWindows } from './research-ui.js';
 import { storyPeopleLinks, storyWaitingPeople } from './story-compare-ui.js';
@@ -65,6 +66,7 @@ import {
 } from './research-directions-ui.js';
 import { holdRedrawWhilePressed } from './press-hold.js';
 import { conflictValueSaid, researchValueText } from './person-research-ui.js';
+import { waitingConflictPersonName } from '../conflict-devices.js';
 import { shownName, fitNameHtml } from '../person-name.js';
 import { isOpenHypothesis } from '../view-links.js';
 import { focusQueueMoved, setQueueBranchFilter, waitBranchText, workingWhyText } from './research-offline-ui.js';
@@ -561,6 +563,13 @@ function scheduleRunsEndedRedraw(runs: readonly LiveRun[], redraw: () => void): 
     }, wait);
 }
 
+/** The tree's conflict of the sources a waiting item is about, with its person (null: not in the tree). */
+function sourcesConflictOf(w: LiveWaiting): { person: Person; c: ResearchConflict } | null {
+    const person = personByRefn(w.person);
+    const c = person?.research?.conflicts?.find(k => researchConflictRef(k.id) === researchConflictRef(w.id));
+    return person && c ? { person, c } : null;
+}
+
 export const researchOverviewMethods = uiModule({
     /**
      * The overview opens: a research tree is open, followed or not, on any
@@ -728,6 +737,70 @@ export const researchOverviewMethods = uiModule({
         (chip ?? heading).focus({ preventScroll: true });
     },
 
+    /**
+     * Whether an item of Awaiting action can be shown now: 'ok'; 'answered' when the research's list, as its bridge
+     * said it last, has it no more; 'off' when the research does not answer (its list is not known now); 'none'
+     * without a research of the open tree.
+     */
+    waitingItemReach(id: string): 'ok' | 'answered' | 'off' | 'none' {
+        const l = liveSession();
+        if (l && !l.ended && l.treeId === DataManager.getCurrentTreeId()) {
+            if (l.lostSince !== null) return 'off';
+            return l.waiting.some(w => w.id === id) ? 'ok' : 'answered';
+        }
+        const rid = this.activeResearchId();
+        if (!rid) return 'none';
+        if (!this.researchBridgeUp(rid)) return 'off';
+        const status = this.researchStatusOf(rid);
+        return !status || status.waiting.some(w => w.id === id) ? 'ok' : 'answered';
+    },
+
+    /**
+     * One item of Awaiting action shown (a house's "Answer", the small panel's "Decide"): the overview opens at it,
+     * its phase and group unfolded, its detail open, in view and its row focused. The overview in a window of its own,
+     * or Awaiting action in its section's window (spec 161): the item opens there, which comes to the front. Whether
+     * the item still waits is the caller's to ask (`waitingItemReach`); one gone meanwhile leaves the section shown.
+     */
+    showOverviewWaitingItem(id: string): void {
+        // View mode (spec 153 §5): the overview does not open.
+        if (!guardEdit('research')) return;
+        if (overviewInWindow() || sectionWindowsOpen().has('waiting')) {
+            this.revealWaitingInWindows(id);
+            return;
+        }
+        if (this.isResearchOverviewOpen() && drawnSession()) this.revealOverviewWaitingItem(id);
+        else {
+            this.openResearchOverview();
+            if (drawnSession()) this.revealOverviewWaitingItem(id);
+        }
+    },
+
+    /**
+     * The drawn overview at one item of Awaiting action: what would hide it goes (a kind's filter, the section's
+     * search, a scope it is outside of), its phase and groups unfold, its detail opens; the section is shown, the
+     * item scrolled into view and its row focused. False: the drawn research has no such item (the section shown).
+     */
+    revealOverviewWaitingItem(id: string): boolean {
+        const s = drawnSession();
+        const w = s?.waiting.find(x => x.id === id);
+        if (!s || !w) {
+            if (s) this.showOverviewWaiting();
+            return false;
+        }
+        if (s.waitingScope && !scopedWaiting(s.waiting, s.waitingScope).some(x => x.id === id)) s.waitingScope = null;
+        const filter = storedWaitingFilter();
+        if (filter !== 'all' && waitingSection(w) !== filter) storeWaitingFilter('all');
+        if (overviewSearches.text('waiting').trim()) overviewSearches.drop('waiting');
+        for (const key of waitingItemOpenKeys(w)) s.waitingView.open.set(key, true);
+        s.waitingView.detail = w.id;
+        this.showOverviewWaiting();
+        const li = document.querySelector<HTMLElement>(`#research-overview .research-overview__waiting-item[data-id="${CSS.escape(id)}"]`);
+        if (!li) return true;
+        li.scrollIntoView({ block: 'nearest' });
+        li.querySelector<HTMLElement>('.research-overview__waiting-row')?.focus({ preventScroll: true });
+        return true;
+    },
+
     /** "Awaiting action" in the open overview, shown until it closes (the choice stays), in view and focused. */
     showOverviewWaiting(): void {
         const s = drawnSession();
@@ -816,6 +889,8 @@ export const researchOverviewMethods = uiModule({
         // Closed while following: the diary's "Since last followed" starts here (spec 142 §19).
         if (s === liveSession() && !s.ended) noteLastFollowed(s.treeId);
         s.overview = false;
+        // What a run decided at once that left "Awaiting action" is said while the overview stays open.
+        closeDecideBatchRuns();
         // What was unfolded, opened and new in "Awaiting action" lasts while the overview is open;
         // so do the sections shown whatever their choice.
         s.waitingView = newWaitingView();
@@ -1111,8 +1186,10 @@ export const researchOverviewMethods = uiModule({
                 if (shown('now')) this.appendOverviewNow(host, s, fold('now'), mode);
             },
             waiting: () => {
-                // Nothing waits: no section, unless the research offers books to download (spec 105 §3, 5i).
-                if ((s.waiting.length === 0 && !(booksOn(s) && urgentBooks(s.books).length > 0)) || !shown('waiting')) return;
+                // Nothing waits: no section, unless the research offers books to download (spec 105 §3, 5i), or says
+                // what became of the last ones decided at once here (spec 174 U4 §6; until the overview closes).
+                if ((s.waiting.length === 0 && !(booksOn(s) && urgentBooks(s.books).length > 0) && (fromTree || this.decideGoneIds(s.waiting, s.researchId).length === 0))
+                    || !shown('waiting')) return;
                 if (fromTree) {
                     this.appendOverviewWaitingAsOf(host, s, fold('waiting'), mode, viewed?.waitingAt ?? 0);
                     return;
@@ -1556,15 +1633,18 @@ export const researchOverviewMethods = uiModule({
         waitingIndex = searchIndex(waitingIndex, waiting, [DataManager.getData().persons, getCurrentLanguage(), books ? s.books : null], w => this.waitingSearchDoc(s, w));
         const res = searchSection(waitingIndex, toks, waitingSection, chips.length > 0 ? filter : 'all');
         const searching = res.searching;
-        // Its guessed height in the own window's columns: phases and places without the search (rows when ungrouped).
+        // Its guessed height in the own window's columns: phases and places without the search (rows when ungrouped),
+        // and what a run decided at once that left it (its summary and rows).
+        const goneIds = this.decideGoneIds(s.waiting, s.researchId).length;
+        const goneRows = goneIds > 0 ? goneIds + 1 : 0;
         if (grouped) {
             const all = waitingPhases(waiting, filter, order, !flat, groupOpts);
             // Without groups a phase's rows count, else its bands (a wrapped title, a book's archive, facts and actions,
             // a place's actions and what it misses; spec 105 U4 §1, §2), "No book" and the parts of "Most tasks" (U4 §4).
             const lines = (p: WaitingPhase): number => waitingPhaseLines(all[p], g => this.waitingGroupBandRows(g, s, p, mode));
             noteOverviewSectionRows('waiting', (['todo', 'sent'] as WaitingPhase[]).reduce((n, p) => n + (all[p].length > 0 ? 1 + lines(p) : 0), 0)
-                + (orderRow && order === 'most' ? 1 : 0) + this.overviewBooksOfferRows(s, filter) + this.waitingRetryOpenRows(s, mode));
-        } else noteOverviewSectionRows('waiting', waiting.length + this.overviewBooksOfferRows(s, 'all') + this.waitingRetryOpenRows(s, mode));
+                + (orderRow && order === 'most' ? 1 : 0) + this.overviewBooksOfferRows(s, filter) + this.waitingRetryOpenRows(s, mode) + goneRows);
+        } else noteOverviewSectionRows('waiting', waiting.length + this.overviewBooksOfferRows(s, 'all') + this.waitingRetryOpenRows(s, mode) + goneRows);
         // The hypotheses the search shows (the picked ones outside it stay picked) and what matched each by its number.
         const hypoSearch: HypothesisListSearch | null = searching ? {
             found: new Set(res.shown.filter(w => w.kind === 'hypothesis').map(w => w.id)),
@@ -1582,20 +1662,28 @@ export const researchOverviewMethods = uiModule({
                 const hit = searching ? res.hits.get(w) : undefined;
                 list.appendChild(w.kind === 'hypothesis' ? this.hypothesisWaitingRow(w, mode, null, hit) : this.overviewWaitingRow(s, w, mode, hit));
             }
-            // Its proposals accepted at once (§10), where the research takes that.
-            if (!items.some(w => w.kind === 'hypothesis')) return list;
-            const out = this.hypothesisWaitingList(items, mode, list, hypoSearch);
-            if (out !== list) listed = true;
-            return out;
+            // Its proposals accepted at once (§10), where the research takes that (an older research: by its link).
+            let out: HTMLElement = list;
+            if (items.some(w => w.kind === 'hypothesis')) {
+                out = this.hypothesisWaitingList(items, mode, list, hypoSearch);
+                if (out !== list) listed = true;
+            }
+            // Several decided at once here (spec 174 U4 §6): the boxes, "Select all" and the run's summary.
+            return this.decidePickList(items, out);
         };
         // Searching and no list of hypotheses drawn (none found): the picked ones are still said, with the way to drop them.
         const outsideFoot = (): void => {
             const rid = this.activeResearchId();
-            if (!searching || listed || !rid || !s.waiting.some(w => w.kind === 'hypothesis') || !this.hypothesesAcceptAvailable()) return;
+            if (!searching || listed || !rid || !s.waiting.some(w => w.kind === 'hypothesis') || !this.hypothesesAcceptAvailable()
+                || this.decideBulkAvailable('hypotheses')) return;
             const foot = this.hypothesisAcceptFootEl(rid, 'waiting', hypoSearch);
             if (foot) host.appendChild(foot);
         };
         if (scope) host.appendChild(this.waitingScopeChip(scope, waiting.length === 0));
+        this.decideRenderStart();
+        // What the last run decided at once here that left "What waits": its summary and outcomes on top (spec 174 U4 §6).
+        const gone = this.decideGoneEl(s.waiting, s.researchId);
+        if (gone) host.appendChild(gone);
         // An older research: no kinds, places or phases.
         if (!grouped) {
             if (orderRow) host.appendChild(orderRow);
@@ -1603,6 +1691,7 @@ export const researchOverviewMethods = uiModule({
             const shown = isSortedOrder(order) ? sortWaiting(res.shown, order) : res.shown;
             if (shown.length > 0) host.appendChild(rows(shown));
             outsideFoot();
+            this.decideBarAppend(host, mode);
             this.appendOverviewBooksOffer(host, s, { filter: 'all', toks, searching, searchOpen: search?.searchOpen });
             return;
         }
@@ -1701,6 +1790,7 @@ export const researchOverviewMethods = uiModule({
             host.appendChild(wrap);
         }
         outsideFoot();
+        this.decideBarAppend(host, mode);
         this.appendOverviewBooksOffer(host, s, { filter, toks, searching, searchOpen });
     },
 
@@ -2543,6 +2633,8 @@ export const researchOverviewMethods = uiModule({
         // A question about a send (1127): its day, how many people and three of them.
         let people = w.kind === 'story' ? storyWaitingPeople(w).map(p => p.name) : w.kind === 'houseStory' ? [this.houseStoryWaitingWho(w)].filter(Boolean)
             : w.kind === 'import' ? [importAskRowWho(w)] : [personByRefn(w.person)].filter((p): p is Person => !!p).map(fullName);
+        // A person no longer in the tree (a PERSON conflict, spec 175): by the name the research gives, never the P… alone.
+        if (people.length === 0 && w.kind === 'conflict' && w.conflict?.name) people = [waitingConflictPersonName(w.conflict)!];
         // A number the section's search matched (spec 083 §1): the amber tag, that part left out of the line.
         if (hit?.t) meta.appendChild(searchHitTag(researchTaskRef(w.id) ?? w.id));
         if (hit?.p && w.person) {
@@ -2553,6 +2645,16 @@ export const researchOverviewMethods = uiModule({
             if (people.length > 0) meta.appendChild(el('span', 'research-overview__waiting-who', people.join(', ')));
         } else {
             meta.appendChild(el('span', people.length > 0 ? 'research-overview__waiting-who' : 'research-overview__muted', people.length > 0 ? people.join(', ') : L.wholeResearch));
+        }
+        // A conflict's sides as the research says them (spec 175): "From the app: … · In the research: …".
+        if (w.kind === 'conflict' && w.conflict?.values) {
+            meta.appendChild(el('span', 'research-overview__waiting-sides', strings.conflict.waitingSides(w.conflict.values.user, w.conflict.values.research)));
+        }
+        // A conflict of the sources (spec 177 §8): its claims as the tree has them, else how many.
+        const claimsOf = w.kind === 'conflict' && w.claims ? sourcesConflictOf(w) : null;
+        if (w.kind === 'conflict' && w.claims) {
+            const values = claimsOf?.c.values.map(v => researchValueText(claimsOf.c.fact, v.value)) ?? [];
+            meta.appendChild(el('span', 'research-overview__waiting-sides', values.length > 0 ? strings.conflict.waitingClaims(values) : strings.conflict.claimsCount(w.claims)));
         }
         const img = imagesState(w);
         if (img) meta.appendChild(imagesShortEl(itemKey(s, w.id), img));
@@ -2590,6 +2692,12 @@ export const researchOverviewMethods = uiModule({
             row.appendChild(side);
         }
         row.onclick = () => {
+            // A conflict of the sources: decided in the dialog What the research knows, at its card (not a detail here).
+            if (claimsOf) {
+                if (mode === 'sheet') this.closeResearchOverview();
+                this.showPersonResearchDialog(claimsOf.person.id, { conflict: researchConflictRef(claimsOf.c.id) ?? w.id });
+                return;
+            }
             view.detail = open ? null : w.id;
             // One thing at a time: an answer being written closes (its draft stays); what arrived was seen.
             closeAnswerForm();
@@ -3095,10 +3203,10 @@ export const researchOverviewMethods = uiModule({
         form = new WaitingAnswerForm({
             treeId: s.treeId, task, idPrefix: `ov-${mode}-${w.id}`,
             ...(mode === 'all-images' ? allImagesAnswerTexts() : this.waitingAnswerTexts(s, w)),
-            send: async (text) => {
+            send: async (text, check) => {
                 // The item as the research says it now (its wording may have changed meanwhile).
                 const now = s.waiting.find(x => x.id === w.id) ?? w;
-                const outcome = await this.sendWaitingAnswer(s, now, text);
+                const outcome = await this.sendWaitingAnswer(s, now, text, undefined, check);
                 if (outcome === 'changed') {
                     answerChanged.add(key);
                     this.renderResearchOverview();
@@ -3228,6 +3336,12 @@ export const researchOverviewMethods = uiModule({
             host.appendChild(btn);
             return false;
         }
+        // A transcript the agent proposed: decided at its source in the app, not in a terminal (spec 175 K2.1).
+        const proposal = this.waitingProposalButton(s, w, 'live-waiting-answer research-overview__waiting-action is-primary');
+        if (proposal) {
+            host.appendChild(proposal);
+            return false;
+        }
         const offered = waitingTaskActions(w);
         const task = researchTaskRef(w.id);
         const writes = this.liveWaitingWrites(s);
@@ -3345,6 +3459,8 @@ export const researchOverviewMethods = uiModule({
             const text = el('div', 'research-overview__now-text');
             text.appendChild(el('strong', undefined, w.who));
             if (w.task) text.appendChild(el('span', 'live-task', ` — ${w.task}`));
+            const instr = this.nowInstructionTag(s, w.task);
+            if (instr) text.append(' ', instr);
             const saving = workingSavingEl(w);
             if (saving) text.appendChild(saving);
             // How the task helps its line, or its branch outside the lines; else the line's name (two or more lines).
@@ -3515,6 +3631,8 @@ export const researchOverviewMethods = uiModule({
             const head = el('div', 'research-overview__now-line');
             if (i === 0) head.appendChild(el('strong', undefined, name));
             if (w.task) head.appendChild(el('span', 'live-task', i === 0 ? ` — ${w.task}` : w.task));
+            const instr = s ? this.nowInstructionTag(s, w.task) : null;
+            if (instr) head.append(' ', instr);
             const saving = workingSavingEl(w, head.childNodes.length > 0);
             if (saving) head.appendChild(saving);
             text.appendChild(head);
@@ -4624,3 +4742,4 @@ function importAskRowWho(w: LiveWaiting): string {
     const who = importAskWho(w, strings.live.importAsk.count);
     return day ? `${day} · ${who}` : who;
 }
+

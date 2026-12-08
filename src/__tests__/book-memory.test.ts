@@ -95,7 +95,7 @@ describe('book memory: per tree on this device', () => {
         const s = fakeStorage();
         saveBookMemory(s, 't', opts({ selection: { kind: 'ancestors', person: P('v5'), generations: 7 }, title: 'Hand-typed title', detail: 'brief' }));
         const raw = JSON.parse(s.map.get('strom.book.t')!);
-        expect(Object.keys(raw).sort()).toEqual(['detail', 'lang', 'notes', 'parts', 'preset', 'privacy', 'research']);
+        expect(Object.keys(raw).sort()).toEqual(['detail', 'lang', 'notes', 'parts', 'preset', 'privacy', 'reliability', 'research']);
         const reopened = bookOptionsFromMemory('en', loadBookMemory(s, 't'), { kind: 'tree' });
         expect(reopened.selection).toEqual({ kind: 'tree' });
         expect(reopened.title).toBeUndefined();
@@ -116,7 +116,7 @@ describe('book memory: per tree on this device', () => {
         const s = fakeStorage();
         saveBookMemory(s, 't', opts());
         expect(loadBookMemory(s, 't')!.preset).toBe('family');
-        saveBookMemory(s, 't', opts({ detail: 'all', notes: true, research: true }));
+        saveBookMemory(s, 't', opts({ detail: 'all', notes: true, research: true, reliability: true }));
         expect(loadBookMemory(s, 't')!.preset).toBe('research');
         saveBookMemory(s, 't', opts({ parts: { ...opts().parts, index: false } }));
         expect(loadBookMemory(s, 't')!.preset).toBe('custom');
@@ -151,7 +151,10 @@ describe('book memory: per tree on this device', () => {
 
     it('the output and the family pages\' choices (spec 026 §6.6): remembered with the book\'s, kept when a save does not give them', () => {
         const s = fakeStorage();
-        expect(pagesChoicesFromMemory(null)).toEqual(defaultPagesChoices());
+        expect(pagesChoicesFromMemory(null)).toEqual(defaultPagesChoices(false));
+        // The facts' marks (spec 167 §3): as Settings say until chosen, then remembered.
+        expect(pagesChoicesFromMemory(null, true).groups.reliability).toBe(true);
+        expect(defaultPagesChoices().groups).not.toHaveProperty('reliability');
         const allGroups = { history: true, childEvents: true, stories: true, sources: true, materials: true, pdf: true };
         expect(defaultPagesChoices()).toEqual({ families: 'pages', clips: 'full', photos: 'full', groups: allGroups, include: { map: true, timelines: true }, houses: 'pages' });
         const pages = {
@@ -161,7 +164,10 @@ describe('book memory: per tree on this device', () => {
         saveBookMemory(s, 't', opts({ selection: { kind: 'rods', rods: ['r1'] as RodId[] } }), { output: 'pages', pages });
         const m = loadBookMemory(s, 't')!;
         expect(m.output).toBe('pages');
-        expect(pagesChoicesFromMemory(m)).toEqual(pages);
+        expect(pagesChoicesFromMemory(m)).toEqual({ ...pages, groups: { ...pages.groups, reliability: false } });
+        expect(pagesChoicesFromMemory(m, true).groups.reliability).toBe(true);
+        saveBookMemory(s, 't2', opts(), { output: 'pages', pages: { ...pages, groups: { ...pages.groups, reliability: false } } });
+        expect(pagesChoicesFromMemory(loadBookMemory(s, 't2'), true).groups.reliability).toBe(false);
         // A save of the book alone keeps them.
         saveBookMemory(s, 't', opts({ detail: 'all' }));
         expect(loadBookMemory(s, 't')).toMatchObject({ output: 'pages', pages, detail: 'all' });

@@ -2,8 +2,8 @@
  * The family book dialog's memory and its entry rules (1031 §4.8).
  *
  * Remembered per tree on this device (`localStorage` key `strom.book.{treeId}`):
- * the preset, the parts, the detail, notes, researcher data, privacy and the
- * book's language, the Custom preset's own values (§4.9) — plus the last choice of lineages, which the menu entry
+ * the preset, the parts, the detail, notes, researcher data, the facts' marks (spec 167 §3), privacy and the
+ * book's language, the ancestor fan's generations and centre (spec 169 §1), the Custom preset's own values (§4.9) — plus the last choice of lineages, which the menu entry
  * offers again while those lineages still exist, the output (the book or
  * the linked family pages, spec 026 §6.6) and the pages' own choices
  * (families, the person pages' groups, images, what they include; 1102
@@ -16,7 +16,7 @@
  * Pure apart from the storage handed in (tests pass a fake one).
  */
 
-import { PersonId } from './types.js';
+import { PersonId, StromData } from './types.js';
 import { PRIVACY_ORDER, PrivacyMode } from './privacy.js';
 import { LineageIndex, RodId } from './lineage.js';
 import { chapterRods } from './book-model.js';
@@ -24,7 +24,7 @@ import { ImageChoice } from './image-registry.js';
 import type { BookPresetValues } from './book-preset.js';
 import {
     BOOK_PART_KEYS, BookDetail, BookLang, BookOptions, BookPartKey, BookParts, BookPreset, BookSelectionSpec,
-    applyBookPreset, bookPresetOf, defaultBookOptions, defaultBookParts,
+    applyBookPreset, bookPresetOf, clampBookFanGenerations, defaultBookOptions, defaultBookParts,
 } from './book-options.js';
 
 /** The generations of a book of ancestors or descendants (§4.2): 1–12, 4 by default. */
@@ -39,6 +39,8 @@ export interface BookMemory {
     detail: BookDetail;
     notes: boolean;
     research: boolean;
+    /** The facts' marks (spec 167 §3); absent (an entry from before them) = as Settings say. */
+    reliability?: boolean;
     privacy: PrivacyMode;
     lang: BookLang;
     /** A book of a house: people of the last ~100 years by name only (spec 030 K1.4a); absent = on. */
@@ -47,6 +49,10 @@ export interface BookMemory {
     houseMaps?: boolean;
     /** The stories of houses with a living person in them (spec 145 T8); absent = on. */
     houseStoriesLiving?: boolean;
+    /** The ancestor fan's generations (spec 169 §1), 4–6; absent (an entry from before it) = 5. */
+    fanGenerations?: number;
+    /** The ancestor fan's centre of a book without a main person (D1); absent = the person in focus. */
+    fanCenter?: PersonId;
     /** The Custom preset's own values (§4.9), null before Custom is first chosen. */
     custom?: BookPresetValues | null;
     /** The last lineages chosen (kind 'rods'), offered again from the menu. */
@@ -63,9 +69,13 @@ export type BookOutput = 'book' | 'pages';
 export interface PagesInclude { map: boolean; timelines: boolean }
 
 /** What the person pages of a set carry (1102 §4.4); stories and sources also on the family pages. */
-export interface PagesGroups { history: boolean; childEvents: boolean; stories: boolean; sources: boolean; materials: boolean; pdf: boolean }
+export interface PagesGroups {
+    history: boolean; childEvents: boolean; stories: boolean; sources: boolean; materials: boolean; pdf: boolean;
+    /** The facts' marks (spec 167 §3); absent (an entry from before them) = as Settings say (pagesChoicesFromMemory). */
+    reliability?: boolean;
+}
 
-export const PAGES_GROUP_KEYS: readonly (keyof PagesGroups)[] = ['history', 'childEvents', 'stories', 'sources', 'materials', 'pdf'];
+export const PAGES_GROUP_KEYS: readonly (keyof PagesGroups)[] = ['history', 'childEvents', 'stories', 'sources', 'materials', 'pdf', 'reliability'];
 
 /** The family pages' rows of the dialog (§6.2). */
 export interface PagesChoices {
@@ -83,11 +93,17 @@ export interface PagesChoices {
 /** The option Houses of the family pages (spec 145 T6), as PageSetOptions.houses. */
 export type PagesHouses = 'pages' | 'mention' | 'none';
 
-/** The pages' rows when nothing is remembered: families as pages where it makes sense, images as they are, everything in. */
-export function defaultPagesChoices(): PagesChoices {
+/**
+ * The pages' rows when nothing is remembered: families as pages where it makes sense, images as they are, everything in;
+ * the facts' marks as Settings say (`reliabilityDefault`, SettingsManager.isOutputReliability; absent: left to the caller).
+ */
+export function defaultPagesChoices(reliabilityDefault?: boolean): PagesChoices {
     return {
         families: 'pages', clips: 'full', photos: 'full',
-        groups: { history: true, childEvents: true, stories: true, sources: true, materials: true, pdf: true },
+        groups: {
+            history: true, childEvents: true, stories: true, sources: true, materials: true, pdf: true,
+            ...(reliabilityDefault !== undefined ? { reliability: reliabilityDefault } : {}),
+        },
         include: { map: true, timelines: true },
         houses: 'pages',
     };
@@ -140,9 +156,12 @@ export function parseBookMemory(raw: string | null | undefined): Partial<BookMem
     if (lang) out.lang = lang;
     if (typeof o.notes === 'boolean') out.notes = o.notes;
     if (typeof o.research === 'boolean') out.research = o.research;
+    if (typeof o.reliability === 'boolean') out.reliability = o.reliability;
     if (typeof o.houseRecent === 'boolean') out.houseRecent = o.houseRecent;
     if (typeof o.houseMaps === 'boolean') out.houseMaps = o.houseMaps;
     if (typeof o.houseStoriesLiving === 'boolean') out.houseStoriesLiving = o.houseStoriesLiving;
+    if (typeof o.fanGenerations === 'number' && Number.isFinite(o.fanGenerations)) out.fanGenerations = clampBookFanGenerations(o.fanGenerations);
+    if (typeof o.fanCenter === 'string' && o.fanCenter) out.fanCenter = o.fanCenter as PersonId;
     const parts = parseParts(o.parts);
     if (parts) out.parts = parts as BookParts;
     if (o.custom === null) out.custom = null;
@@ -154,6 +173,7 @@ export function parseBookMemory(raw: string | null | undefined): Partial<BookMem
     if (out.preset === 'custom' && !out.custom) {
         out.custom = {
             detail: out.detail ?? 'normal', notes: out.notes ?? false, research: out.research ?? false,
+            ...(out.reliability !== undefined ? { reliability: out.reliability } : {}),
             parts: { ...allParts(), ...out.parts, families: true },
         };
     }
@@ -191,7 +211,10 @@ function parseCustom(v: unknown): BookPresetValues | null {
     const o = v as Record<string, unknown>;
     const detail = oneOf(DETAILS, o.detail);
     if (!detail || typeof o.notes !== 'boolean' || typeof o.research !== 'boolean') return null;
-    return { detail, notes: o.notes, research: o.research, parts: { ...allParts(), ...parseParts(o.parts), families: true } };
+    return {
+        detail, notes: o.notes, research: o.research, ...(typeof o.reliability === 'boolean' ? { reliability: o.reliability } : {}),
+        parts: { ...allParts(), ...parseParts(o.parts), families: true },
+    };
 }
 
 /** The pages' choices of a stored entry, each field checked on its own over the defaults; null when none is usable. */
@@ -232,11 +255,15 @@ export function loadBookMemory(storage: StorageLike | null | undefined, treeId: 
  * Remember the options for this tree: everything but the selection and the
  * title. The preset, when not given, is the one the options match; Custom's
  * values, the output and the pages' choices, when not given, stay as stored. A choice of lineages becomes `lastRods`; another kind of selection
- * keeps the previous `lastRods`. Storage errors are swallowed (not kept).
+ * keeps the previous `lastRods`. Storage errors are swallowed (not kept). `reliabilityDefault`: the facts' marks as
+ * Settings say (the preset the options match).
  */
 export function saveBookMemory(
     storage: StorageLike | null | undefined, treeId: string | null | undefined, options: BookOptions,
-    extra: { output?: BookOutput; pages?: PagesChoices; preset?: BookPreset; custom?: BookPresetValues | null; omitParts?: readonly BookPartKey[] } = {},
+    extra: {
+        output?: BookOutput; pages?: PagesChoices; preset?: BookPreset; custom?: BookPresetValues | null; omitParts?: readonly BookPartKey[];
+        reliabilityDefault?: boolean;
+    } = {},
 ): void {
     if (!storage || !treeId) return;
     try {
@@ -245,16 +272,19 @@ export function saveBookMemory(
             ? [...options.selection.rods] : prev?.lastRods;
         const custom = extra.custom !== undefined ? extra.custom : prev?.custom;
         const memory: BookMemory = {
-            preset: extra.preset ?? bookPresetOf(options),
+            preset: extra.preset ?? bookPresetOf(options, extra.reliabilityDefault ?? false),
             parts: withoutParts(options.parts, extra.omitParts),
             detail: options.detail,
             notes: options.notes,
             research: options.research,
+            reliability: options.reliability,
             privacy: options.privacy,
             lang: options.lang,
             ...(options.houseRecent !== undefined ? { houseRecent: options.houseRecent } : {}),
             ...(options.houseMaps !== undefined ? { houseMaps: options.houseMaps } : {}),
             ...(options.houseStoriesLiving !== undefined ? { houseStoriesLiving: options.houseStoriesLiving } : {}),
+            ...(options.fanGenerations !== undefined ? { fanGenerations: clampBookFanGenerations(options.fanGenerations) } : {}),
+            ...(options.fanCenter ? { fanCenter: options.fanCenter } : {}),
             ...(custom !== undefined ? { custom: custom ? { ...custom, parts: { ...custom.parts } } : null } : {}),
             ...(lastRods?.length ? { lastRods } : {}),
             ...((extra.output ?? prev?.output) ? { output: extra.output ?? prev?.output } : {}),
@@ -278,32 +308,48 @@ function clonePages(p: PagesChoices): PagesChoices {
     return { ...p, groups: { ...p.groups }, include: { ...p.include } };
 }
 
-/** The pages' choices on opening: the remembered ones, else the defaults. */
-export function pagesChoicesFromMemory(memory: Partial<BookMemory> | null): PagesChoices {
-    return memory?.pages ? clonePages(memory.pages) : defaultPagesChoices();
+/**
+ * The pages' choices on opening: the remembered ones, else the defaults; the facts' marks remembered, else as
+ * Settings say (`reliabilityDefault`, spec 167 §3).
+ */
+export function pagesChoicesFromMemory(memory: Partial<BookMemory> | null, reliabilityDefault = false): PagesChoices {
+    const out = memory?.pages ? clonePages(memory.pages) : defaultPagesChoices();
+    out.groups.reliability = out.groups.reliability ?? reliabilityDefault;
+    return out;
 }
 
 /**
  * The dialog's options on opening: the defaults (§4.6, §4.7), the remembered
  * fields over them, the entry's selection, no title (automatic). A remembered
- * preset without its parts (an entry cut short) is applied as a preset.
+ * preset without its parts (an entry cut short) is applied as a preset. The facts' marks (spec 167 §3): "For the
+ * family" takes them from Settings (`reliabilityDefault`), "For researchers" has them on, Custom or no preset keeps
+ * the remembered switch (an entry from before it: Settings). The ancestor fan (spec 169 §1): its generations as
+ * remembered (an old entry: off and 5); its centre only while `data` still has that person (without `data` kept).
  */
 export function bookOptionsFromMemory(
-    appLang: BookLang, memory: Partial<BookMemory> | null, selection: BookSelectionSpec, houseDefault = false,
+    appLang: BookLang, memory: Partial<BookMemory> | null, selection: BookSelectionSpec, houseDefault = false, reliabilityDefault = false,
+    data?: Pick<StromData, 'persons'>,
 ): BookOptions {
     // The house parts on by default when the tree has a house with its history done (bookHouseDefaults).
-    let base = { ...defaultBookOptions(memory?.lang ?? appLang), parts: defaultBookParts(houseDefault) };
-    if (memory?.preset && memory.preset !== 'custom' && !memory.parts) base = applyBookPreset(base, memory.preset);
+    let base = { ...defaultBookOptions(memory?.lang ?? appLang, reliabilityDefault), parts: defaultBookParts(houseDefault) };
+    if (memory?.preset && memory.preset !== 'custom' && !memory.parts) base = applyBookPreset(base, memory.preset, reliabilityDefault);
+    const reliability = memory?.preset === 'family' ? reliabilityDefault
+        : memory?.preset === 'research' ? true
+            : memory?.reliability ?? reliabilityDefault;
     return {
         ...base,
         ...(memory?.parts ? { parts: { ...base.parts, ...memory.parts, families: true } } : {}),
         ...(memory?.detail ? { detail: memory.detail } : {}),
         ...(memory?.notes !== undefined ? { notes: memory.notes } : {}),
         ...(memory?.research !== undefined ? { research: memory.research } : {}),
+        reliability,
         ...(memory?.privacy ? { privacy: memory.privacy } : {}),
         ...(memory?.houseRecent !== undefined ? { houseRecent: memory.houseRecent } : {}),
         ...(memory?.houseMaps !== undefined ? { houseMaps: memory.houseMaps } : {}),
         ...(memory?.houseStoriesLiving !== undefined ? { houseStoriesLiving: memory.houseStoriesLiving } : {}),
+        ...(memory?.fanGenerations !== undefined ? { fanGenerations: clampBookFanGenerations(memory.fanGenerations) } : {}),
+        ...(memory?.fanCenter && (!data || (data.persons[memory.fanCenter] && !data.persons[memory.fanCenter].isPlaceholder))
+            ? { fanCenter: memory.fanCenter } : {}),
         selection,
     };
 }

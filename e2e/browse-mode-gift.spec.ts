@@ -1,7 +1,8 @@
 import { test, expect, Page, Browser, ConsoleMessage } from '@playwright/test';
 import { writeFileSync, readFileSync } from 'fs';
+import { inflateRawSync } from 'node:zlib';
 import { pathToFileURL } from 'url';
-import { openApp, seedTree, card, seedResearchPromoSeen, seedWhatsNewSeen, seedSetting } from './helpers.js';
+import { openApp, seedTree, card, cardAction, seedResearchPromoSeen, seedWhatsNewSeen, seedSetting } from './helpers.js';
 
 /**
  * View mode (spec 153 §7, §9, §11) in a gift's app and an HTML export: the
@@ -357,4 +358,291 @@ test('a gift: Fit to screen keeps the top cards out from under the file\'s banne
     await gift.evaluate(() => window.Strom.ZoomPan.fitToScreen());
     expect(await cardsUnderBars(gift)).toEqual([]);
     await gift.context().close();
+});
+
+/** The entries of a ZIP (stored or deflated), by path. */
+function readZip(buf: Buffer): Map<string, Buffer> {
+    const out = new Map<string, Buffer>();
+    let eocd = buf.length - 22;
+    while (eocd >= 0 && buf.readUInt32LE(eocd) !== 0x06054b50) eocd--;
+    if (eocd < 0) throw new Error('not a ZIP');
+    const count = buf.readUInt16LE(eocd + 10);
+    let at = buf.readUInt32LE(eocd + 16);
+    for (let i = 0; i < count; i++) {
+        const method = buf.readUInt16LE(at + 10);
+        const csize = buf.readUInt32LE(at + 20);
+        const nameLen = buf.readUInt16LE(at + 28);
+        const extraLen = buf.readUInt16LE(at + 30);
+        const commentLen = buf.readUInt16LE(at + 32);
+        const local = buf.readUInt32LE(at + 42);
+        const name = buf.subarray(at + 46, at + 46 + nameLen).toString('utf8');
+        const dataAt = local + 30 + buf.readUInt16LE(local + 26) + buf.readUInt16LE(local + 28);
+        const raw = buf.subarray(dataAt, dataAt + csize);
+        out.set(name, method === 8 ? inflateRawSync(raw) : Buffer.from(raw));
+        at += 46 + nameLen + extraLen + commentLen;
+    }
+    return out;
+}
+
+/**
+ * The fictional Jilmovi: Josef Kedlubna (birth probable, citing a register) and Božena
+ * Kedlubnová-Bramborníková, both dead, and their living son Václav, the gift's recipient.
+ */
+async function seedJilmovi(page: Page, sister = false, wife = false): Promise<void> {
+    const P = (id: string, firstName: string, lastName: string, gender: string, extra: Record<string, unknown> = {}) =>
+        ({ id, firstName, lastName, gender, isPlaceholder: false, parentIds: [], childIds: [], partnerships: [], ...extra });
+    const persons = {
+        josef: P('josef', 'Josef', 'Kedlubna', 'male', {
+            birthDate: '1878-03-14', birthPlace: 'Bělokamen čp. 16', deathDate: '1941-02-02', birthStatus: 'probable',
+            partnerships: ['u1'], childIds: ['vaclav'], birthSourceIds: ['s1'],
+        }),
+        bozena: P('bozena', 'Božena', 'Kedlubnová-Bramborníková', 'female', {
+            birthDate: '1881-07-30', birthPlace: 'Lipnovice', deathDate: '1950-01-12', partnerships: ['u1'], childIds: ['vaclav'],
+        }),
+        vaclav: P('vaclav', 'Václav', 'Kedlubna', 'male', { birthDate: '1962-05-04', parentIds: ['josef', 'bozena'] }),
+        // His living sister, whom the gift protects (initials): her birth probable and cited in the author's tree.
+        ...(sister ? {
+            jaroslava: P('jaroslava', 'Jaroslava', 'Kedlubnová', 'female', {
+                birthDate: '1965-09-21', birthPlace: 'Lipnovice', birthStatus: 'probable', birthSourceIds: ['s1'], parentIds: ['josef', 'bozena'],
+            }),
+        } : {}),
+    };
+    if (sister) {
+        persons.josef.childIds = ['vaclav', 'jaroslava'];
+        persons.bozena.childIds = ['vaclav', 'jaroslava'];
+    }
+    // His living wife (his household: in full, keeping her sources by default), their marriage and births cited.
+    if (wife) {
+        Object.assign(persons, { hana: P('hana', 'Hana', 'Kedlubnová', 'female', { birthDate: '1964-01-17', birthSourceIds: ['s1'], partnerships: ['u2'] }) });
+        Object.assign(persons.vaclav, { partnerships: ['u2'], birthSourceIds: ['s1'] });
+    }
+    const partnerships = {
+        u1: { id: 'u1', person1Id: 'josef', person2Id: 'bozena', childIds: sister ? ['vaclav', 'jaroslava'] : ['vaclav'], status: 'married', startDate: '1903-02-08', startPlace: 'Lipnovice', sourceIds: ['s2'] },
+        ...(wife ? { u2: { id: 'u2', person1Id: 'vaclav', person2Id: 'hana', childIds: [], status: 'married', startDate: '1988-06-11', startPlace: 'Lipnovice', sourceIds: ['s2'] } } : {}),
+    };
+    const sources = {
+        s1: { id: 's1', title: 'Matrika narozených Bělokamen 1870–1890' },
+        s2: { id: 's2', title: 'Matrika oddaných Lipnovice 1890–1910' },
+    };
+    await page.evaluate(async ({ persons, partnerships, sources }) => {
+        await window.Strom.DataManager.importAsNewTree({ persons, partnerships, sources } as never, 'Jilmovi');
+        await window.Strom.TreeRenderer.setFocus('vaclav' as never);
+    }, { persons, partnerships, sources });
+    await expect(card(page, 'Václav')).toBeVisible();
+}
+
+test.describe('a gift\'s "Fact reliability" (spec 167 §4, §5)', () => {
+    /** The package for Václav made with the step-4 switch as given; its app saved as a file. */
+    async function giftWithReliability(page: Page, on: boolean, path: string, sister = false, othersFull = false, wifeNoDeadSources = false): Promise<Map<string, Buffer>> {
+        await page.setViewportSize({ width: 1440, height: 900 });
+        await openApp(page);
+        await seedJilmovi(page, sister, wifeNoDeadSources);
+        await cardAction(page, 'Václav', 'gift-tree');
+        const dialog = page.locator('#gift-modal');
+        await expect(dialog).toHaveClass(/active/);
+        if (othersFull) {
+            // The other living in full, their set as by default: no sources (spec 093 K6.5).
+            await dialog.locator('#gift-nav [data-step="3"]').click();
+            await dialog.locator('[data-gk="others"]').selectOption('full');
+            await expect(dialog.locator('[data-gk="osens-sources"]')).toBeEnabled();
+            await expect(dialog.locator('[data-gk="osens-sources"]')).not.toBeChecked();
+        }
+        if (wifeNoDeadSources) {
+            // The deceased's sources left out; the household in full keeps its own.
+            await dialog.locator('#gift-nav [data-step="3"]').click();
+            await dialog.locator('[data-gk="dead-sources"]').uncheck();
+            await expect(dialog.locator('[data-gk="dead-sources"]')).not.toBeChecked();
+        }
+        await dialog.locator('#gift-nav [data-step="4"]').click();
+        const row = dialog.locator('.gift-reliability [data-osw-row="gift-reliability"]');
+        await expect(row.locator('.osw-t')).toHaveText('Fact reliability');
+        // On as Settings › Outputs say.
+        const sw = row.locator('.osw');
+        await expect(sw).toHaveAttribute('aria-checked', 'true');
+        if (!on) {
+            await sw.click();
+            await expect(dialog.locator('[data-osw="gift-reliability"]')).toHaveAttribute('aria-checked', 'false');
+        }
+        await dialog.locator('#gift-nav [data-step="6"]').click();
+        await expect(dialog.locator('#gift-next')).toHaveText('Create package');
+        const downloaded = page.waitForEvent('download', { timeout: 60_000 });
+        await dialog.locator('#gift-next').click();
+        const download = await downloaded;
+        const zip = readZip(readFileSync((await download.path())!));
+        const app = [...zip].find(([p]) => p.endsWith('/Family tree (app).html'))![1].toString('utf8');
+        const cover = [...zip].find(([p]) => p.endsWith('/Start here.html'))![1].toString('utf8');
+        expect(cover.includes('id="znacky"')).toBe(on);
+        writeFileSync(path, app);
+        return zip;
+    }
+
+    /** The app's file opened where Settings switched the marks off: the person card's and the cards'. */
+    async function openWithMarksOff(browser: Browser, path: string): Promise<Page> {
+        const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+        const page = await ctx.newPage();
+        await seedResearchPromoSeen(page);
+        await seedWhatsNewSeen(page);
+        await seedSetting(page, 'fileCopyReminders', false);
+        await seedSetting(page, 'onThisDay', false);
+        await seedSetting(page, 'reliabilityCard', false);
+        // The cards' status mark off too (Settings › Display › Cards).
+        await page.addInitScript(() => localStorage.setItem('strom-card-signals', JSON.stringify({ status: false, v: 2 })));
+        await page.goto(pathToFileURL(path).href);
+        await expect(page.locator('.person-card').first()).toBeVisible();
+        const welcome = page.locator('#share-welcome-modal');
+        if (await welcome.evaluate(w => w.classList.contains('active'))) await welcome.locator('.share-welcome-buttons > button').nth(1).click();
+        await expect(page.locator('body')).toHaveClass(/\bbrowse-mode\b/);
+        return page;
+    }
+
+    test('on: the gift\'s app shows the marks though the reader switched them off; the tip reads, no action', async ({ page, browser }, testInfo) => {
+        test.setTimeout(120_000);
+        const path = testInfo.outputPath('gift-reliability-on.html');
+        await giftWithReliability(page, true, path);
+        const gift = await openWithMarksOff(browser, path);
+        expect(await gift.evaluate(() => window.Strom.DataManager.fileReliability())).toEqual({ on: true, researchTree: false });
+        await expect(card(gift, 'Josef').locator(':scope > .card-status-mark')).toHaveCount(1);
+        await gift.evaluate(() => window.Strom.UI.showPersonPage('josef' as never));
+        const w = gift.locator('#person-page-modal');
+        await expect(w).toBeVisible();
+        const pill = w.locator('.pp-facts button[data-fact="birth"]');
+        await expect(pill).toHaveAttribute('data-fact-status', 'probable');
+        await pill.click();
+        const tip = gift.locator('#status-tip');
+        await expect(tip).toBeVisible();
+        await expect(tip.locator('.st-help')).toBeVisible();
+        await expect(tip.locator('.st-acts button, .st-v-btn')).toHaveCount(0);
+        await gift.context().close();
+    });
+
+    test('off: the gift\'s app has no mark at all', async ({ page, browser }, testInfo) => {
+        test.setTimeout(120_000);
+        const path = testInfo.outputPath('gift-reliability-off.html');
+        await giftWithReliability(page, false, path);
+        // The app's data without the statuses (applyReliability), values and citations kept; no envelope key.
+        const html = readFileSync(path, 'utf8');
+        const head = 'window.STROM_EMBEDDED_DATA = ';
+        const at = html.indexOf(head) + head.length;
+        const env = JSON.parse(html.slice(at, html.indexOf('</script>', at)).replace(/;\s*$/, '')) as
+            { reliability?: unknown; data: { persons: Record<string, Record<string, unknown>> } };
+        expect(env.reliability).toBeUndefined();
+        expect(env.data.persons.josef.birthStatus).toBeUndefined();
+        expect(env.data.persons.josef).toMatchObject({ birthDate: '1878-03-14', birthSourceIds: ['s1'] });
+        const gift = await openWithMarksOff(browser, path);
+        expect(await gift.evaluate(() => window.Strom.DataManager.fileReliability())).toBeNull();
+        await expect(card(gift, 'Josef')).toBeVisible();
+        // No card's mark (the hover bubble keeps its words by Settings, spec 066 P4 §5).
+        await expect(gift.locator('#tree-canvas .person-card > .card-status-mark')).toHaveCount(0);
+        await gift.evaluate(() => window.Strom.UI.showPersonPage('josef' as never));
+        const w = gift.locator('#person-page-modal');
+        await expect(w).toBeVisible();
+        await expect(w.locator('.pp-name')).toContainText('Josef');
+        await expect(w.locator('.fact-status, [data-fact-status]')).toHaveCount(0);
+        await gift.context().close();
+    });
+
+    test('"Full details" for the other living: the gift took her sources, so no mark on her card, in its bubble nor on her pages', async ({ page, browser }, testInfo) => {
+        test.setTimeout(120_000);
+        const path = testInfo.outputPath('gift-reliability-others-full.html');
+        const zip = await giftWithReliability(page, true, path, true, true);
+        // Her page in the package under her full name: no pill (no "No source" for a birth the tree cites); Josef's keep theirs.
+        const pages = [...zip].filter(([p]) => /\/people\/[^/]+\.html$/.test(p));
+        const hers = pages.filter(([p]) => /\/people\/jaroslava-kedlubnova-1965\.html$/.test(p));
+        expect(hers, pages.map(([p]) => p).join(', ')).toHaveLength(1);
+        expect(hers[0][1].toString('utf8')).not.toContain('data-fact-status');
+        expect(hers[0][1].toString('utf8')).not.toContain('No source');
+        const his = pages.find(([p]) => /\/people\/josef-kedlubna-[^/]+\.html$/.test(p));
+        expect(his?.[1].toString('utf8')).toContain('data-fact-status');
+        // The app's envelope lists her; her data in full, without the sources.
+        const html = readFileSync(path, 'utf8');
+        const head = 'window.STROM_EMBEDDED_DATA = ';
+        const at = html.indexOf(head) + head.length;
+        const env = JSON.parse(html.slice(at, html.indexOf('</script>', at)).replace(/;\s*$/, '')) as
+            { reliability?: { shielded?: string[] }; data: { persons: Record<string, Record<string, unknown>> } };
+        expect(env.reliability?.shielded).toEqual(['jaroslava']);
+        expect(env.data.persons.jaroslava).toMatchObject({ firstName: 'Jaroslava' });
+        expect(env.data.persons.jaroslava.birthSourceIds).toBeUndefined();
+
+        const gift = await openWithMarksOff(browser, path);
+        const sister = gift.locator('#tree-canvas .person-card[data-id="jaroslava"]');
+        await expect(sister).toBeVisible();
+        await expect(card(gift, 'Josef').locator(':scope > .card-status-mark')).toHaveCount(1);
+        await expect(sister.locator(':scope > .card-status-mark')).toHaveCount(0);
+        await expect(sister.locator('.card-tooltip .tt-status')).toHaveCount(0);
+        await gift.evaluate(() => window.Strom.UI.showPersonPage('jaroslava' as never));
+        const w = gift.locator('#person-page-modal');
+        await expect(w).toBeVisible();
+        await expect(w.locator('.pp-name')).toBeVisible();
+        await expect(w.locator('.fact-status, [data-fact-status]')).toHaveCount(0);
+        await gift.context().close();
+    });
+
+    test('the deceased\'s sources left out: the marriage of two living in full lost its sources, so it has no mark; their own facts keep theirs', async ({ page, browser }, testInfo) => {
+        test.setTimeout(120_000);
+        const path = testInfo.outputPath('gift-reliability-dead-sources-off.html');
+        const zip = await giftWithReliability(page, true, path, false, false, true);
+        // The package's page of Václav: his birth marked, no mark of the marriage (no "No source" for a cited one).
+        const pages = [...zip].filter(([p]) => /\/people\/[^/]+\.html$/.test(p));
+        const his = pages.find(([p]) => /\/people\/vaclav-kedlubna-1962\.html$/.test(p));
+        expect(his, pages.map(([p]) => p).join(', ')).toBeDefined();
+        const page1 = his![1].toString('utf8');
+        expect(page1).toContain('data-fact="birth"');
+        expect(page1).not.toContain('data-fact="marriage"');
+        // The app's envelope lists the couple, not its partners; the couple without its sources, his birth with them.
+        const html = readFileSync(path, 'utf8');
+        const head = 'window.STROM_EMBEDDED_DATA = ';
+        const at = html.indexOf(head) + head.length;
+        const env = JSON.parse(html.slice(at, html.indexOf('</script>', at)).replace(/;\s*$/, '')) as
+            { reliability?: { shielded?: string[] }; data: { persons: Record<string, Record<string, unknown>>; partnerships: Record<string, Record<string, unknown>> } };
+        expect(env.reliability?.shielded).toContain('u2');
+        expect(env.reliability?.shielded).not.toContain('vaclav');
+        expect(env.reliability?.shielded).not.toContain('hana');
+        expect(env.data.partnerships.u2.sourceIds).toBeUndefined();
+        expect(env.data.persons.vaclav.birthSourceIds).toEqual(['s1']);
+
+        // In the gift's app: his card keeps its mark, the couple is shielded as the file lists it.
+        const gift = await openWithMarksOff(browser, path);
+        await expect(card(gift, 'Václav').locator(':scope > .card-status-mark')).toHaveCount(1);
+        expect(await gift.evaluate(() => [...(window.Strom.DataManager.fileShielded() ?? [])].sort())).toContain('u2');
+        await gift.context().close();
+    });
+
+    test('a living person the gift protects: no mark on her card, in its bubble, her page in the app nor her page in the package', async ({ page, browser }, testInfo) => {
+        test.setTimeout(120_000);
+        const path = testInfo.outputPath('gift-reliability-protected.html');
+        const zip = await giftWithReliability(page, true, path, true);
+        // Her page in the package (Family pages/people/…): no pill; her father's keep theirs (finding 1 of 1205-app-167-opravy).
+        const pages = [...zip].filter(([p]) => /\/people\/[^/]+\.html$/.test(p));
+        const hers = pages.filter(([p]) => /\/people\/j-k-1965\.html$/.test(p));
+        expect(hers, pages.map(([p]) => p).join(', ')).toHaveLength(1);
+        expect(hers[0][1].toString('utf8')).not.toContain('data-fact-status');
+        const his = pages.find(([p]) => /\/people\/josef-kedlubna-[^/]+\.html$/.test(p));
+        expect(his?.[1].toString('utf8')).toContain('data-fact-status');
+        // The app's envelope lists her.
+        const html = readFileSync(path, 'utf8');
+        const head = 'window.STROM_EMBEDDED_DATA = ';
+        const at = html.indexOf(head) + head.length;
+        const env = JSON.parse(html.slice(at, html.indexOf('</script>', at)).replace(/;\s*$/, '')) as
+            { reliability?: { shielded?: string[] }; data: { persons: Record<string, Record<string, unknown>> } };
+        expect(env.reliability?.shielded).toEqual(['jaroslava']);
+        expect(env.data.persons.jaroslava).toMatchObject({ firstName: 'J.' });
+        expect(env.data.persons.jaroslava.birthStatus).toBeUndefined();
+
+        const gift = await openWithMarksOff(browser, path);
+        const sister = gift.locator('#tree-canvas .person-card[data-id="jaroslava"]');
+        await expect(sister).toBeVisible();
+        await expect(card(gift, 'Josef').locator(':scope > .card-status-mark')).toHaveCount(1);
+        await expect(sister.locator(':scope > .card-status-mark')).toHaveCount(0);
+        await expect(sister.locator('.card-tooltip .tt-status')).toHaveCount(0);
+        await expect(card(gift, 'Josef').locator('.card-tooltip .tt-status')).toHaveCount(1);
+        // Her page in the app: no pill; Josef's has his.
+        await gift.evaluate(() => window.Strom.UI.showPersonPage('jaroslava' as never));
+        const w = gift.locator('#person-page-modal');
+        await expect(w).toBeVisible();
+        await expect(w.locator('.pp-name')).toBeVisible();
+        await expect(w.locator('.fact-status, [data-fact-status]')).toHaveCount(0);
+        await gift.evaluate(() => window.Strom.UI.showPersonPage('josef' as never));
+        await expect(w.locator('.pp-facts button[data-fact="birth"]')).toHaveAttribute('data-fact-status', 'probable');
+        await gift.context().close();
+    });
 });

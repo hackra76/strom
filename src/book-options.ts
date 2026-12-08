@@ -5,12 +5,16 @@
  * or `lifelineDefaults` (§4.3).
  */
 
-import { HouseId, PersonId, StromData } from './types.js';
+import { Attachment, HouseId, PersonId, StromData } from './types.js';
+import { personMediaIndex } from './media.js';
+import { isOriginalOnlyAttachment } from './validation.js';
 import { personSourceIds, partnershipSourceIds } from './model-values.js';
-import { PrivacyMode, countLivingAmong, omitLivingForText, protectedPersonIds } from './privacy.js';
+import { PrivacyMode, countLivingAmong, livingPersonIds, namedAsLiving, omitLivingForText, protectedPersonIds, textPrivacyMode } from './privacy.js';
 import { getStringsForLang } from './strings.js';
 import { yearOf } from './dates.js';
 import { shownNameOrEmpty } from './person-name.js';
+import { livingNames } from './gift-research-trace.js';
+import { listDisplayName, personListsOf } from './person-lists.js';
 import { LineageIndex, buildLineages, otherFamilyRods, rodLabels, selection } from './lineage.js';
 import { BookSelectionSpec, BookTextTree, buildBookModel, chapterRods, lineageSpec } from './book-model.js';
 import { collectHouses, findHouse, houseNamedTitle, type TreeHouse } from './houses.js';
@@ -25,23 +29,37 @@ export type BookPreset = 'family' | 'research' | 'custom';
 
 /**
  * The parts in the order of the dialog and the book: `houses` (spec 030 §8, K7.3) is the Houses chapter after
- * the other families, `houseIndex` the index of houses after the index of people.
+ * the other families, `houseIndex` the index of houses after the index of people; `materials` (spec 166 C33) the
+ * people's own images and PDF documents in their chapters, on by default; `fan` (spec 169 §1) the page of the
+ * ancestor fan after the contents, off by default.
  */
-export const BOOK_PART_KEYS = ['toc', 'tree', 'families', 'story', 'chart', 'history', 'sources', 'media', 'smallRods', 'houses', 'index', 'houseIndex'] as const;
+export const BOOK_PART_KEYS = ['toc', 'tree', 'fan', 'families', 'story', 'chart', 'history', 'sources', 'media', 'materials', 'smallRods', 'houses', 'index', 'houseIndex'] as const;
 export type BookPartKey = typeof BOOK_PART_KEYS[number];
 export type BookParts = Record<BookPartKey, boolean>;
 
 /**
- * Parts outside the presets (a preset keeps what they say): the Houses chapter and the index of houses.
- * Off by default; on when the tree has a house with its history done (bookHouseDefaults, K7.3).
+ * Parts outside the presets (a preset keeps what they say): the Houses chapter and the index of houses, off by
+ * default and on when the tree has a house with its history done (bookHouseDefaults, K7.3); the ancestor fan's
+ * page (spec 169 §1), always off by default.
  */
-const OPTIONAL_PARTS: ReadonlySet<BookPartKey> = new Set(['houses', 'houseIndex']);
+const OPTIONAL_PARTS: ReadonlySet<BookPartKey> = new Set(['fan', 'houses', 'houseIndex']);
 /** The parts whose default depends on the tree (bookHouseDefaults). */
 export const BOOK_HOUSE_PARTS: readonly BookPartKey[] = ['houses', 'houseIndex'];
 
-/** Every part ticked but the optional ones (`houses`, `houseIndex`: see bookHouseDefaults). */
+/** Every part ticked but the optional ones (`houses`, `houseIndex`: see bookHouseDefaults; `fan` always off). */
 export function defaultBookParts(houses = false): BookParts {
-    return Object.fromEntries(BOOK_PART_KEYS.map(k => [k, OPTIONAL_PARTS.has(k) ? houses : true])) as BookParts;
+    return Object.fromEntries(BOOK_PART_KEYS.map(k => [k, k === 'fan' ? false : OPTIONAL_PARTS.has(k) ? houses : true])) as BookParts;
+}
+
+/** The generations of the ancestor fan's page (spec 169 §1, D2): 4–6, 5 by default. */
+export const BOOK_FAN_MIN = 4;
+export const BOOK_FAN_MAX = 6;
+export const BOOK_FAN_DEFAULT = 5;
+
+/** The fan's generations clamped to 4–6 (anything else: 5). */
+export function clampBookFanGenerations(n: unknown): number {
+    if (typeof n !== 'number' || !Number.isFinite(n)) return BOOK_FAN_DEFAULT;
+    return Math.min(BOOK_FAN_MAX, Math.max(BOOK_FAN_MIN, Math.round(n)));
 }
 
 /**
@@ -53,7 +71,7 @@ export function bookHouseDefaults(env: Pick<BookEnv, 'finishedHouses'>): boolean
 }
 
 /** Parts that can be unavailable, with the reason the dialog shows (§4.3). */
-export type BookPartReasonKey = 'story' | 'chart' | 'history' | 'sources' | 'media' | 'smallRods' | 'houses' | 'houseIndex' | 'houseIndexChapter';
+export type BookPartReasonKey = 'story' | 'chart' | 'history' | 'sources' | 'media' | 'materials' | 'smallRods' | 'houses' | 'houseIndex' | 'houseIndexChapter' | 'fanHouse';
 
 export interface BookOptions {
     selection: BookSelectionSpec;
@@ -64,6 +82,8 @@ export interface BookOptions {
     notes: boolean;
     /** The researcher's data (§4.5), off by default. */
     research: boolean;
+    /** Each fact's reliability mark and the sheet "How to read this book" (spec 167 §3); default from Settings. */
+    reliability: boolean;
     privacy: PrivacyMode;
     /** The book's language: its headings and labels (the tree's data is not translated). */
     lang: BookLang;
@@ -85,6 +105,10 @@ export interface BookOptions {
      * story is left out; the other stories, and a story of a house in a saved house page, always go.
      */
     houseStoriesLiving?: boolean;
+    /** Generations of the ancestor fan's page (spec 169 §1–§2): 4–6, default 5. */
+    fanGenerations?: number;
+    /** The fan's centre in a book without a main person (D1); absent: the person in focus when the dialog opened. */
+    fanCenter?: PersonId;
 }
 
 /** Does the book keep people of the last ~100 years to their name and role (a book of a house, K1.4a)? */
@@ -100,27 +124,38 @@ export interface BookPartState {
     note?: string;
 }
 
-/** The defaults: the whole tree, "For the family", privacy initials + birth year (§4.6, §4.7). */
-export function defaultBookOptions(lang: BookLang): BookOptions {
-    return { selection: { kind: 'tree' }, parts: defaultBookParts(), detail: 'normal', notes: false, research: false, privacy: 'initials', lang };
+/**
+ * The defaults: the whole tree, "For the family", privacy initials + birth year (§4.6, §4.7); the facts' marks as
+ * Settings say (`reliabilityDefault`, SettingsManager.isOutputReliability, spec 167 §3).
+ */
+export function defaultBookOptions(lang: BookLang, reliabilityDefault = false): BookOptions {
+    return {
+        selection: { kind: 'tree' }, parts: defaultBookParts(), detail: 'normal', notes: false, research: false,
+        reliability: reliabilityDefault, privacy: 'initials', lang,
+    };
 }
 
-/** A preset applied (§4.7); 'custom' changes nothing. */
-export function applyBookPreset(options: BookOptions, preset: BookPreset): BookOptions {
+/** A preset applied (§4.7); 'custom' changes nothing. "For the family" takes the marks from Settings, "For researchers" turns them on. */
+export function applyBookPreset(options: BookOptions, preset: BookPreset, reliabilityDefault = false): BookOptions {
     if (preset === 'custom') return options;
     const parts = defaultBookParts();
     for (const k of OPTIONAL_PARTS) parts[k] = !!options.parts[k];
     return preset === 'family'
-        ? { ...options, parts, detail: 'normal', notes: false, research: false }
-        : { ...options, parts, detail: 'all', notes: true, research: true };
+        ? { ...options, parts, detail: 'normal', notes: false, research: false, reliability: reliabilityDefault }
+        : { ...options, parts, detail: 'all', notes: true, research: true, reliability: true };
 }
 
-/** The preset the options match; any other combination is 'custom'. */
-export function bookPresetOf(options: Pick<BookOptions, 'parts' | 'detail' | 'notes' | 'research'>): BookPreset {
+/**
+ * The preset the options match; any other combination is 'custom'. Options without the marks' switch (an old
+ * remembered entry) take `reliabilityDefault`.
+ */
+export function bookPresetOf(options: Pick<BookOptions, 'parts' | 'detail' | 'notes' | 'research'> & { reliability?: boolean },
+    reliabilityDefault = false): BookPreset {
     const allParts = BOOK_PART_KEYS.every(k => options.parts[k] || k === 'families' || OPTIONAL_PARTS.has(k));
     if (!allParts) return 'custom';
-    if (options.detail === 'normal' && !options.notes && !options.research) return 'family';
-    if (options.detail === 'all' && options.notes && options.research) return 'research';
+    const reliability = options.reliability ?? reliabilityDefault;
+    if (options.detail === 'normal' && !options.notes && !options.research && reliability === reliabilityDefault) return 'family';
+    if (options.detail === 'all' && options.notes && options.research && reliability) return 'research';
     return 'custom';
 }
 
@@ -138,6 +173,8 @@ export interface BookEnv {
     houseResearch?: (house: TreeHouse) => HouseResearch | null;
     /** "Now" for the last ~100 years (fixed in tests). */
     now?: Date;
+    /** The person in focus of the view: the ancestor fan's centre in a book without a main person (spec 169 D1). */
+    focusId?: PersonId;
 }
 
 function indexOf(data: StromData, env: BookEnv): LineageIndex {
@@ -247,6 +284,67 @@ export function bookSelectionHouses(data: StromData, options: BookOptions, env: 
     return bookHouses(data, sel.personIds, env.houses ?? collectHouses(data));
 }
 
+/** The person a book of one person is about (ancestors, descendants, a person's family tree or family), or null. */
+export function bookMainPerson(spec: BookSelectionSpec): PersonId | null {
+    if (spec.kind === 'ancestors' || spec.kind === 'descendants') return spec.person;
+    if (spec.kind === 'gift' || spec.kind === 'family') return spec.personId;
+    return null;
+}
+
+function realPerson(data: StromData, id: PersonId | null | undefined): PersonId | null {
+    const p = id ? data.persons[id] : undefined;
+    return p && !p.isPlaceholder ? p.id : null;
+}
+
+/**
+ * The ancestor fan's centre (spec 169 D1): the main person of a book of one person; a book of a house none; any
+ * other book the chosen centre (`fanCenter`), else the person in focus (`env.focusId`). A centre no longer in the
+ * tree is left out (the remembered one of a person since deleted).
+ */
+export function bookFanCenter(data: StromData, options: Pick<BookOptions, 'selection' | 'fanCenter'>, env: Pick<BookEnv, 'focusId'> = {}): PersonId | null {
+    if (options.selection.kind === 'house') return null;
+    const main = bookMainPerson(options.selection);
+    if (main) return realPerson(data, main);
+    return realPerson(data, options.fanCenter) ?? realPerson(data, env.focusId);
+}
+
+/** Has the person a known parent (not a placeholder)? */
+export function hasKnownParent(data: StromData, id: PersonId): boolean {
+    return (data.persons[id]?.parentIds ?? []).some(pid => !!data.persons[pid] && !data.persons[pid].isPlaceholder);
+}
+
+const livingByData = new WeakMap<StromData, { year: number; living: Set<PersonId> }>();
+
+/** A person's name as the book under `privacy` shows it (initials, "Living person"): the dialog's reasons. */
+function protectedName(data: StromData, id: PersonId, options: Pick<BookOptions, 'privacy' | 'lang'>, now: Date): string {
+    const p = data.persons[id];
+    if (!p) return '?';
+    const mode = textPrivacyMode(options.privacy);
+    if (mode === 'full') return shownNameOrEmpty(p) || '?';
+    const year = now.getFullYear();
+    let kept = livingByData.get(data);
+    if (!kept || kept.year !== year) livingByData.set(data, kept = { year, living: livingPersonIds(data, year) });
+    const shown = kept.living.has(id) ? namedAsLiving(p, mode, getStringsForLang(options.lang).privacy.livingPerson) : p;
+    return shownNameOrEmpty(shown) || '?';
+}
+
+/**
+ * The ancestor fan's part (spec 169 §1, §7): unavailable in a book of a house and in a book of one person without
+ * a known parent; in another book whose centre has no parent available (another centre mends it) with a note, and
+ * not printed (`printed` false, effectiveBookParts leaves it out).
+ */
+function bookFanState(data: StromData, options: BookOptions, env: BookEnv): BookPartState & { printed: boolean } {
+    const B = getStringsForLang(options.lang).book;
+    if (options.selection.kind === 'house') return { available: false, reason: B.unavailable.fanHouse, printed: false };
+    const center = bookFanCenter(data, options, env);
+    if (!center) return { available: true, reason: '', printed: false };
+    if (hasKnownParent(data, center)) return { available: true, reason: '', printed: true };
+    const name = protectedName(data, center, options, env.now ?? new Date());
+    return bookMainPerson(options.selection)
+        ? { available: false, reason: B.fanNoParents(name), printed: false }
+        : { available: true, reason: '', note: B.fanNoParentsTree(name), printed: false };
+}
+
 /** Every part's availability and the reason when it is not (§4.3). */
 export function bookPartAvailability(data: StromData, options: BookOptions, env: BookEnv = {}): Record<BookPartKey, BookPartState> {
     const B = getStringsForLang(options.lang).book;
@@ -261,6 +359,8 @@ export function bookPartAvailability(data: StromData, options: BookOptions, env:
     const hasMedia = Object.values(data.persons).some(p => !!p.photo)
         || unions.some(u => !!u.photo)
         || Object.values(catalog).some(s => (s.excerpts ?? []).length > 0);
+    const media = personMediaIndex(data);
+    const hasMaterials = persons.some(p => { const m = bookMaterialCounts(media.get(p.id)); return m.images + m.docs > 0; });
     const state = (available: boolean, key: BookPartReasonKey): BookPartState =>
         ({ available, reason: available ? '' : B.unavailable[key] });
     // The Houses chapter (K7.3): the book's houses with history or above the threshold, with its page estimate.
@@ -277,15 +377,18 @@ export function bookPartAvailability(data: StromData, options: BookOptions, env:
     const houseIndex: BookPartState = !houseCount ? state(false, 'houseIndex')
         : withChapter ? { available: true, reason: '', note: B.houseIndexNote(houseCount) }
             : state(false, 'houseIndexChapter');
+    const { printed: _printed, ...fan } = bookFanState(data, options, env);
     return {
         toc: { available: true, reason: '' },
         tree: { available: true, reason: '' },
+        fan,
         families: { available: true, reason: '' },
         story: state(hasStory, 'story'),
         chart: state(options.detail !== 'brief', 'chart'),
         history: state(!!env.hasHistory, 'history'),
         sources: state(hasSources, 'sources'),
         media: state(hasMedia, 'media'),
+        materials: state(hasMaterials, 'materials'),
         smallRods: state(options.selection.kind === 'tree', 'smallRods'),
         houses,
         index: { available: true, reason: '' },
@@ -293,11 +396,27 @@ export function bookPartAvailability(data: StromData, options: BookOptions, env:
     };
 }
 
+/**
+ * A person's files the book's Materials show (spec 166 C33), as the person page's gallery takes them: the images
+ * the file carries, every PDF document (one kept only as the research's original by its name).
+ */
+export function bookMaterialCounts(files: readonly Attachment[] | undefined): { images: number; docs: number } {
+    let images = 0;
+    let docs = 0;
+    for (const a of files ?? []) {
+        if (a.mimeType === 'application/pdf') docs++;
+        else if (a.mimeType?.startsWith('image/') && !isOriginalOnlyAttachment(a)) images++;
+    }
+    return { images, docs };
+}
+
 /** The parts the book is built with: ticked and available; `families` always. */
 export function effectiveBookParts(data: StromData, options: BookOptions, env: BookEnv = {}): BookParts {
     const avail = bookPartAvailability(data, options, env);
     const out = {} as BookParts;
     for (const k of BOOK_PART_KEYS) out[k] = k === 'families' || (options.parts[k] && avail[k].available);
+    // The fan's page only with a centre that has a known parent (spec 169 §7: none, the page is not printed).
+    if (out.fan) out.fan = bookFanState(data, options, env).printed;
     return out;
 }
 
@@ -307,16 +426,35 @@ function personName(data: StromData, id: PersonId): string {
 }
 
 /**
+ * A list's name as an output's title (spec 166 C29), or null (the list gone
+ * or unnamed). `shown`: the output's protected tree; the name then names the
+ * living as that tree does (an automatic "Family – Marie Lísková" list of a
+ * living Marie), the one scrub of the outputs' texts (livingNames).
+ */
+export function listOutputTitle(source: StromData, listId: string, shown?: StromData, lang?: Parameters<typeof getStringsForLang>[0]): string | null {
+    const list = personListsOf(source).find(l => l.id === listId);
+    const name = list ? listDisplayName(list).trim() : '';
+    if (!name) return null;
+    if (!shown || shown === source) return name;
+    const S = lang ? getStringsForLang(lang) : getStringsForLang('en');
+    return livingNames(shown, source, S.giftTree.trace.omitted)(name).trim() || null;
+}
+
+/**
  * The automatic title (§4.6): the tree's name / "Rod {label}" / "Rody {A}, {B}"
  * / "Předci: {name}" / "Potomci: {name}" in the book's language; a house by its
  * town, number and name ("Bělokamen čp. 16 · U Prouzalů").
  */
-export function autoBookTitle(data: StromData, spec: BookSelectionSpec, lang: BookLang, env: BookEnv & { treeName?: string } = {}): string {
+export function autoBookTitle(
+    data: StromData, spec: BookSelectionSpec, lang: BookLang,
+    env: BookEnv & { treeName?: string; shown?: StromData; hidden?: ReadonlySet<PersonId> } = {},
+): string {
     const B = getStringsForLang(lang).book;
     switch (spec.kind) {
         case 'tree': return env.treeName?.trim() || B.title;
         case 'rods': {
-            const labels = rodLabels(indexOf(data, env));
+            // `hidden`: the living the book protects; a lineage's name takes nothing of theirs (spec 166 D-b).
+            const labels = rodLabels(indexOf(data, env), env.hidden);
             const names = spec.rods.map(id => labels.get(id)).filter((l): l is string => !!l);
             if (!names.length) return env.treeName?.trim() || B.title;
             return names.length === 1 ? B.titleRod(names[0]) : B.titleRods(names);
@@ -325,6 +463,9 @@ export function autoBookTitle(data: StromData, spec: BookSelectionSpec, lang: Bo
         case 'descendants': return B.titleDescendants(personName(data, spec.person));
         case 'persons': return getStringsForLang(lang).familyPages.selPersons;
         case 'gift': return B.titleGift(personName(data, spec.personId));
+        case 'family': return B.titleFamily(personName(data, spec.personId));
+        // A list by its name (spec 166 C29), naming the living as the output's protected tree (`shown`) does.
+        case 'list': return listOutputTitle(data, spec.listId, env.shown, lang) ?? getStringsForLang(lang).familyPages.selPersons;
         case 'house': {
             // The town, the house and its name after the farm (spec 030 §8): "Bělokamen čp. 16 · U Prouzalů".
             const house = findHouse(data, spec.place, spec.house);
@@ -381,15 +522,19 @@ export function estimateBook(data: StromData, options: BookOptions, env: BookEnv
     const chapters = model.chapters.length;
     // The people the book describes (not the "?" put in the place of a partner left out).
     const told = text ? text.data : data;
-    const persons = [...model.personIds].filter(id => !!told.persons[id] && !told.persons[id].isPlaceholder).length;
+    // The book of chosen people counts the chosen ones, as its title page and the dialog do (spec 166 C29).
+    const persons = model.toldIds.filter(id => !!told.persons[id] && !told.persons[id].isPlaceholder).length;
 
     let pages = 1; // the title page
     if (parts.toc) pages += 1 + (chapters + model.groups.length) / 38;
+    if (options.reliability) pages += 1; // "How to read this book" (spec 167 §3)
+    if (parts.fan) pages += 1; // the ancestor fan's page (spec 169 §1)
     for (const g of model.groups) {
         pages += 1;
         if (parts.tree) pages += g.rod.memberIds.length / 32;
     }
     const described = new Set<PersonId>();
+    const media = parts.materials ? personMediaIndex(data) : null;
     let prose = 0;
     let notes = 0;
     const catalog = data.sources ?? {};
@@ -405,9 +550,23 @@ export function estimateBook(data: StromData, options: BookOptions, env: BookEnv
             if (parts.story) prose += p.story?.text?.length ?? 0;
             if (options.notes) notes += p.notes?.length ?? 0;
             if (parts.sources) for (const s of personSourceIds(p)) if (catalog[s]) cited.add(s);
+            // The person's images three to a row, about nine a page; a document a line.
+            if (media) { const m = bookMaterialCounts(media.get(p.id)); if (m.images + m.docs) pages += 0.05 + m.images / 9 + m.docs / 40; }
         }
         if (parts.story) prose += u.story?.text?.length ?? 0;
         if (parts.sources) for (const s of partnershipSourceIds(u)) if (catalog[s]) cited.add(s);
+    }
+    // "Other people" (spec 166 C29): each chosen person no chapter tells, described as one of a couple.
+    if (model.otherIds.length) pages += 0.3;
+    for (const id of model.otherIds) {
+        const p = data.persons[id];
+        if (!p || p.isPlaceholder || described.has(id)) continue;
+        described.add(id);
+        pages += PERSON_PAGES[options.detail] + (parts.chart ? 0.12 : 0);
+        if (parts.story) prose += p.story?.text?.length ?? 0;
+        if (options.notes) notes += p.notes?.length ?? 0;
+        if (parts.sources) for (const s of personSourceIds(p)) if (catalog[s]) cited.add(s);
+        if (media) { const m = bookMaterialCounts(media.get(p.id)); if (m.images + m.docs) pages += 0.05 + m.images / 9 + m.docs / 40; }
     }
     pages += prose / 2800 + notes / 3500;
     if (parts.smallRods && model.smallRods.length) pages += 0.5 + model.smallRods.length / 14;
@@ -423,11 +582,14 @@ export function estimateBook(data: StromData, options: BookOptions, env: BookEnv
     const range = (list: { no: number }[]): string => list.length === 0 ? ''
         : list.length === 1 ? String(list[0].no) : `${list[0].no}–${list[list.length - 1].no}`;
     const outline: string[] = [];
+    if (options.reliability) outline.push(B.howto);
+    if (parts.fan) outline.push(B.parts.fan);
     if (model.groups.length) {
         for (const g of model.groups) if (g.chapters.length) outline.push(B.outlineRod(g.label, range(g.chapters)));
     } else if (model.chapters.length) {
         outline.push(B.outlineFamilies(range(model.chapters)));
     }
+    if (model.otherIds.length) outline.push(B.otherPersons);
     if (parts.smallRods && model.smallRods.length) outline.push(B.parts.smallRods);
     if (chapterHouses.length) outline.push(B.parts.houses);
     if (parts.sources && cited.size) outline.push(B.parts.sources);

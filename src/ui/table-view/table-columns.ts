@@ -12,7 +12,7 @@ import type { EventParticipant, LifeEvent, LifeEventType, ParticipantRole, Partn
 import { parentSlots, partnershipSourceIds, personSourceIds } from '../../model-values.js';
 import { ageRangeBetween, approxAgeBetween, flexDateParts, parseFlexDate, type DateQualifier } from '../../dates.js';
 import { recordedAgeGap } from '../../recorded-age.js';
-import { shownNameOrEmpty } from '../../person-name.js';
+import { shownNameOrEmpty, shownNameParts } from '../../person-name.js';
 import { findRelationship } from '../../kinship.js';
 import { rodOf, siblingsOf, sortByBirth } from '../../lineage.js';
 import { branchesOf } from '../../branch-colors.js';
@@ -255,8 +255,15 @@ function nameOf(p: Person | null | undefined): CellValue {
     if (!p) return emptyCell();
     const text = shownNameOrEmpty(p);
     if (!text) return emptyCell();
-    const key = `${(p.lastName ?? '').toLocaleLowerCase()}\u0000${(p.firstName ?? '').toLocaleLowerCase()}`;
+    // Sorted by what it shows (spec 166 C20): the shown surname, then the shown given name, titles aside.
+    const parts = shownNameParts(p, '', false);
+    const key = `${parts.surname.toLocaleLowerCase()}\u0000${parts.given.toLocaleLowerCase()}`;
     return { ...EMPTY, text, sortKey: key, empty: false, personId: p.id };
+}
+
+/** The surname a name shows (person-name.ts: Settings' surname display, the person's primary name), titles aside (spec 166 C20). */
+function shownSurnameCell(p: Person): CellValue {
+    return textCell(shownNameParts(p, '', false).surname);
 }
 
 // ---------------------------------------------------------------------------
@@ -288,6 +295,12 @@ function parentsOf(ctx: TableContext, p: Person): [Person | null, Person | null]
 }
 
 const asPerson = (row: TableRow): Person => (row as PersonRow).person;
+
+/** The kind of a child's link to one parent (spec 166 C27): biological unless the person dialog says otherwise. */
+function parentRelCell(child: Person, parent: Person | null): CellValue {
+    if (!parent) return naCell();
+    return textCell(strings.parentRelType[child.parentRelTypes?.[parent.id] ?? 'biological']);
+}
 
 function otherPartner(ctx: TableContext, u: Partnership | null, self: PersonId): Person | null {
     if (!u) return null;
@@ -510,9 +523,11 @@ export const PERSON_COLUMNS: readonly ColumnDef[] = cols('persons', [
     { id: 'name', group: 'person', label: 'name', width: 250, get: (_c, r) => nameOf(asPerson(r)) },
     // The given name alone (T54 G10): offered, not shown by default; edited in place as the dialog's field.
     { id: 'firstName', group: 'person', label: 'firstName', width: 150, get: (_c, r) => textCell(asPerson(r).firstName) },
-    { id: 'surname', group: 'person', label: 'surname', width: 150, get: (_c, r) => textCell(asPerson(r).marriedSurname || asPerson(r).lastName) },
+    { id: 'surname', group: 'person', label: 'surname', width: 150, get: (_c, r) => shownSurnameCell(asPerson(r)) },
     { id: 'birthSurname', group: 'person', label: 'birthSurname', width: 150, get: (_c, r) => textCell(asPerson(r).lastName) },
     { id: 'marriedSurname', group: 'person', label: 'marriedSurname', width: 150, get: (_c, r) => textCell(asPerson(r).marriedSurname) },
+    // Other spellings, aliases, the name after the farm (Person.nameVariants, spec 166 C21): offered, not shown by default.
+    { id: 'aka', group: 'person', label: 'aka', width: 180, get: (_c, r) => textCell((asPerson(r).nameVariants ?? []).map(v => v.trim()).filter(Boolean).join(', ')) },
     { id: 'titles', group: 'person', label: 'titles', width: 110, get: (_c, r) => textCell([asPerson(r).titleBefore, asPerson(r).titleAfter].filter(Boolean).join(' ')) },
     {
         id: 'gender', group: 'person', label: 'gender', width: 100, get: (_c, r) => {
@@ -600,6 +615,9 @@ export const PERSON_COLUMNS: readonly ColumnDef[] = cols('persons', [
     // Parents
     { id: 'father', group: 'parents', label: 'father', width: 190, get: (c, r) => nameOf(parentsOf(c, asPerson(r))[0]) },
     { id: 'mother', group: 'parents', label: 'mother', width: 190, get: (c, r) => nameOf(parentsOf(c, asPerson(r))[1]) },
+    // The kind of the link to each parent (spec 166 C27): the person dialog's choice, "does not apply" without that parent.
+    { id: 'fRel', group: 'parents', label: 'fRel', width: 150, get: (c, r) => parentRelCell(asPerson(r), parentsOf(c, asPerson(r))[0]) },
+    { id: 'mRel', group: 'parents', label: 'mRel', width: 150, get: (c, r) => parentRelCell(asPerson(r), parentsOf(c, asPerson(r))[1]) },
     {
         id: 'sibs', group: 'parents', label: 'sibs', width: 104, kind: 'number', computed: true, get: (c, r) => {
             const p = asPerson(r);
@@ -984,6 +1002,18 @@ function eventValueCell(row: TableRow): CellValue {
 }
 
 /**
+ * The event's note (spec 085 K-D1): a census's household, a residence's
+ * comment, whatever the note says; none where the note is the event's value
+ * (an occupation, a title: the Value column shows it).
+ */
+function eventNoteCell(row: TableRow): CellValue {
+    const r = asEvent(row);
+    const e = r.event;
+    if (!e || (r.source === 'life' && eventValueIsOnTag((e as LifeEvent).type))) return emptyCell();
+    return textCell(e.note);
+}
+
+/**
  * The sources cited on the event: "title, call number, folio, image, other
  * location" (an older source: "title, location"), several joined by "; " (§14.1).
  */
@@ -1021,6 +1051,7 @@ export const EVENT_COLUMNS: readonly ColumnDef[] = cols('events', [
     { id: 'evHouse', group: 'event', label: 'evHouse', width: 190, computed: true, get: (c, r) => houseCell(eventHouse(c, asEvent(r))) },
     { id: 'evAge', group: 'event', label: 'evAge', width: 110, kind: 'age', computed: true, get: (c, r) => eventAgeCell(c, r) },
     { id: 'evValue', group: 'event', label: 'evValue', width: 180, get: (_c, r) => eventValueCell(r) },
+    { id: 'evNote', group: 'event', label: 'evNote', width: 260, get: (_c, r) => eventNoteCell(r) },
     { id: 'godparents', group: 'participants', label: 'godparents', width: 250, get: (c, r) => participantsCell(c, r, 'godparent') },
     // Witnesses of any event (a baptism's, a burial's), not only a wedding's: the label says so (de Zeugen, not Trauzeugen).
     { id: 'witnesses', group: 'participants', label: 'evWitnesses', width: 200, get: (c, r) => participantsCell(c, r, 'witness') },

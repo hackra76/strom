@@ -14,6 +14,8 @@
  * - The share of a value is `count / known`: of the units with a value.
  * - Labels that need words (age groups, months, "no district known") come
  *   from `StatsContext.labels`; without them a neutral form is written.
+ * - "How the facts are backed" (spec 167 §6) counts facts, not people: its
+ *   rows are reliabilityCounts' (src/reliability.ts), nothing is counted here.
  */
 
 import type { CoupleEventType, HouseId, Partnership, Person, PersonId, PlaceRecord, StromData } from './types.js';
@@ -31,19 +33,26 @@ import type { BridgePlaces } from './places-bridge.js';
 import type { KnownStreets } from './streets.js';
 import { foldText } from './ui/table-view/table-filter.js';
 import { tableCsvField } from './ui/table-view/table-export.js';
+import {
+    FACT_MARK_KEYS, reliabilityCounts, reliabilityOptionsOf, reliabilityScope, type FactMarkKey, type OutputMarkOptions, type ReliabilityFactKind,
+} from './reliability.js';
+import { treeHasAnySource } from './evidence-level.js';
 
 // ==================== types (§0.2) ====================
 
 export type StatsTopic = 'firstNames' | 'surnames' | 'birthPlaces' | 'deathPlaces' | 'marriagePlaces'
-    | 'occupations' | 'religions' | 'deathAge' | 'firstMarriageAge' | 'firstChildAge' | 'childrenPerCouple' | 'births' | 'houses';
+    | 'occupations' | 'religions' | 'deathAge' | 'firstMarriageAge' | 'firstChildAge' | 'childrenPerCouple' | 'births' | 'houses'
+    | 'reliability';
 
-export type StatsGroupId = 'names' | 'places' | 'life' | 'time';
+export type StatsGroupId = 'names' | 'places' | 'life' | 'time' | 'tree';
 
 export const STATS_GROUPS: readonly { id: StatsGroupId; topics: readonly StatsTopic[] }[] = [
     { id: 'names', topics: ['firstNames', 'surnames'] },
     { id: 'places', topics: ['birthPlaces', 'deathPlaces', 'marriagePlaces', 'houses'] },
     { id: 'life', topics: ['occupations', 'religions', 'deathAge', 'firstMarriageAge', 'firstChildAge', 'childrenPerCouple'] },
     { id: 'time', topics: ['births'] },
+    // The tree's data, not its forebears' lives (spec 167 §6): last.
+    { id: 'tree', topics: ['reliability'] },
 ];
 
 /**
@@ -71,11 +80,13 @@ export interface StatsOptions {
     births: 'decade' | 'month';
     /** Houses (spec 145 T9): a row per house or per town. */
     houseGroup: 'house' | 'town';
+    /** How the facts are backed (spec 167 §6): every fact, or the name, the birth, the death or the marriage alone. */
+    fact: ReliabilityFactKind;
 }
 
 /** A new window's options (§0.3). */
 export const DEFAULT_STATS_OPTIONS: Readonly<StatsOptions> = {
-    sex: 'male', names: 'first', surnames: 'birth', level: 'town', births: 'decade', houseGroup: 'house',
+    sex: 'male', names: 'first', surnames: 'birth', level: 'town', births: 'decade', houseGroup: 'house', fact: 'all',
 };
 
 /** 'value' only for topics of ordered groups (age, decade, month, number of children). */
@@ -119,6 +130,8 @@ export interface StatsRow {
     house?: { id: HouseId; period?: { from: number; to: number }; no?: string };
     /** Houses by town (spec 145 T9): the town's key and its houses with a person of the scope. */
     town?: { key: string; name: string; houses: number };
+    /** How the facts are backed (spec 167 §6): the shape of pill the row counts (none: the facts without a mark). */
+    mark?: FactMarkKey;
 }
 
 export interface StatsTable {
@@ -138,6 +151,12 @@ export interface StatsTable {
     hasLevels: boolean;
     /** Houses (spec 030 §15): the house one family held longest, and how many houses with history somebody married into. */
     houses?: HouseStats;
+    /** How the facts are backed (spec 167 §6): units are facts; of them those citing a source, those a person confirmed, the open conflicts. */
+    /**
+     * How the facts are backed: the cited and the confirmed facts, the open conflicts, the people counted and the
+     * protected living of the scope left out of the counts (ctx.protectedIds, spec 167 §6).
+     */
+    reliability?: { sourced: number; human: number; conflicts: number; people: number; protectedLeft: number };
 }
 
 export interface HouseStats {
@@ -158,6 +177,8 @@ export interface StatsValueLabels {
     childrenTop: string;
     noDistrict: string;
     noCountry: string;
+    /** How the facts are backed (spec 167 §6): a row's words, the key's (`reliability.legend.*`); `unmarked`: facts without a mark. */
+    factMark?(key: FactMarkKey | 'unmarked'): string;
 }
 
 export interface StatsContext {
@@ -170,10 +191,21 @@ export interface StatsContext {
     labels?: StatsValueLabels;
     /** The tree's houses, read at the first table of houses. */
     houses?: TreeHouse[];
+    /**
+     * The marks' options of the tree (spec 167 §1; the app's outputMarkOptionsNow). Without them: a tree
+     * that is not a research's (the origin of an imported file, citations in a tree without one).
+     */
+    marks?: OutputMarkOptions;
+    /**
+     * The living the outputs protect (Settings › Outputs' mode; none under "Full details"): the reliability counts
+     * leave them and their unions out, as the book and the CSV do (spec 167 §6, reliabilityScope). Read once, when
+     * the topic is first counted.
+     */
+    protectedIds?: () => ReadonlySet<PersonId>;
 }
 
 /** The context of a tree: its place groups, streets and whether it has a hierarchy of places. */
-export function statsContext(data: StromData, opts: { live?: BridgePlaces | null; lang?: string; labels?: StatsValueLabels } = {}): StatsContext {
+export function statsContext(data: StromData, opts: { live?: BridgePlaces | null; lang?: string; labels?: StatsValueLabels; marks?: OutputMarkOptions; protectedIds?: () => ReadonlySet<PersonId> } = {}): StatsContext {
     const known = knownStreets(data);
     const hasHierarchy = Object.keys(data.placeRecords ?? {}).length > 0 || Object.keys(opts.live?.places ?? {}).length > 0;
     return {
@@ -181,15 +213,18 @@ export function statsContext(data: StromData, opts: { live?: BridgePlaces | null
         known, hasHierarchy,
         ...(opts.lang ? { lang: opts.lang } : {}),
         ...(opts.labels ? { labels: opts.labels } : {}),
+        ...(opts.marks ? { marks: opts.marks } : {}),
+        ...(opts.protectedIds ? { protectedIds: opts.protectedIds } : {}),
     };
 }
 
 /** Topics whose values are ordered groups: sorted by value by default, "A–Z" not offered. */
-const VALUE_TOPICS: ReadonlySet<StatsTopic> = new Set<StatsTopic>(['deathAge', 'firstMarriageAge', 'firstChildAge', 'childrenPerCouple', 'births']);
+const VALUE_TOPICS: ReadonlySet<StatsTopic> = new Set<StatsTopic>(['deathAge', 'firstMarriageAge', 'firstChildAge', 'childrenPerCouple', 'births', 'reliability']);
 
 /**
  * Whether a topic's values are ordered groups (sort by value instead of
  * A–Z). Houses by house sort by their period (spec 145 T9); by town A–Z.
+ * The levels of reliability (spec 167 §6) sort by count first, by level on request.
  */
 export function isValueTopic(topic: StatsTopic, opts?: Pick<StatsOptions, 'houseGroup'>): boolean {
     if (topic === 'houses') return (opts?.houseGroup ?? 'house') === 'house';
@@ -197,7 +232,7 @@ export function isValueTopic(topic: StatsTopic, opts?: Pick<StatsOptions, 'house
 }
 
 export function defaultSort(topic: StatsTopic, opts: StatsOptions): StatsSort {
-    return isValueTopic(topic, opts) ? 'value' : 'count';
+    return isValueTopic(topic, opts) && topic !== 'reliability' ? 'value' : 'count';
 }
 
 // ==================== scope (§7) ====================
@@ -856,6 +891,49 @@ function houseRows(data: StromData, ids: readonly PersonId[], ctx: StatsContext,
     return { ...table, houses: { ...(longest ? { longest } : {}), marriedIn, summary } };
 }
 
+/** The marks' options a table counts with: the context's, else those of a tree that is not a research's. */
+export function statsMarkOptions(data: StromData, ctx: StatsContext): OutputMarkOptions {
+    return ctx.marks ?? { ...reliabilityOptionsOf(data, false, false), treeHasSources: treeHasAnySource(data) };
+}
+
+/**
+ * How the facts are backed (spec 167 §6): a row per shape of pill (reliabilityCounts' rows, in the
+ * order of the marks' table as the order by value), its words the key's, its people those whose facts
+ * it counts; facts without a mark last ("no mark", dimmed). Units are the facts of the kind, all of
+ * them the base of the share; no "Not given".
+ */
+function reliabilityRows(data: StromData, ids: readonly PersonId[], kind: ReliabilityFactKind, ctx: StatsContext): StatsTable {
+    const scope = reliabilityStatsScope(data, ids, ctx);
+    const c = reliabilityCounts(scope.tree, scope.ids, kind, statsMarkOptions(data, ctx));
+    const word = (key: FactMarkKey | 'unmarked'): string => ctx.labels?.factMark?.(key) ?? key;
+    const rows: StatsRow[] = c.rows.map(r => ({
+        key: r.key, label: word(r.key), order: FACT_MARK_KEYS.indexOf(r.key), count: r.count, ids: [...r.personIds], mark: r.key,
+    }));
+    if (c.unmarked > 0) rows.push({ key: 'unmarked', label: word('unmarked'), order: FACT_MARK_KEYS.length, count: c.unmarked, ids: [...c.unmarkedIds], muted: true });
+    return {
+        topic: 'reliability', rows: sortRows(rows, 'count', ctx.lang), none: [], noneCount: 0, units: c.facts, known: c.facts,
+        occurrences: c.facts, hasLevels: false,
+        reliability: { sourced: c.sourced, human: c.human, conflicts: c.conflicts, people: scope.ids.length, protectedLeft: scope.left },
+    };
+}
+
+/** The people the reliability counts take: the scope's but the protected living (ctx.protectedIds) and placeholders. */
+function reliabilityStatsScope(data: StromData, ids: readonly PersonId[], ctx: StatsContext): { tree: StromData; ids: PersonId[]; left: number } {
+    const prot = ctx.protectedIds?.();
+    const real = ids.filter(id => !!data.persons[id] && !data.persons[id].isPlaceholder);
+    if (!prot || prot.size === 0) return { tree: data, ids: real, left: 0 };
+    const s = reliabilityScope(data, real, id => prot.has(id));
+    return { ...s, left: real.length - s.ids.length };
+}
+
+/** The facts of each kind of the Fact choice (its segments' numbers, spec 167 §6). */
+export function reliabilityFactCounts(data: StromData, ids: readonly PersonId[], ctx: StatsContext): Record<ReliabilityFactKind, number> {
+    const marks = statsMarkOptions(data, ctx);
+    const scope = reliabilityStatsScope(data, ids, ctx);
+    const kinds: ReliabilityFactKind[] = ['all', 'name', 'birth', 'death', 'marriage'];
+    return Object.fromEntries(kinds.map(k => [k, reliabilityCounts(scope.tree, scope.ids, k, marks).facts])) as Record<ReliabilityFactKind, number>;
+}
+
 /** The frequency table of a topic over the people of a scope (scopePersonIds). */
 export function statsTable(data: StromData, ids: readonly PersonId[], topic: StatsTopic, opts: StatsOptions, ctx: StatsContext): StatsTable {
     switch (topic) {
@@ -872,13 +950,14 @@ export function statsTable(data: StromData, ids: readonly PersonId[], topic: Sta
         case 'childrenPerCouple': return childrenPerCoupleRows(data, ids, ctx);
         case 'births': return birthRows(data, ids, opts, ctx);
         case 'houses': return houseRows(data, ids, ctx, opts.houseGroup ?? 'house');
+        case 'reliability': return reliabilityRows(data, ids, opts.fact ?? 'all', ctx);
     }
 }
 
 // ==================== sort, search, share (§4) ====================
 
 /**
- * Rows in an order: by count (most first; a tie A–Z), A–Z (the language's
+ * Rows in an order: by count (most first; a tie A–Z, levels by level), A–Z (the language's
  * collation) or by value (age, year, month, number of children ascending).
  * "No district / country known" stays last.
  */
@@ -886,7 +965,8 @@ export function sortRows(rows: readonly StatsRow[], sort: StatsSort, lang: strin
     const coll = new Intl.Collator(lang || undefined);
     const byName = (a: StatsRow, b: StatsRow): number => coll.compare(a.label, b.label) || cmp(a.key, b.key);
     const by: (a: StatsRow, b: StatsRow) => number = sort === 'count'
-        ? (a, b) => b.count - a.count || byName(a, b)
+        // Levels of reliability of one count: in the order of the marks' table (spec 167 §6).
+        ? (a, b) => b.count - a.count || (a.mark && b.mark ? a.order - b.order : 0) || byName(a, b)
         : sort === 'name' ? byName
             : (a, b) => a.order - b.order || (a.rank ?? 0) - (b.rank ?? 0) || byName(a, b);
     return [...rows].sort((a, b) => Number(!!a.muted) - Number(!!b.muted) || by(a, b));
@@ -917,6 +997,8 @@ export function shareText(share: number, lang: string): string {
 export interface StatsCsvTexts {
     /** The first line: what the table is ("Statistics: First names – men, first name · Scope: … · Tree: … · 23. 11. 2026"). */
     desc: string;
+    /** A line under it: the living left out of the counts (spec 151 C8). */
+    note?: string;
     /** Value, Count, Share %. */
     head: readonly [string, string, string];
     none: string;
@@ -925,6 +1007,8 @@ export interface StatsCsvTexts {
     searching?: boolean;
     /** A column after the value (houses: the period, or a town's number of houses; spec 145 T9). */
     extra?: { head: string; cell: (row: StatsRow) => string };
+    /** A row's value in the file when not its label (the levels of reliability: the pill's word and the key's). */
+    label?: (row: StatsRow) => string;
 }
 
 const BOM = '\uFEFF';
@@ -940,10 +1024,10 @@ const BOM = '\uFEFF';
 export function statsCsv(table: StatsTable, rows: readonly StatsRow[], t: StatsCsvTexts, lang: string): string {
     const extra = t.extra;
     const withExtra = (cells: string[], value: string): string[] => extra ? [cells[0], value, ...cells.slice(1)] : cells;
-    const lines: string[][] = [[tableCsvField(t.desc)], withExtra(t.head.map(tableCsvField), extra ? tableCsvField(extra.head) : '')];
+    const lines: string[][] = [[tableCsvField(t.desc)], ...(t.note ? [[tableCsvField(t.note)]] : []), withExtra(t.head.map(tableCsvField), extra ? tableCsvField(extra.head) : '')];
     for (const r of rows) {
         const share = rowShare(table, r);
-        lines.push(withExtra([tableCsvField(r.label), String(r.count), share === null ? '' : shareText(share, lang)], extra ? tableCsvField(extra.cell(r)) : ''));
+        lines.push(withExtra([tableCsvField(t.label ? t.label(r) : r.label), String(r.count), share === null ? '' : shareText(share, lang)], extra ? tableCsvField(extra.cell(r)) : ''));
     }
     if (!t.searching && table.noneCount > 0) lines.push(withExtra([tableCsvField(t.none), String(table.noneCount), ''], ''));
     lines.push(withExtra([tableCsvField(t.total), String(table.units), ''], ''));

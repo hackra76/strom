@@ -10,22 +10,27 @@
  * ancestors' siblings up to the chosen depth, per-sibling exceptions
  * (`branches`), and the recipient's stepchildren with their families. Not in
  * it: the ancestors of partners (of the recipient's and of the ancestors'),
- * people linked only through partners, islands.
+ * people linked only through partners, islands. The extended cut (spec 163,
+ * a choice) adds to it the families outside the tree that a hypothesis of
+ * the research would join to someone of the cut, for the files that carry on
+ * the research (the app, GEDCOM, sending, the JSON backup); the book, the
+ * pages, the fan and the poster keep the cut by blood (giftTreeCut).
  */
 
-import type { PersonId, StromData } from './types.js';
+import type { PartnershipId, PersonId, StromData } from './types.js';
 import {
     ancestorGenerations, descentParentIds, descentSiblingsOf, familySet, partnersOf, sortByBirth,
     type FamilySpec, type LineageIndex,
 } from './lineage.js';
 import { extractSubtree } from './subtree.js';
 import {
-    applyHouseLocations, applyLivingPrivacy, inferBirthUpperBounds, isLivingPerson, stripResearchWork,
+    applyHouseLocations, inferBirthUpperBounds, isLivingPerson,
     type DeceasedDetails, type LivingSensitive, type PrivacyMode,
 } from './privacy.js';
 import { stripMedia } from './attachments.js';
 import type { FanStyle } from './fan-colors.js';
 import { dropDanglingPortraitSources } from './photo.js';
+import { protectForOutput } from './output-privacy.js';
 
 // ==================== Model ====================
 
@@ -41,6 +46,35 @@ export interface GiftCut {
     depth: GiftDepth;
     /** Exceptions by sibling of an ancestor: true = with their family, false = alone (with partners). */
     branches: Record<PersonId, boolean>;
+    /**
+     * The extended cut (spec 163 K1.1, K1.2): also the families outside the
+     * tree that a hypothesis of the research would join to someone of the cut
+     * (giftIslandFamilies). Absent or false: the cut as it always was.
+     */
+    extended?: boolean;
+    /** Families outside the tree left out by hand (K1.3), by their key (GiftIslandFamily.key). */
+    islandsOff?: PersonId[];
+}
+
+/**
+ * A family outside the tree (spec 163, group A): people of the research's
+ * island (`research.island`) joined by real links, which a hypothesis of
+ * joining (`edge.hypos[].joins`, or the island's own `hypos[].join`) would
+ * link to someone of the cut.
+ */
+export interface GiftIslandFamily {
+    /** The family's key: the first of its joined people by id (stable while the research keeps them). */
+    key: PersonId;
+    /** Its people not in the cut already ("?" stand-ins not counted: extractSubtree glues them). */
+    ids: PersonId[];
+    /** The island people the hypotheses name, by id. */
+    joinIds: PersonId[];
+    /** The people of the cut it would join to (a family named by several: all), by id. */
+    anchorIds: PersonId[];
+    /** The hypotheses of joining (ids), sorted. */
+    hypos: string[];
+    /** Whether it is in the extended cut now (not left out by hand). */
+    included: boolean;
 }
 
 /** One sibling of an ancestor whose family can be added or left out. */
@@ -149,6 +183,12 @@ export interface GiftSettings {
      * true puts every story of a house in the pages and the book; absent or false leaves such a story out.
      */
     houseStoriesLiving?: boolean;
+    /**
+     * Each fact's reliability mark in the whole package (spec 167 §4, "Fact reliability"): the app's file carries
+     * it (its envelope), the pages and the book mark each fact, the cover page explains the marks; false leaves
+     * out all a mark is read from (applyReliability). Absent: on (the guide fills in Settings › Outputs).
+     */
+    reliability?: boolean;
 }
 
 /** What the tree remembers for one person or couple (spec 093 §9). */
@@ -226,8 +266,8 @@ function recipientCut(source: StromData | LineageIndex, id: PersonId, depth: Gif
     return out;
 }
 
-/** The people of the gift (no placeholders); a couple's is the union of both. */
-export function giftCutIds(source: StromData | LineageIndex, cut: GiftCut): Set<PersonId> {
+/** The cut by blood (spec 093): the recipients' rule, a couple's the union of both. */
+function bloodCutIds(source: StromData | LineageIndex, cut: GiftCut): Set<PersonId> {
     const data = dataOf(source);
     const exceptions = exceptionsOf(cut);
     const out = new Set<PersonId>();
@@ -236,6 +276,151 @@ export function giftCutIds(source: StromData | LineageIndex, cut: GiftCut): Set<
         for (const id of recipientCut(source, r, cut.depth, exceptions)) out.add(id);
     }
     return out;
+}
+
+/**
+ * The people of the gift (no placeholders); a couple's is the union of both.
+ * The extended cut (spec 163 K1.5, the same rule) adds the families outside
+ * the tree not left out by hand; without it the cut is the one of spec 093.
+ */
+export function giftCutIds(source: StromData | LineageIndex, cut: GiftCut): Set<PersonId> {
+    const out = bloodCutIds(source, cut);
+    if (!cut.extended) return out;
+    for (const f of islandFamiliesOf(dataOf(source), out, cut)) if (f.included) for (const id of f.ids) out.add(id);
+    return out;
+}
+
+/** The cut as spec 093 has it (the extended part off): the book, the pages, the fan and the poster (spec 163 K2.2). */
+export function giftTreeCut(cut: GiftCut): GiftCut {
+    if (!cut.extended && !cut.islandsOff) return cut;
+    const { extended: _e, islandsOff: _o, ...rest } = cut;
+    return rest;
+}
+
+/** How many people the extended cut can add to this cut, every family counted (spec 163 K1.1: the choice is offered only above 0). */
+export function giftIslandCount(source: StromData | LineageIndex, cut: GiftCut): number {
+    let n = 0;
+    for (const f of giftIslandFamilies(source, cut)) n += f.ids.length;
+    return n;
+}
+
+/** How many people outside the tree the cut has now: 0 unless extended, the families left out by hand not counted. */
+export function giftIslandsIn(source: StromData | LineageIndex, cut: GiftCut): number {
+    if (!cut.extended) return 0;
+    let n = 0;
+    for (const f of giftIslandFamilies(source, cut)) if (f.included) n += f.ids.length;
+    return n;
+}
+
+/**
+ * The families outside the tree the extended cut can add to this cut
+ * (spec 163 K1.2), each with whom it would join and whether it is in; by key.
+ * Computed whether the cut is extended or not (the guide offers the choice by them).
+ */
+export function giftIslandFamilies(source: StromData | LineageIndex, cut: GiftCut): GiftIslandFamily[] {
+    return islandFamiliesOf(dataOf(source), bloodCutIds(source, cut), cut);
+}
+
+/** The research's person numbers → the app's ids (a number held by two people left out). */
+function refnIndex(data: StromData): Map<string, PersonId> {
+    const out = new Map<string, PersonId>();
+    const twice = new Set<string>();
+    for (const [id, p] of Object.entries(data.persons)) {
+        const refn = p?.refn?.trim();
+        if (!refn) continue;
+        if (out.has(refn)) twice.add(refn);
+        else out.set(refn, id as PersonId);
+    }
+    for (const refn of twice) out.delete(refn);
+    return out;
+}
+
+/** The person numbers an edge's hypothesis would join (each join, else the first one of an older research). */
+function hypoJoins(h: { join?: string; joins?: { person: string }[] }): string[] {
+    if (h.joins?.length) return h.joins.map(j => j.person);
+    return h.join ? [h.join] : [];
+}
+
+function islandFamiliesOf(data: StromData, base: ReadonlySet<PersonId>, cut: GiftCut): GiftIslandFamily[] {
+    const onIsland = (id: PersonId): boolean => {
+        const p = data.persons[id];
+        return !!p && !p.isPlaceholder && !!p.research?.island;
+    };
+    // The links: (a person of the cut, an island person, the hypothesis).
+    const links: Array<{ anchor: PersonId; island: PersonId; hypo: string }> = [];
+    let byRefn: Map<string, PersonId> | null = null;
+    const idOf = (refn: string): PersonId | undefined => (byRefn ??= refnIndex(data)).get(refn.trim());
+    for (const id of base) {
+        for (const h of data.persons[id]?.research?.edge?.hypos ?? []) {
+            for (const refn of hypoJoins(h)) {
+                const target = idOf(refn);
+                if (target && !base.has(target) && onIsland(target)) links.push({ anchor: id, island: target, hypo: h.id });
+            }
+        }
+    }
+    // The island's own word: its hypothesis names the person of the tree it would join.
+    for (const [id, p] of Object.entries(data.persons) as [PersonId, StromData['persons'][PersonId]][]) {
+        if (base.has(id) || !onIsland(id)) continue;
+        for (const h of p.research!.island!.hypos) {
+            const anchor = h.join ? idOf(h.join) : undefined;
+            if (anchor && base.has(anchor)) links.push({ anchor, island: id, hypo: h.id });
+        }
+    }
+    if (!links.length) return [];
+
+    // Each island person's family: the island people reachable over real links (never through the cut).
+    const familyOf = new Map<PersonId, number>();
+    const families: PersonId[][] = [];
+    const neighbours = (id: PersonId): PersonId[] => {
+        const p = data.persons[id];
+        if (!p) return [];
+        const out = [...p.parentIds, ...p.childIds];
+        for (const uid of p.partnerships) {
+            const u = data.partnerships[uid];
+            if (!u) continue;
+            out.push(u.person1Id === id ? u.person2Id : u.person1Id, ...u.childIds);
+        }
+        return out;
+    };
+    const walk = (start: PersonId): number => {
+        const known = familyOf.get(start);
+        if (known !== undefined) return known;
+        const n = families.length;
+        const members: PersonId[] = [];
+        const queue = [start];
+        familyOf.set(start, n);
+        while (queue.length) {
+            const id = queue.pop()!;
+            members.push(id);
+            for (const x of neighbours(id)) {
+                if (!x || familyOf.has(x) || base.has(x) || !onIsland(x)) continue;
+                familyOf.set(x, n);
+                queue.push(x);
+            }
+        }
+        families.push(members.sort());
+        return n;
+    };
+    const off = new Set(cut.islandsOff ?? []);
+    const byFamily = new Map<number, { joins: Set<PersonId>; anchors: Set<PersonId>; hypos: Set<string> }>();
+    for (const l of links) {
+        const n = walk(l.island);
+        const f = byFamily.get(n) ?? { joins: new Set<PersonId>(), anchors: new Set<PersonId>(), hypos: new Set<string>() };
+        f.joins.add(l.island);
+        f.anchors.add(l.anchor);
+        f.hypos.add(l.hypo);
+        byFamily.set(n, f);
+    }
+    const out: GiftIslandFamily[] = [];
+    for (const [n, f] of byFamily) {
+        const joinIds = [...f.joins].sort();
+        const key = joinIds[0];
+        out.push({
+            key, ids: families[n], joinIds, anchorIds: [...f.anchors].sort(), hypos: [...f.hypos].sort(),
+            included: !off.has(key),
+        });
+    }
+    return out.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
 }
 
 /**
@@ -361,20 +546,100 @@ export function giftCutData(source: StromData | LineageIndex, cut: GiftCut): Str
  */
 export function giftProtectedData(
     source: StromData | LineageIndex, cut: GiftCut, privacy: GiftPrivacy,
-    opts: { photos: boolean; currentYear?: number; houseLocations?: boolean },
+    opts: { photos: boolean; currentYear?: number; houseLocations?: boolean; lang?: GiftLang },
 ): StromData {
     const sub = giftCutData(source, cut);
     const fullIds = new Set<PersonId>([...giftHouseholdIds(sub, cut.recipients), ...privacy.fullIds]);
-    let out = applyLivingPrivacy(sub, privacy.others, opts.currentYear ?? new Date().getFullYear(), {
-        keepDeceasedSources: true, fullIds, sensitive: privacy.sensitive, dead: privacy.dead,
-        ...(privacy.others === 'full' ? { othersSensitive: privacy.othersSensitive ?? defaultGiftOthersSensitive() } : {}),
+    const year = opts.currentYear ?? new Date().getFullYear();
+    // One protection for the outputs (spec 166 K1.5): the gift's row of OUTPUT_STEPS with its own choices — the
+    // research's workshop gone, its texts naming the living no more than the file does (spec 163 K1.4: a hypothesis
+    // joining one of them), in the package's language; nor the living of the tree outside the cut, unless the others
+    // are shown in full (the whole tree's output would name them too).
+    let out = protectForOutput(sub, privacy.others, 'gift', {
+        year, ...(opts.lang ? { lang: opts.lang } : {}), ...(privacy.others !== 'full' ? { whole: dataOf(source) } : {}),
+        gift: {
+            fullIds, sensitive: privacy.sensitive, dead: privacy.dead,
+            ...(privacy.others === 'full' ? { othersSensitive: privacy.othersSensitive ?? defaultGiftOthersSensitive() } : {}),
+        },
     });
-    out = stripResearchWork(out);
     if (!opts.photos) out = stripMedia(out);
     // The houses' locations (spec 145 T10): never one hidden by hand; none when the package leaves them out.
     out = applyHouseLocations(out, opts.houseLocations !== false);
     dropDanglingPortraitSources(out);
     return out;
+}
+
+/**
+ * The living people of the cut the package protects (shown by the others' mode, not in full): no history during
+ * their life in its pages and book (spec 166 O3), as a person page under a protection gives them none.
+ */
+export function giftProtectedLivingIds(
+    source: StromData | LineageIndex, cut: GiftCut, privacy: GiftPrivacy, currentYear: number = new Date().getFullYear(),
+): Set<PersonId> {
+    const out = new Set<PersonId>();
+    if (privacy.others === 'full') return out;
+    const sub = giftCutData(source, cut);
+    const bounds = inferBirthUpperBounds(sub);
+    const full = new Set<PersonId>([...giftHouseholdIds(sub, cut.recipients), ...privacy.fullIds]);
+    for (const p of Object.values(sub.persons)) {
+        if (!p.isPlaceholder && !full.has(p.id) && isLivingPerson(p, currentYear, bounds)) out.add(p.id);
+    }
+    return out;
+}
+
+/**
+ * The people of the cut whose sources the package's protection takes (spec 167 §4, the rule of 5 Dec 2026: an
+ * output that took a person's sources gives them no reliability mark, never "No source" for a fact the tree
+ * backs): the living it protects (giftProtectedLivingIds), the living it shows in full whose set keeps no sources
+ * (the recipients' households and the exceptions by `sensitive`, the other living under 'full' by
+ * `othersSensitive`), and the deceased when the package keeps none of their sources (`dead.sources`).
+ */
+export function giftSourcesTakenIds(
+    source: StromData | LineageIndex, cut: GiftCut, privacy: GiftPrivacy, currentYear: number = new Date().getFullYear(),
+): Set<PersonId> {
+    const out = giftProtectedLivingIds(source, cut, privacy, currentYear);
+    const shownKeep = privacy.sensitive.sources;
+    const othersKeep = privacy.others !== 'full' || (privacy.othersSensitive ?? defaultGiftOthersSensitive()).sources;
+    if (shownKeep && othersKeep && privacy.dead.sources) return out;
+    const sub = giftCutData(source, cut);
+    const bounds = inferBirthUpperBounds(sub);
+    const full = new Set<PersonId>([...giftHouseholdIds(sub, cut.recipients), ...privacy.fullIds]);
+    for (const p of Object.values(sub.persons)) {
+        if (p.isPlaceholder || out.has(p.id)) continue;
+        const keeps = !isLivingPerson(p, currentYear, bounds) ? privacy.dead.sources : full.has(p.id) ? shownKeep : othersKeep;
+        if (!keeps) out.add(p.id);
+    }
+    return out;
+}
+
+/**
+ * The couples of the cut whose sources the package takes though neither partner's are (giftSourcesTakenIds):
+ * with the deceased's sources off (`dead.sources`), the protection takes every couple's sources, also of two
+ * living shown in full keeping theirs (finding of 1205-app-170-u3). Such a couple gets no mark either.
+ */
+export function giftUnionsSourcesTakenIds(
+    source: StromData | LineageIndex, cut: GiftCut, privacy: GiftPrivacy, takenPersons: ReadonlySet<PersonId>,
+): Set<PartnershipId> {
+    const out = new Set<PartnershipId>();
+    if (privacy.dead.sources) return out;
+    for (const u of Object.values(giftCutData(source, cut).partnerships)) {
+        if (!takenPersons.has(u.person1Id) && !(u.person2Id && takenPersons.has(u.person2Id))) out.add(u.id);
+    }
+    return out;
+}
+
+/**
+ * The living of the cut as the package shows them (the pages' footer, spec 166 D4): how many in full (the
+ * recipients' households, the exceptions, everyone under 'full') and how many by the others' mode.
+ */
+export function giftLivingShown(
+    source: StromData | LineageIndex, cut: GiftCut, privacy: GiftPrivacy, currentYear: number = new Date().getFullYear(),
+): { full: number; others: number; mode: PrivacyMode } {
+    const sub = giftCutData(source, cut);
+    const bounds = inferBirthUpperBounds(sub);
+    const living = Object.values(sub.persons).filter(p => !p.isPlaceholder && isLivingPerson(p, currentYear, bounds)).length;
+    const others = giftProtectedLivingIds(source, cut, privacy, currentYear).size;
+    return { full: living - others, others, mode: privacy.others };
 }
 
 /**

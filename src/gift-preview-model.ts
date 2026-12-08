@@ -15,6 +15,7 @@
 
 import type { PersonId, StromData } from './types.js';
 import { ancestorGenerations, descentParentIds, descentSiblingsOf, partnersOf, sortByBirth } from './lineage.js';
+import { partnersInMarriageOrder } from './marriage-order.js';
 import type { GiftBranch } from './gift-tree.js';
 
 /** A card's size in the preview (px at 100 %). */
@@ -95,6 +96,12 @@ export interface GiftPreviewInput {
     stubLabel: (stub: GiftPreviewStub) => string;
     /** A stub's width for its text (default: an estimate from its length). */
     stubWidth?: (label: string) => number;
+    /**
+     * The families outside the tree of an extended cut (spec 163 K1.3): the
+     * person a hypothesis names → the person of the tree it would join; the
+     * family is drawn on its own a generation above that person.
+     */
+    offTree?: ReadonlyMap<PersonId, PersonId>;
 }
 
 /** The people a sibling's family adds to the cut (the "+ family (n)" stub and the menu's "Add the family"). */
@@ -244,7 +251,8 @@ function layoutOnce(input: GiftPreviewInput, keep: { main: number; side: number 
     /** A person with partners in one row and the children below them, packed and centred. */
     const desc = (x: PersonId, row: number): Block => {
         placed.add(x);
-        const partners = partnersOf(data, x).filter(p => free(p) && real(p));
+        // The partners in the order of the marriages (spec 152), as the gift's tree draws them.
+        const partners = partnersInMarriageOrder(data, x).filter(p => free(p) && real(p));
         const couple = cards([x, ...partners], row);
         return hangChildren(couple, childrenOf([x, ...partners]), row, x);
     };
@@ -274,7 +282,7 @@ function layoutOnce(input: GiftPreviewInput, keep: { main: number; side: number 
 
     /** A line person's other partners in the cut (not the other parent of the line). */
     const otherPartners = (id: PersonId, not: PersonId | null): PersonId[] =>
-        partnersOf(data, id).filter(p => p !== not && free(p) && real(p));
+        partnersInMarriageOrder(data, id).filter(p => p !== not && free(p) && real(p));
 
     /**
      * Two halves side by side with the couple F (right end of `upF`) and M
@@ -415,7 +423,7 @@ function layoutOnce(input: GiftPreviewInput, keep: { main: number; side: number 
     // Anyone the walk above did not reach (linked in some other way): by generation, right of the rest.
     const rest = [...ids].filter(id => !placed.has(id) && !hidden.has(id) && real(id));
     if (rest.length) {
-        const rowOf = generationRows(data, ids, recipients);
+        const rowOf = generationRows(data, ids, recipients, input.offTree);
         const byRow = new Map<number, PersonId[]>();
         for (const id of sortByBirth(data, rest)) {
             const r = rowOf.get(id) ?? 0;
@@ -430,11 +438,21 @@ function layoutOnce(input: GiftPreviewInput, keep: { main: number; side: number 
 }
 
 /** Each person's generation row from the recipients (parents −1, children +1, partners the same). */
-function generationRows(data: StromData, ids: ReadonlySet<PersonId>, recipients: readonly PersonId[]): Map<PersonId, number> {
+function generationRows(
+    data: StromData, ids: ReadonlySet<PersonId>, recipients: readonly PersonId[], offTree?: ReadonlyMap<PersonId, PersonId>,
+): Map<PersonId, number> {
     const out = new Map<PersonId, number>();
     const queue: PersonId[] = [];
     for (const r of recipients) { out.set(r, 0); queue.push(r); }
-    for (let i = 0; i < queue.length; i++) {
+    // A family outside the tree: the person a hypothesis names a generation above the person of the tree.
+    const joins = [...(offTree ?? [])].filter(([join]) => ids.has(join));
+    for (let i = 0; ; i++) {
+        if (i === queue.length) {
+            const next = joins.find(([join, anchor]) => !out.has(join) && out.has(anchor));
+            if (!next) break;
+            out.set(next[0], out.get(next[1])! - 1);
+            queue.push(next[0]);
+        }
         const id = queue[i];
         const p = data.persons[id];
         if (!p) continue;

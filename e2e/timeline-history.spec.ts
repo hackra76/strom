@@ -226,6 +226,11 @@ test.describe('Timeline: the history row', () => {
         await timelineView(page);
         await expect(histRow(page).locator('.tl-hist-btn b')).toHaveText('Geschichte');
         await expect(page.locator('#timeline-container .tl-rows')).toHaveAttribute('transform', 'translate(0 26)');
+        // The row's label fits the name column as wide as the names need (DEV osa-jmena §5).
+        expect(await histRow(page).locator('.tl-hist-btn').evaluate(b => {
+            const svg = b.closest('svg.timeline-svg') as SVGSVGElement;
+            return b.scrollWidth <= b.clientWidth + 1 && b.getBoundingClientRect().right <= svg.getBoundingClientRect().left + Number(svg.dataset.labelW) + 0.5;
+        })).toBe(true);
         const y1866 = clusters(page).and(page.locator('[aria-label^="1866"]'));
         const ids = (await y1866.getAttribute('data-hist-ids'))!.split(' ');
         await y1866.click();
@@ -404,6 +409,82 @@ test.describe('Timeline: the history row\'s options (spec 121 §5, §10)', () =>
         expect(await drawnIds(page)).toEqual(['E1', 'E3', 'E6']);
         expect(await page.evaluate(() => window.Strom.SettingsManager.getTimelineHistory(window.Strom.DataManager.getCurrentTreeId()))).toEqual({ local: true });
         await expect(histBtn(page)).toBeFocused();
+    });
+
+    test('the person\'s detail: only the person\'s events; the axis\'s kind filter applies, its region filter does not (Milan 4 Dec 2026)', async ({ page }) => {
+        await setup(page, { width: 1440, height: 900 });
+        await focusOn(page, 'Jan');
+        await timelineView(page);
+        const josef = page.locator('#timeline-container .timeline-bar:not(.is-pinned)', { hasText: 'Josef' }).first();
+        await josef.locator('.tl-bar-rect').click();
+        const hist = page.locator('#tree-container > aside.tld .tld-sec[data-sec="hist"]');
+        await expect(hist).toHaveCount(1);
+        if ((await hist.getAttribute('class'))!.includes('is-open') === false) await hist.locator('.tld-sec-btn').click();
+        // Josef (Čapkov 1830–1869): the war and the cholera of 1866, the Empire of 1867; never Jan's 1873.
+        await expect(hist.locator('.tld-sec-n')).toHaveText('3');
+        await expect(hist.locator('.tld-hev .tl-pop-y')).toHaveText([/^1866/, /^1866/, /^1867/]);
+        await expect(hist.locator('.tld-hist-by')).toHaveCount(0);
+        // The axis narrowed to the Austrian Empire: the row has its one event, the detail keeps Josef's three.
+        const set = (o: Record<string, unknown>) => page.evaluate((o) => {
+            window.Strom.SettingsManager.setTimelineHistory(window.Strom.DataManager.getCurrentTreeId(), o);
+            window.Strom.UI.historyChanged();
+        }, o);
+        await set({ region: 'at-empire' });
+        await expect.poll(() => drawnIds(page)).toEqual(['E3']);
+        await expect(hist.locator('.tld-sec-n')).toHaveText('3');
+        // A region filter hides nothing of the person's: no sentence.
+        await expect(hist.locator('.tld-hist-filter')).toHaveCount(0);
+        // The kinds: the detail follows them, one sentence says so and opens the filter (spec 166 C24).
+        await set({ kinds: ['war'] });
+        await expect(hist.locator('.tld-sec-n')).toHaveText('1');
+        await expect(hist.locator('.tld-hev .tl-pop-text')).toHaveText(['Austro-Prussian War; fighting around Čapkov.']);
+        await expect(hist.locator('.tld-hist-filter')).toHaveText('The timeline\'s history filter hides part of this person\'s history; the person card shows all of it.');
+        await hist.locator('.tld-hist-filter-open').click();
+        await expect(page.locator('.tl-pop.tl-pop-opts')).toHaveCount(1);
+        await expect(page.locator('#tree-container > aside.tld')).toHaveCount(1);
+        await set({ kinds: undefined });
+        await expect(hist.locator('.tld-hist-filter')).toHaveCount(0);
+    });
+
+    for (const [width, height] of [[390, 844], [1024, 768], [1440, 900]] as const) {
+        for (const dark of [false, true]) {
+            test(`${width} × ${height}, ${dark ? 'dark' : 'light'}, German: the sentence of the axis's filter fits; its button opens the filter (spec 166 C24)`, async ({ page }) => {
+                await setup(page, { width, height });
+                await page.evaluate((dark) => {
+                    window.Strom.UI.setLanguage('de' as never);
+                    if (dark) document.documentElement.setAttribute('data-theme', 'dark');
+                    window.Strom.SettingsManager.setTimelineHistory(window.Strom.DataManager.getCurrentTreeId(), { kinds: ['war'] });
+                }, dark);
+                await focusOn(page, 'Jan');
+                await timelineView(page);
+                await page.locator('#timeline-container .timeline-bar:not(.is-pinned)', { hasText: 'Josef' }).first().locator('.tl-bar-rect').click();
+                const hist = page.locator('#tl-detail .tld-sec[data-sec="hist"], aside.tld .tld-sec[data-sec="hist"]').first();
+                await expect(hist).toHaveCount(1);
+                if ((await hist.getAttribute('class'))!.includes('is-open') === false) await hist.locator('.tld-sec-btn').click();
+                await expect(hist.locator('.tld-hist-filter')).toHaveText(/^Der Geschichtsfilter der Zeitleiste/);
+                await hist.locator('.tld-hist-filter-open').scrollIntoViewIfNeeded();
+                expect(await overflowing(page, '.tld, .tld *')).toEqual([]);
+                await hist.locator('.tld-hist-filter-open').click();
+                await expect(page.locator('.tl-pop.tl-pop-opts, .bottom-sheet .hd-chips[role="group"]').first()).toBeVisible();
+                // The phone's sheet of the detail gave way to the filter's.
+                if (width === 390) await expect(page.locator('.bottom-sheet.tld-sheet')).toHaveCount(0);
+            });
+        }
+    }
+
+    test('the Table view closes the history popover; back on the Timeline it stays closed', async ({ page }) => {
+        await setup(page, { width: 1440, height: 900 });
+        await focusOn(page, 'Josef');
+        await timelineView(page);
+        await clusters(page).and(page.locator('[aria-label^="1866"]')).click();
+        const pop = page.locator('.tl-pop[role="dialog"]');
+        await expect(pop).toHaveCount(1);
+        await page.locator('#view-mode-table').click();
+        await expect(page.locator('#table-container')).toBeVisible();
+        await expect(pop).toHaveCount(0);
+        await page.evaluate(() => window.Strom.UI.setDisplayViewMode('timeline'));
+        await expect(histRow(page)).toHaveCount(1);
+        await expect(pop).toHaveCount(0);
     });
 
     test('one region on the row: no region part; local history off in Settings: the option unavailable, saying why', async ({ page }) => {
@@ -642,7 +723,8 @@ test.describe('Timeline: a dense history row (spec 121 §3)', () => {
             await focusOn(page, 'Bartholomäus');
             await timelineView(page);
             await expect(clusters(page).first()).toBeVisible();
-            expect(await clusters(page).count()).toBeGreaterThan(w > 1000 ? 10 : 2);
+            // A phone's plot is what the name column (up to a third, DEV osa-jmena §3) leaves: two clusters at least.
+            expect(await clusters(page).count()).toBeGreaterThan(w > 1000 ? 10 : 1);
             expect(await rowClashes(page)).toEqual([]);
             // Every event is still in one cluster.
             const ids = await clusters(page).evaluateAll(els => els.flatMap(e => e.getAttribute('data-hist-ids')!.split(' ')));

@@ -47,14 +47,17 @@ import {
     FamilyWizardSpec,
     FamilyWizardMember,
     PlaceGeo,
+    PlaceMissed,
     PartnershipUpdates,
     ResearchBase,
     QualityDismissal,
     SurnameRejection,
+    TreeNameDisplay,
 } from './types.js';
 import { generatePersonId, generateLifeEventId, generateSourceId, generateParticipantId, generateAttachmentId, generatePartnershipId } from './ids.js';
 import { partnershipParticipants, LAST_FOCUSED, PERSON_CITATION_FIELDS, PARTNERSHIP_CITATION_FIELDS, isGender, oppositeGender, isPrimaryName, mergedPrimaryName, isEmbeddedEnvelope } from './model-values.js';
 import { STROM_DATA_VERSION } from './version.js';
+import { viewStateOf } from './tree-parts.js';
 import { marriageOrder, tidyMarriageOrderMark } from './marriage-order.js';
 import { sanitizeMergeRecords } from './merge/record.js';
 import { isHouseId, sanitizeHouseUserData, sanitizeHouses } from './houses.js';
@@ -64,7 +67,7 @@ import { sanitizeGedcomDates } from './gedcom-date-form.js';
 import { strings, getCurrentLanguage, getStringsForLang, SUPPORTED_LANGUAGES } from './strings.js';
 import { TreeManager } from './tree-manager.js';
 import { SettingsManager } from './settings.js';
-import { embeddedCardView } from './card-fields.js';
+import { embeddedCardView, embeddedCardPhoto } from './card-fields.js';
 import { isEncrypted, EncryptedData, decrypt, classifyCryptoError, CryptoFailure } from './crypto.js';
 import { cryptoErrorText } from './crypto-errors.js';
 import * as CrossTree from './cross-tree.js';
@@ -84,18 +87,20 @@ import { isPortraitSourceShape } from './photo.js';
 import { cloneTreeData, cloneTreeDataAsJson } from './clone.js';
 import { sanitizeMediaRecords, moveLegacyAttachments, givePortraitsRecords, pruneMedia, findMedia, treeMedia, personMedia, mediaOf, mediaAt, placeKey as mediaPlaceKey, putMedia, dropMediaPlaces, deleteMedia, placePersonId } from './media.js';
 import { UndoManager, type UndoMark } from './undo.js';
-import { applyOutputPrivacy, applyContentOptions, resolveContentOptions, ContentOptions, PrivacyMode } from './privacy.js';
+import { applyContentOptions, resolveContentOptions, ContentOptions, PrivacyMode, livingPersonIds, protectsLiving } from './privacy.js';
+import { protectForOutput } from './output-privacy.js';
 import { safeFileName } from './filenames.js';
-import { shownName } from './person-name.js';
+import { cleanTreeNameDisplay, setTreeNameDisplaySource, shownName } from './person-name.js';
 import { fingerprintLike } from './research-link.js';
 import { carryMergedImports, cleanImportOrigin, dropImportedParent, mergeOriginalIds, pruneImportOrigin, factsOf, localIsoDay, FactHolder } from './import-origin.js';
 import { mergeNoteText } from './merge/notes.js';
 import { restoreViewLinks } from './view-links.js';
 import { cleanFactVerify, factConfirmation, factValueSignature, researchConfirmation, researchConfirmationWithdrawn } from './verify.js';
 import { maxGenerations, maxGenerationsWithSiblings } from './focus-depth.js';
-import { cleanPlaceGeoMeta, sanitizePlaceRecords, sanitizePlaceRefs } from './place-records.js';
+import { cleanPlaceGeoMeta, sanitizePlaceRecords, sanitizePlaceRefs, sanitizePlacesMissed } from './place-records.js';
 import { addPlaceAlias, sanitizePlaceAliases } from './place-groups.js';
 import { sanitizeTableViews } from './table-views-data.js';
+import { sanitizeDeletedMarks, withDeletedMark } from './ged-lists.js';
 import {
     earlierAddedAt, isListNameTaken, listIsAuto, newPersonListId, onPersonDeleted, onPersonsMerged, personListsOf, sanitizeAddedAt,
     sanitizeCustomRule, sanitizeListOrigin, sanitizePersonListRule, sanitizePersonLists, sanitizePersonListsDropped, stampChangedAt,
@@ -468,6 +473,9 @@ export function migrateData(data: unknown): StromData {
     // Other names of places written down by "Unify" (spec 034 §4).
     const placeAliases = sanitizePlaceAliases(d.placeAliases);
     if (placeAliases) result.placeAliases = placeAliases;
+    // What the map's search did not find (the tree's own, never sent to the research).
+    const placesMissed = sanitizePlacesMissed(d.placesMissed);
+    if (placesMissed) result.placesMissed = placesMissed;
 
     if (Array.isArray(d.surnameVariants) && d.surnameVariants.length > 0) {
         result.surnameVariants = d.surnameVariants as StromData['surnameVariants'];
@@ -508,6 +516,11 @@ export function migrateData(data: unknown): StromData {
     if (personLists) result.personLists = personLists;
     const personListsDropped = sanitizePersonListsDropped(d.personListsDropped);
     if (personListsDropped) result.personListsDropped = personListsDropped;
+    // v29 (spec 168 U3): the lists and views deleted here, remembered until the research gives the deletion back.
+    const personListsDeleted = sanitizeDeletedMarks(d.personListsDeleted);
+    if (personListsDeleted) result.personListsDeleted = personListsDeleted;
+    const tableViewsDeleted = sanitizeDeletedMarks(d.tableViewsDeleted);
+    if (tableViewsDeleted) result.tableViewsDeleted = tableViewsDeleted;
 
     // v15: the GEDCOM files loaded into the tree and the origin of facts and
     // links from them (src/import-origin.ts). Only valid records; marks that
@@ -691,6 +704,8 @@ class DataManagerClass {
     /** Called after every save of the open tree (and every undo/redo); see onTreeSaved(). */
     private saveListeners = new Set<() => void>();
     private embeddedEnvelope: EmbeddedDataEnvelope | null = null;
+    /** How the open file's author showed names (spec 166 C23); a field goes when the reader chooses it in Settings. */
+    private fileNames: TreeNameDisplay | null = null;
     /** Trees this window already kept a backup of when another window saved over them. */
     private otherWindowSnapshots = new Set<TreeId>();
     private embeddedAllTrees: Record<string, { name: string; data: StromData; isHidden?: boolean }> | null = null;
@@ -725,6 +740,7 @@ class DataManagerClass {
             }
 
             this.embeddedEnvelope = embedded;
+            this.fileNames = cleanTreeNameDisplay(embedded.names);
 
             // Store all trees if present (from "Export All" functionality)
             if (allTrees && typeof allTrees === 'object' && !isEncrypted(allTrees)) {
@@ -803,10 +819,63 @@ class DataManagerClass {
      */
     private applyEmbeddedCardView(envelope: EmbeddedDataEnvelope): void {
         if (SettingsManager.isReadOnly()) return;
+        // The photo on the card as the author's app drew it (a saved HTML tree, spec 176 K2.3).
+        const photo = embeddedCardPhoto(envelope.cardPhoto, SettingsManager.hasCardPhoto());
+        if (photo) SettingsManager.setCardPhoto(photo);
         const view = embeddedCardView(envelope.view, SettingsManager.hasCardDensity());
         if (!view) return;
         if (view.fields) SettingsManager.setCardFields(view.fields);
         SettingsManager.setCardDensity(view.density);
+    }
+
+    /**
+     * How names show in the tree shown now by its own default (spec 166 C23):
+     * the open file's author's while it is read from the file, a saved tree's
+     * from someone else's file; null — Settings alone (the person's own trees).
+     */
+    treeNameDisplay(): TreeNameDisplay | null {
+        if (this.viewMode && this.currentTreeId === null && this.embeddedEnvelope) return this.fileNames;
+        if (!this.currentTreeId) return null;
+        return TreeManager.getTreeMetadata(this.currentTreeId)?.authorNames ?? null;
+    }
+
+    /**
+     * Each fact's reliability the open file carries (spec 167 §4, envelope `reliability`): while its tree is read
+     * from the file, the marks show by it (`researchTree`: the author's tree was a research's), whatever the
+     * reader's Settings say. Null: a file without it (older, or the choice off) or no file: Settings alone.
+     */
+    fileReliability(): { on: boolean; researchTree: boolean } | null {
+        if (!this.viewMode || this.currentTreeId !== null) return null;
+        const r = this.embeddedEnvelope?.reliability;
+        return r ? { on: true, researchTree: r.researchTree === true } : null;
+    }
+
+    /**
+     * The living the open file protects though its data name them (spec 167 §4): their facts carry no mark
+     * on the cards, in the bubbles nor in the pages. The people its reliability lists (a gift's app), else
+     * every living person of a file that protects its living (`privacy`). Null: none (no file, or nobody protected).
+     */
+    fileShielded(): ReadonlySet<string> | null {
+        if (!this.viewMode || this.currentTreeId !== null || !this.embeddedEnvelope) return null;
+        const listed = this.embeddedEnvelope.reliability?.shielded;
+        if (Array.isArray(listed) && listed.length) {
+            return this.derived('file-shielded', listed.join(','), () => new Set<string>(listed.filter(id => typeof id === 'string')));
+        }
+        if (!protectsLiving(this.embeddedEnvelope.privacy)) return null;
+        return this.derived('living-ids', String(new Date().getFullYear()), d => livingPersonIds(d));
+    }
+
+    /**
+     * The person chose how names show in Settings (spec 166 C23): that field
+     * follows Settings from now on in every tree, the open file's included.
+     */
+    dropAuthorNames(field: keyof TreeNameDisplay): void {
+        if (this.fileNames) {
+            const rest: TreeNameDisplay = { ...this.fileNames };
+            delete rest[field];
+            this.fileNames = cleanTreeNameDisplay(rest);
+        }
+        TreeManager.dropAuthorNames(field);
     }
 
     /**
@@ -1157,6 +1226,8 @@ class DataManagerClass {
                 if (exportId && embeddedId === this.activeEmbeddedTreeId) {
                     TreeManager.setSourceExportId(newTreeId, exportId);
                 }
+                // Its names show as the author's app showed them (spec 166 C23).
+                if (this.fileNames) TreeManager.setAuthorNames(newTreeId, this.fileNames);
                 if (keepBrowse) TreeManager.setViewModeTree(newTreeId, true);
                 existingNames.add(name.toLowerCase());
                 lastImportedId = newTreeId;
@@ -1167,6 +1238,7 @@ class DataManagerClass {
             const name = this.getUniqueTreeName(this.embeddedEnvelope.treeName, existingNames);
             const newTreeId = TreeManager.createTreeFromImport(this.data, name);
             if (exportId) TreeManager.setSourceExportId(newTreeId, exportId);
+            if (this.fileNames) TreeManager.setAuthorNames(newTreeId, this.fileNames);
             if (keepBrowse) TreeManager.setViewModeTree(newTreeId, true);
             if (this.embeddedEnvelope.auditLog) {
                 await AuditLogManager.importForTree(newTreeId, this.embeddedEnvelope.auditLog);
@@ -1256,6 +1328,7 @@ class DataManagerClass {
                 // Create new tree linked to this export
                 const treeId = TreeManager.createTreeFromImport(data, this.embeddedEnvelope.treeName);
                 TreeManager.setSourceExportId(treeId, this.embeddedEnvelope.exportId);
+                if (this.fileNames) TreeManager.setAuthorNames(treeId, this.fileNames);
                 this.currentTreeId = treeId;
                 // Remove empty default tree(s) after import
                 await this.removeEmptyDefaultTree();
@@ -1280,6 +1353,7 @@ class DataManagerClass {
                 // Create copy with new name (no sourceExportId - it's a new lineage)
                 const copyName = freeCopyName(this.embeddedEnvelope.treeName, TreeManager.getTrees().map(t => t.name));
                 const treeId = TreeManager.createTreeFromImport(data, copyName);
+                if (this.fileNames) TreeManager.setAuthorNames(treeId, this.fileNames);
                 this.currentTreeId = treeId;
                 // Remove empty default tree(s) after import
                 await this.removeEmptyDefaultTree();
@@ -1752,8 +1826,34 @@ class DataManagerClass {
         return this.contentRevision;
     }
 
-    /** `state`: a save that changes no content of the tree (see `contentRevision`). */
-    private save(kind: 'content' | 'state' = 'content'): void {
+    private derivedValues = new Map<string, { data: StromData; revision: number; key: string; value: unknown }>();
+
+    /**
+     * A value worked out from the whole open tree (the anniversaries, each
+     * person's files, the lineages' labels…), computed once per state of the
+     * tree's content (spec 160 U2): `compute` runs again only when the
+     * content changed (contentRevision: a remembered focus or the default
+     * person changes none of it), the tree was swapped, or `key` (the other
+     * inputs: the day, a setting) differs. One value per `slot`. The value is
+     * shared: callers never change it.
+     */
+    derived<T>(slot: string, key: string, compute: (data: StromData) => T): T {
+        const c = this.derivedValues.get(slot);
+        if (c && c.data === this.data && c.revision === this.contentRevision && c.key === key) return c.value as T;
+        const data = this.data;
+        const revision = this.contentRevision;
+        const value = compute(data);
+        this.derivedValues.set(slot, { data, revision, key, value });
+        return value;
+    }
+
+    /**
+     * `state`: a save that changes no content of the tree (see `contentRevision`).
+     * `viewOnly`: only where the tree was last looked at changed (the
+     * remembered focus): a tree stored in parts keeps it in a small record of
+     * its own instead of being written (spec 160 U3a).
+     */
+    private save(kind: 'content' | 'state' = 'content', opts: { viewOnly?: boolean } = {}): void {
         this.revision++;
         if (kind === 'content') this.contentRevision++;
         // A satellite window never stores: its undoable edits go to the main
@@ -1770,7 +1870,9 @@ class DataManagerClass {
 
         if (this.currentTreeId) {
             this.refreshCustomSnapshots();
-            TreeManager.saveTreeData(this.currentTreeId, this.data);
+            if (!opts.viewOnly || !TreeManager.saveViewState(this.currentTreeId, viewStateOf(this.data))) {
+                TreeManager.saveTreeData(this.currentTreeId, this.data);
+            }
             this.notifySaved();
         }
     }
@@ -1911,6 +2013,7 @@ class DataManagerClass {
             this.pendingListsOnly = true;
             if (next.personLists?.length) this.data.personLists = next.personLists; else delete this.data.personLists;
             if (next.personListsDropped?.length) this.data.personListsDropped = next.personListsDropped; else delete this.data.personListsDropped;
+            if (next.personListsDeleted?.length) this.data.personListsDeleted = next.personListsDeleted; else delete this.data.personListsDeleted;
             this.commitMutation(label, true);
             AuditLogManager.log(this.currentTreeId, 'window.edit', label);
             if (typeof window !== 'undefined') {
@@ -2347,6 +2450,15 @@ class DataManagerClass {
     }
 
     /**
+     * A write of the tree's own moved the research's head `from` to `to`
+     * without changing the tree's data (researchTakeOwnWriteHead): the undo
+     * history's states on `from` build on `to` too (UndoManager.rebaseHead).
+     */
+    rebaseUndoHead(treeId: TreeId, from: string, to: string): void {
+        UndoManager.rebaseHead(treeId, from, to);
+    }
+
+    /**
      * Restore the previous data snapshot. Returns the undone action's
      * description (for the toast), or null when there is nothing to undo.
      */
@@ -2605,6 +2717,8 @@ class DataManagerClass {
         const next = list.filter(v => v.id !== id);
         if (next.length) this.data.tableViews = next;
         else delete this.data.tableViews;
+        // Remembered as deleted until the research gives the deletion back (spec 168 U3).
+        this.data.tableViewsDeleted = withDeletedMark(this.data.tableViewsDeleted, id, new Date().toISOString());
         this.commitMutation(strings.undo.deleteTableView(view.name));
         if (this.currentTreeId) AuditLogManager.log(this.currentTreeId, 'tableView.delete', strings.auditLog.tableViewDeleted(view.name));
         return true;
@@ -2892,6 +3006,8 @@ class DataManagerClass {
         if (list.builtin && !this.data.personListsDropped?.includes(list.builtin)) {
             this.data.personListsDropped = [...(this.data.personListsDropped ?? []), list.builtin];
         }
+        // Remembered as deleted until the research gives the deletion back (spec 168 U3).
+        this.data.personListsDeleted = withDeletedMark(this.data.personListsDeleted, id, new Date().toISOString());
         this.pendingListsOnly = true;
         this.commitMutation(strings.lists.undo.delete(name), false, undefined, { text: strings.lists.toast.deleted(name) });
         if (this.currentTreeId) AuditLogManager.log(this.currentTreeId, 'personList.delete', strings.lists.audit.deleted(name));
@@ -3067,7 +3183,45 @@ class DataManagerClass {
         this.beginMutation();
         this.data.places = { ...this.data.places };
         for (const [key, geo] of geos) this.data.places[key] = geo;
+        this.dropPlacesMissed(geos.keys());
         this.commitMutation(description ?? strings.undo.geocodePlaces(geos.size));
+    }
+
+    /**
+     * Places the map's search did not find (spec mista-dohledani D2): kept
+     * in the tree so "Not found by the map" survives a reload. The tree's own
+     * bookkeeping, not a user's edit: no undo step, no change-log entry, and
+     * the research never gets it (not in the content fingerprint). Places
+     * with a location are skipped. Ignored while the tree is read-only.
+     */
+    markPlacesMissed(keys: Iterable<string>, at: string, tried?: ReadonlyMap<string, readonly string[]>): void {
+        if (this.isReadOnly()) return;
+        let missed: Record<string, PlaceMissed> | null = null;
+        for (const key of keys) {
+            if (!key || this.data.places?.[key]) continue;
+            const q = tried?.get(key)?.filter(x => x.trim()).slice(0, 5);
+            missed ??= { ...this.data.placesMissed };
+            missed[key] = q?.length ? { at, q: [...q] } : { at };
+        }
+        if (!missed) return;
+        this.data.placesMissed = missed;
+        this.save();
+    }
+
+    /** Forget "not found by the map" for these places (inside a mutation, or followed by a save). */
+    private dropPlacesMissed(keys: Iterable<string>): boolean {
+        const before = this.data.placesMissed;
+        if (!before) return false;
+        let missed: Record<string, PlaceMissed> | null = null;
+        for (const key of keys) {
+            if (!(key in (missed ?? before))) continue;
+            missed ??= { ...before };
+            delete missed[key];
+        }
+        if (!missed) return false;
+        if (Object.keys(missed).length) this.data.placesMissed = missed;
+        else delete this.data.placesMissed;
+        return true;
     }
 
     /**
@@ -3097,6 +3251,8 @@ class DataManagerClass {
             if (!places[newKey]) places[newKey] = geo;
             this.data.places = places;
         }
+        // A new name is a new search: what the map did not find under the old one no longer holds.
+        this.dropPlacesMissed([key, newKey]);
         this.commitMutation(strings.undo.renamePlace(target));
         return changed;
     }
@@ -3127,6 +3283,7 @@ class DataManagerClass {
         let aliases = this.data.placeAliases;
         for (const sp of spellings) aliases = addPlaceAlias(aliases, newKey, sp);
         if (aliases) this.data.placeAliases = aliases;
+        this.dropPlacesMissed([key]);
         this.commitMutation(strings.undo.unifyPlace(target));
         return changed;
     }
@@ -5954,7 +6111,7 @@ class DataManagerClass {
             this.data.lastFocusPersonId = personId;
             this.data.lastFocusDepthUp = depthUp;
             this.data.lastFocusDepthDown = depthDown;
-            this.save('state');
+            this.save('state', { viewOnly: true });
         }
     }
 
@@ -6103,7 +6260,7 @@ class DataManagerClass {
 
     async exportJSON(privacyMode: PrivacyMode = 'full', content: boolean | ContentOptions = false): Promise<void> {
         // The pooled images are read as the file is written (image-stream.ts), never the tree expanded.
-        let out = applyOutputPrivacy(this.data, privacyMode);
+        let out = protectForOutput(this.data, privacyMode, 'html');
         out = applyContentOptions(out, content);
         const { blob } = await jsonFileWithImages(out, { indent: 2 });
         const a = document.createElement('a');
@@ -6157,7 +6314,7 @@ class DataManagerClass {
         const rawTreeData = await storedTreeWithRefs(treeId);
         if (!rawTreeData) return null;
 
-        const treeData = applyContentOptions(applyOutputPrivacy(rawTreeData, privacyMode), content);
+        const treeData = applyContentOptions(protectForOutput(rawTreeData, privacyMode, 'html'), content);
         // Ensure version is set
         treeData.version = STROM_DATA_VERSION;
 
@@ -6201,10 +6358,11 @@ class DataManagerClass {
         const sliced = extractSubtree(this.data, visiblePersonIds);
         // A person's family tree (spec 093 §10) opens on the person.
         if (defaultPersonId && sliced.persons[defaultPersonId]) sliced.defaultPersonId = defaultPersonId;
-        let focusedData: StromData = applyOutputPrivacy({
+        // The research texts of the cut name no living person of the tree outside it either (spec 163 K1.4).
+        let focusedData: StromData = protectForOutput({
             version: STROM_DATA_VERSION,
             ...sliced,
-        }, privacyMode);
+        }, privacyMode, 'html', { whole: this.data });
         focusedData = applyContentOptions(focusedData, content);
 
         let blob: Blob;
@@ -6929,6 +7087,8 @@ class DataManagerClass {
 
 // Export singleton instance
 export const DataManager = new DataManagerClass();
+// Names show by the shown tree's own default before Settings (spec 166 C23).
+setTreeNameDisplaySource(() => DataManager.treeNameDisplay());
 
 // The open tree's states take the references of its images once they are stored (spec 135, D6).
 onImagesInterned((treeId, map) => DataManager.internImages(treeId as TreeId, map));

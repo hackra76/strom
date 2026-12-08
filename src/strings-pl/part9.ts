@@ -268,6 +268,12 @@ export const plPart9: Pick<StringsType, 'lists'> = {
                 more: 'Więcej',
                 quick: 'Szybki wybór',
                 degree: 'Stopień',
+                ringRow: 'Krąg pokrewieństwa',
+                ringChip: (n: number) => `Krąg ${n}`,
+                ringAll: 'Wszyscy krewni',
+                byRing: 'według kręgu',
+                dlgTitle: 'Edytuj rodzinę',
+                dlgApply: 'Zastosuj',
             },
             preview: (n: number) => `Podgląd reguły · ${nPl(n, 'osoba', 'osoby', 'osób')}`,
             backToRule: 'Wróć do reguły',
@@ -297,6 +303,7 @@ export const plPart9: Pick<StringsType, 'lists'> = {
             },
             say: {
                 preset: (preset: string, name: string) => `${preset}: ${name}`,
+                familyRing: (name: string, ring: number | 'all') => `Rodzina: ${name} · ${ring === 'all' ? 'wszyscy krewni' : `krąg ${ring}`}`,
                 family: (name: string, up: string | null, via: 'both' | 'father' | 'mother', down: string | null, width: 'line' | 'siblings' | 'cousins', cousins: number | 'all', spouses: 'none' | 'spouses' | 'families') =>
                     `Rodzina: ${name}${up !== null ? `, ${up} w górę${via === 'father' ? ' przez ojca' : via === 'mother' ? ' przez matkę' : ''}` : ''}${down !== null ? `, ${down} w dół` : ''}`
                     + (width === 'siblings' ? ', z rodzeństwem' : width === 'cousins' ? (cousins === 'all' ? ', ze wszystkimi kuzynami' : `, z kuzynami do ${cousins}. stopnia`) : '')

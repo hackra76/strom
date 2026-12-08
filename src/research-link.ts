@@ -26,12 +26,12 @@ import { verifyStatusSaid, type LiveVerifyStatus } from './research-verify.js';
 import { parseHealthStatus, type HealthStatus } from './research-health-ai.js';
 import { researchPersonRef, researchFamilyRef, personResearchRef, familyResearchRef, confirmationEdits } from './verify.js';
 import { TASKS_AUDIT_FEATURE, sanitizeWaitingAudit, type WaitingAudit } from './research-audit.js';
-import { HISTORY_KINDS, isHistoryKind, parseHistoryKindList, type HistoryKind } from './history.js';
+import { HISTORY_KINDS, isHistoryKind, parseHistoryKindList, parseHistoryTaskLink, type HistoryKind, type HistoryTaskLink } from './history.js';
 import { sourcePlaceKey } from './source-location.js';
 import { isImageValue, isPoolRef } from './image-ref.js';
 import { pooledImageToken } from './image-meta.js';
 import { sameImageSync, imageFinder } from './image-equal.js';
-import { graphemes } from './text-clip.js';
+import { clipText, graphemes } from './text-clip.js';
 import type { DeviceClient } from './device-client.js';
 
 /** `1 SOUR` value that marks a file written by Strom Research. */
@@ -148,7 +148,9 @@ function computerLinkMark(action: ResearchLinkAction, p: ResearchLinkMarkParams)
  * run and set the most runs at once (spec 126 U10, `run.stop`, `run.limit`).
  */
 export const RESEARCH_BRIDGE_ACTIONS = ['verify', 'verify-bulk', 'fact-confirm', 'verify-stop', 'sources-split', 'material-sort',
-    'run-stop', 'run-limit', 'house-story', 'health-run', 'health-stop', 'audit-decide', 'run-finish', 'queue-state'] as const;
+    'run-stop', 'run-limit', 'house-story', 'health-run', 'health-stop', 'audit-decide', 'run-finish', 'queue-state',
+    'places-queue', 'places-check', 'places-unqueue', 'agent-task', 'agent-task-undo', 'agent-task-changes',
+    'conflict-decide', 'hypothesis-decide', 'decide-bulk', 'here-pair', 'waiting-check', 'conflict-claim'] as const;
 export type ResearchBridgeAction = typeof RESEARCH_BRIDGE_ACTIONS[number];
 
 /**
@@ -173,6 +175,22 @@ export const RESEARCH_BRIDGE_MARKS: Readonly<Record<ResearchBridgeAction, Resear
     // spec 157 K3.3: a run ended now (the agent writes what it found, its task waits); K1.4: a task parked, dropped
     // or woken through the bridge — no terminal, no new agent.
     'run-finish': 'none', 'queue-state': 'none',
+    // DEV mista-dohledani §4: places queued for the research to look up or to check — the agent's work, no terminal
+    // (as the house's story); taking one out of the queue carries nothing.
+    'places-queue': 'bridgeAgent', 'places-check': 'bridgeAgent', 'places-unqueue': 'none',
+    // spec 173 U4: a task with the person's own instruction goes forward in the queue (the agent's work, no terminal);
+    // undoing its changes and their overview carry nothing.
+    'agent-task': 'bridgeAgent', 'agent-task-undo': 'none', 'agent-task-changes': 'none',
+    // spec 174 U4: a conflict or a hypothesis decided in the app (Send, Decide for several, Change the hypothesis, Leave
+    // open) goes sealed through the bridge; "Pair and send" pairs this page through it (the code in the research's
+    // window, no terminal; D2) — nothing carries a mark.
+    'conflict-decide': 'none', 'hypothesis-decide': 'none', 'decide-bulk': 'none', 'here-pair': 'none',
+    // spec 175 K1: a check of a site answered in the app (works / only to view / does not work) goes sealed through the
+    // bridge, or through a device's gateway — no terminal, no agent starts.
+    'waiting-check': 'none',
+    // spec 177 U4: a conflict of the sources decided in the app (a claim or a conclusion, with a reason) goes sealed
+    // through the bridge or a device's gateway — no terminal, no agent starts.
+    'conflict-claim': 'none',
 };
 
 /**
@@ -315,6 +333,9 @@ export type ResearchDeviceExtra = 'sync-undo-this' | 'waiting-answer' | 'read-do
     // a book's file set aside answered, a branch outside the lines and the tree outside them, a place's history looked up.
     | 'waiting-file' | 'waiting-import' | 'waiting-fix' | 'houses-read' | 'house-request' | 'house-confirm' | 'house-material'
     | 'houses-auto' | 'book-aside' | 'branch-mode' | 'offline-tree' | 'history-place'
+    // The history of places (spec 171 O-B): a region's or a place's search planned (the agent's paid work), the
+    // tree's way of searching (by itself / only what is planned), the places' history turned on by itself.
+    | 'history-plan' | 'history-mode' | 'history-places-self'
     // A file of the tree sent to the research straight (`PUT media`, not a task's): originals, a document's pages.
     | 'media-send';
 
@@ -347,6 +368,17 @@ const DEVICE_ALLOWS: Readonly<Record<ResearchDeviceAction, DeviceRule>> = {
     // terminal (K3.15; a research of one's own taken over from files stays the computer's: `researchDeviceLinkAllows`).
     'houses-read': DEVICE_HOUSES_FEATURE, 'house-request': DEVICE_HOUSES_FEATURE, 'house-confirm': DEVICE_HOUSES_FEATURE,
     'house-material': DEVICE_HOUSES_FEATURE, 'house-story': DEVICE_HOUSES_FEATURE, house: [DEVICE_AGENT_START, DEVICE_HOUSES_FEATURE],
+    // The places' queue (DEV mista-dohledani §4, §9): only on the computer with the research (a phone sees the states, asks nothing).
+    'places-queue': false, 'places-check': false, 'places-unqueue': false,
+    // spec 173 §9: a task for the agent and undoing its changes only on the computer with the research (POST /tasks
+    // and …/undo are the computer's, 403 device.computer-only); what it changed is read on a device too.
+    'agent-task': false, 'agent-task-undo': false, 'agent-task-changes': true,
+    // spec 174 U4: decided through the gateway's own paths when it says so; pairing here is the computer's alone.
+    'conflict-decide': 'conflict.decide', 'hypothesis-decide': 'hypothesis.decide', 'decide-bulk': 'decide.bulk', 'here-pair': false,
+    // spec 175 K1.1: a check of a site answered through the gateway when it says so (`device.actions`: waiting.check).
+    'waiting-check': 'waiting.check',
+    // spec 177 §9: a conflict of the sources decided through the gateway when it says so (`device.actions`: conflict.claims).
+    'conflict-claim': 'conflict.claims',
     // The agent's work in the research's terminal on the computer, started by the gateway (K3.15 `device/agent`): the
     // queue, a line's run or a conversation about it, a task or a conflict left to the agent, the places and a place's
     // history searched, a paid fix. Only their agent's links: `researchDeviceLinkAllows` refines them by `do=`.
@@ -367,6 +399,9 @@ const DEVICE_ALLOWS: Readonly<Record<ResearchDeviceAction, DeviceRule>> = {
     // aside, a branch's mode outside the lines, a place's history looked up.
     'houses-auto': false, 'offline-tree': false, 'waiting-file': false, 'waiting-import': false, 'waiting-fix': false,
     'book-aside': false, 'branch-mode': false, 'history-place': false, 'media-send': false,
+    // The history of places (spec 171 O-B, §7): paid work planned and the research's settings only on the computer;
+    // hiding, deleting, restoring and a task's place in the queue go through the bridge (no action of their own).
+    'history-plan': false, 'history-mode': false, 'history-places-self': false,
     // The AI checks of the tree check and the decisions on their findings (spec 091 Q9): only on the computer.
     'health-run': false, 'health-stop': false, 'audit-decide': false,
     devices: false, 'research-tools': false, 'tree-settings': false, 'load-version': false, 'direction-new': false,
@@ -492,8 +527,14 @@ export function deviceActionOfBridgeWrite(method: string, path: string, task = f
     if (p === 'offline') return 'offline-tree';
     if (p.startsWith('offline/')) return 'branch-mode';
     if (p === 'history/place') return 'history-place';
+    if (p === 'history/plan') return 'history-plan';
     if (p === 'history/kinds') return 'history-kinds';
-    if (p === 'experiments') return 'experiment';
+    if (p === 'experiments') {
+        // spec 171 §5: the way of searching and the places' history by itself, each its own setting.
+        if (writeBodyField(body, 'historyMode') !== undefined) return 'history-mode';
+        if (writeBodyField(body, 'historyPlaces') !== undefined) return 'history-places-self';
+        return 'experiment';
+    }
     if (p.startsWith('directions/')) return 'direction';
     // An agent through the bridge (K3.15, `agent.bridge`).
     if (p === 'verify') return 'verify';
@@ -562,13 +603,14 @@ const SHOWCASE_ALLOWS: Readonly<Record<ResearchShowcaseAction, ShowcaseShown>> =
     verify: 'hide', 'verify-bulk': 'hide', 'material-sort': 'hide', 'read-document': 'hide',
     open: 'hide', review: 'hide', research: 'hide', new: 'hide', update: 'hide', sessions: 'hide', story: 'hide',
     'sync-undo': 'hide', setup: 'hide', finish: 'hide', archive: 'hide', seal: 'hide', experiment: 'hide', doctor: 'hide',
-    'history-kinds': 'hide', 'history-align': 'hide', house: 'hide', 'house-story': 'hide', 'health-run': 'hide', 'health-stop': 'hide', 'audit-decide': 'hide',
+    'history-kinds': 'hide', 'history-align': 'hide', house: 'hide', 'house-story': 'hide', 'places-queue': 'hide', 'places-check': 'hide', 'places-unqueue': 'hide', 'agent-task': 'hide', 'agent-task-undo': 'hide', 'agent-task-changes': 'hide', 'conflict-decide': 'off', 'hypothesis-decide': 'off', 'decide-bulk': 'off', 'here-pair': 'hide', 'waiting-check': 'hide', 'conflict-claim': 'off', 'health-run': 'hide', 'health-stop': 'hide', 'audit-decide': 'hide',
     devices: 'hide', 'research-tools': 'hide',
     'tree-settings': 'hide', 'load-version': 'hide',
     'waiting-defer': 'hide', 'queue-next': 'hide', 'branch-options': 'hide', 'merge-here': 'hide', 'research-follow': 'hide',
     'run-finish': 'hide', 'queue-state': 'hide', 'waiting-file': 'hide', 'waiting-import': 'hide', 'waiting-fix': 'hide',
     'houses-read': 'show', 'house-request': 'hide', 'house-confirm': 'hide', 'house-material': 'hide', 'houses-auto': 'hide',
     'book-aside': 'hide', 'branch-mode': 'hide', 'offline-tree': 'hide', 'history-place': 'hide', 'media-send': 'hide',
+    'history-plan': 'hide', 'history-mode': 'hide', 'history-places-self': 'hide',
 };
 
 /** How `action` is drawn in the showcase (an unknown name: hidden). */
@@ -831,6 +873,25 @@ export function workingWithFamilyPersons<T extends { person?: string; family?: s
     });
 }
 
+/** A record of the research by its id, any type ("T0815", "I0031", "A0003"; spec 165 §7 `open&show=`), or null. */
+export function researchShowRef(id: unknown): string | null {
+    return typeof id === 'string' && /^[A-Za-z]\d{1,9}$/.test(id) ? id.toUpperCase() : null;
+}
+
+/** The most characters of a search of the research's files (`open&grep=`) and of a query of `GET /find` (spec 165 §7). */
+export const RESEARCH_QUERY_MAX = 200;
+
+/**
+ * A query for the research (`open&grep=`, `GET /find`): the text trimmed and in NFC, 1–200 characters, no control
+ * characters (the research refuses them); null otherwise.
+ */
+export function researchGrepQuery(q: unknown): string | null {
+    if (typeof q !== 'string') return null;
+    const t = q.normalize('NFC').trim();
+    // eslint-disable-next-line no-control-regex
+    return t && t.length <= RESEARCH_QUERY_MAX && !/[\u0000-\u001f\u007f-\u009f]/.test(t) ? t : null;
+}
+
 /** A task's id in the research ("T0003"), or null. */
 export function researchTaskRef(id: unknown): string | null {
     return typeof id === 'string' && /^T\d{1,7}$/.test(id.trim()) ? id.trim() : null;
@@ -986,6 +1047,16 @@ export interface ResearchLinkParams {
     /** `book` (spec 105): the book of the research ("B0003") and what to do with it (only its folder for now). */
     book?: string;
     bookDo?: 'folder';
+    /**
+     * `open` (spec 165 §7, feature `find`): the terminal shows one record of the research (`strom show <ID>`, any
+     * type's id: "T0815", "I0031") — never with `grep`.
+     */
+    show?: string;
+    /**
+     * `open` (spec 165 §7, feature `find`): the terminal searches the research's files for the query (`strom grep`,
+     * one argument): the search field's text, at most 200 characters, no control characters — never with `show`.
+     */
+    grep?: string;
 }
 
 /** What a `work` link asks (spec 052 §5): automatic work, or only a number of tasks. */
@@ -1133,9 +1204,20 @@ export function researchSchemeUrl(action: ResearchLinkAction, p: ResearchLinkPar
     if (!tree) return null;
     const base = `${researchLinkScheme(scheme)}://${action}?tree=${tree}`;
     switch (action) {
+        case 'open': {
+            // spec 165 §7: a record shown (`show`) or the research's files searched (`grep`), one of them; plain without.
+            if (p.show !== undefined) {
+                const id = researchShowRef(p.show);
+                return id && p.grep === undefined ? `${base}&show=${id}` : null;
+            }
+            if (p.grep !== undefined) {
+                const q = researchGrepQuery(p.grep);
+                return q ? `${base}&grep=${encodeURIComponent(q)}` : null;
+            }
+            return base;
+        }
         case 'send':
         case 'app':
-        case 'open':
         case 'update':
         case 'sessions':
         case 'setup':
@@ -1931,16 +2013,21 @@ export interface ResearchMediaOut {
     mediaDates: boolean;
     /** The people's contact (Person.emails as `1 RESI` / `2 EMAIL`): a research that keeps it (CONTACT_FEATURE). */
     contacts?: boolean;
+    /** The app's lists, saved views and portrait crops (spec 168 U3, src/ged-lists.ts): a research that keeps them (APP_RECORDS_FEATURE). */
+    appRecords?: boolean;
 }
 
-/** A research that has said nothing: the files go as they always went, no contact. */
-export const NO_MEDIA_FEATURES: ResearchMediaOut = { appMedia: false, mediaDates: false, contacts: false };
+/** The research keeps the app's lists of people, saved views and portrait crops (spec 168 U3). */
+export const APP_RECORDS_FEATURE = 'app.records';
+
+/** A research that has said nothing: the files go as they always went, no contact, no app records. */
+export const NO_MEDIA_FEATURES: ResearchMediaOut = { appMedia: false, mediaDates: false, contacts: false, appRecords: false };
 
 /** How a tree's files go to this research, by its `/status.features` (not reached: as ever). */
 export function researchMediaOut(status: { features: readonly string[] | null } | null | undefined): ResearchMediaOut {
     const features = status?.features ?? [];
     return { appMedia: features.includes(MEDIA_APP_FEATURE), mediaDates: features.includes(MATERIAL_LINKS_FEATURE),
-        contacts: features.includes(CONTACT_FEATURE) };
+        contacts: features.includes(CONTACT_FEATURE), appRecords: features.includes(APP_RECORDS_FEATURE) };
 }
 
 /**
@@ -2979,6 +3066,10 @@ export function researchMediaKeys(data: StromData): string[] {
  * Returns a new object; neither input is changed.
  */
 export function carryOverMedia(next: StromData, previous: StromData, base?: ReadonlySet<string> | null): MediaCarryOver {
+    // The research's word on the crops (`_STROM_CROPS Y`, spec 168 U3): it marks a file only once a send
+    // of the app said it carries them (D1), so a file with the mark and not one crop is a research that
+    // keeps none: the last crop taken away elsewhere stays away here.
+    const cropsSaid = !!next.appRecordsIn?.crops;
     let lost = 0;
     let carried = 0;
     /**
@@ -3111,11 +3202,12 @@ export function carryOverMedia(next: StromData, previous: StromData, base?: Read
             carried++;
             changed = true;
         }
-        // The original the portrait was cut from (spec 107): the research
-        // keeps no such link, so it comes along with the portrait it belongs
-        // to while its original is still there.
+        // The original the portrait was cut from (spec 107): a research
+        // that keeps no such link (no `_STROM_CROPS` mark, spec 168 U3) has
+        // it come along with the portrait it belongs to while its original is
+        // still there; one that keeps it says it itself.
         const src = old.photoSource;
-        if (src && old.photo && sameImageSync(out.photo, old.photo) && !cur.photoSource) {
+        if (src && old.photo && sameImageSync(out.photo, old.photo) && !cur.photoSource && !cropsSaid) {
             let carriedSource: PortraitSource | undefined;
             if (src.attachmentId) {
                 const att = oldFiles.find(a => a.id === src.attachmentId);
@@ -3494,7 +3586,20 @@ export interface LiveWaiting {
      * person; it asks whether they came from a family tree (import, merge). Its id `W-S-I…`, its send in `importAsk`.
      * The rest only from a research with `waiting.groups` in its features (see below).
      */
-    kind?: 'story' | 'houseStory' | 'permission' | 'place' | 'branch' | 'hypothesis' | 'aside' | 'import' | WaitingTaskKind;
+    kind?: 'story' | 'houseStory' | 'permission' | 'place' | 'branch' | 'hypothesis' | 'aside' | 'import' | 'conflict' | WaitingTaskKind;
+    /**
+     * 'conflict' (spec 174 U4, a research with `waiting.groups`): an open conflict the person decides, its id the
+     * conflict's ("X0007"), `person` the one it is about (a child's parents: the child; a couple's fact: its first
+     * partner). `conflict` says what the research told of it: decidable by side here (`take`), the fact ("value" for
+     * a fact's value; NAME, SEX, NPFX, NSFX, FAMC, PERSON) and, for a person removed on one side, what each side does
+     * to them. Absent: decided in the research's terminal only.
+     */
+    conflict?: WaitingConflict;
+    /**
+     * 'conflict' of the sources (spec 177 §8, V6: an archive or a research waiting for its agent, as in its terminal):
+     * how many claims it has (`claims`, no `take`). Decided one by one, in the dialog What the research knows.
+     */
+    claims?: number;
     /** 'import': the send it asks about (its input, day, how many people it added, up to 3 of them). */
     importAsk?: WaitingImportAsk;
     /**
@@ -3510,6 +3615,11 @@ export interface LiveWaiting {
      */
     proposal?: string;
     pick?: true;
+    /**
+     * The agent's proposal for a confirmed transcript (`kind: transcript`, `proposal.source`; spec 175 K2.1): the
+     * source (S…) whose decision it waits for, taken at the source in the app, not in a terminal.
+     */
+    proposalSource?: string;
     /**
      * 'branch' (`offLine.branches`): a branch outside the directions grew; the research asks once what to do with it.
      * The branch, its tasks and people (the line it is near is `research`).
@@ -3577,6 +3687,21 @@ export interface LiveWaiting {
     gain?: WaitingGain;
     /** The task can go back to the agent from the app (spec 089; only with `waiting.retry`, only at a task). */
     retry?: WaitingRetry;
+}
+
+/** What a waiting conflict says of itself (`kind: conflict`, spec 174 U4). */
+export interface WaitingConflict {
+    take: true;
+    /** NAME, SEX, NPFX, NSFX, FAMC, PERSON, or "value" (a fact's value). */
+    fact: string;
+    /** PERSON: what each side does to the person. */
+    sides?: { user: 'keep' | 'remove'; research: 'keep' | 'remove' };
+    /** PERSON (spec 175): the person's name as the research shows it (none for a shielded living person), the year born, the send (I…) that deleted them. */
+    name?: string;
+    born?: string;
+    sent?: string;
+    /** The sides as short texts in the research's language (the value; FAMC the parents' names; PERSON "deleted …" / "edited …"). */
+    values?: { user: string; research: string };
 }
 
 /** `/status.features`: a waiting task can go back to the agent from the app (`retry` of its item, `{do: "retry"}`; spec 089). */
@@ -3779,7 +3904,7 @@ export interface WaitingInbox {
 }
 /** Each kind's chip. */
 const KIND_SECTION: Record<string, WaitingSection> = {
-    story: 'decide', permission: 'decide', place: 'decide', branch: 'decide', hypothesis: 'decide', takeover: 'decide', check: 'decide',
+    story: 'decide', permission: 'decide', place: 'decide', branch: 'decide', hypothesis: 'decide', conflict: 'decide', takeover: 'decide', check: 'decide',
     import: 'decide', images: 'images', letter: 'letter', family: 'family', web: 'web', other: 'other',
 };
 
@@ -3948,6 +4073,13 @@ export interface LiveStatus {
          * whether the research has its own value (else the computer's default applies) and that default.
          */
         kinds?: HistoryKind[]; kindsOwn?: boolean; kindsDefault?: HistoryKind[];
+        /**
+         * spec 171 §5 (with `experiments.historyMode`): `auto` — the research searches the regions and places by
+         * itself; `planned` — only what a person planned (`POST /history/plan`).
+         */
+        historyMode?: HistoryMode;
+        /** spec 171 §5 (with `experiments.historyPlaces.on`): the places' own history searched by itself. */
+        historyPlaces?: boolean;
     };
     /** `history.rev` (with `history.events` in `features`): a print of what `GET /history` returns; read it again when it changes. */
     historyRev?: string;
@@ -4135,6 +4267,25 @@ export const HISTORY_PLACE_FEATURE = 'history.place';
 /** `/status.features` (R6, P4): the bridge starts a place's own history itself (no terminal). */
 export const HISTORY_PLACE_DIRECT_FEATURE = 'history.place.direct';
 /**
+ * `/status.features` (spec 171 O5, K3.1): the tasks of history at their regions and places in `GET /history`
+ * (`regions[id].tasks`, `places[key].tasks`, `dropped`, `trees`, `state.mappingTask`) and `queue[].history`.
+ */
+export const HISTORY_TASKS_FEATURE = 'history.tasks';
+/** `/status.features` (spec 171 §4, only with an agent): `POST /history/plan` plans a region's or a place's search. */
+export const HISTORY_PLAN_FEATURE = 'history.plan';
+/** `/status.features` (spec 171 O4): a dropped task of history stays dropped (planned again only by a person, `dropped`). */
+export const HISTORY_DROP_KEEP_FEATURE = 'history.drop.keep';
+/** `/status.features` (spec 171 §2): `POST /history/delete` takes `events` (several), a whole `region` or `place`, and `all` restored. */
+export const HISTORY_DELETE_BULK_FEATURE = 'history.delete.bulk';
+/** `/status.features` (spec 171 §2): `POST /history/hide` takes `events` (several) in the tree or at one place. */
+export const HISTORY_HIDE_BULK_FEATURE = 'history.hide.bulk';
+/** spec 171 §5: how the research searches history — by itself, or only what a person planned. */
+export type HistoryMode = 'auto' | 'planned';
+/** `/status.features` (spec 171 §5): `experiments.historyMode` (`auto` / `planned`) and `POST /experiments {historyMode}`. */
+export const EXPERIMENTS_HISTORY_MODE_FEATURE = 'experiments.historyMode';
+/** `/status.features` (spec 171 §5): `POST /experiments {historyPlaces: true}` turns the places' history on by itself. */
+export const EXPERIMENTS_HISTORY_PLACES_ON_FEATURE = 'experiments.historyPlaces.on';
+/**
  * `/status.features` (spec 035): the kinds of events searched (`experiments.kinds`, `kindsOwn`, `kindsDefault`)
  * and `POST /history/kinds` (taking kinds away at once; adding them is the terminal's `history-kinds` link).
  */
@@ -4193,6 +4344,21 @@ export function houseDeviceAllows(name: HouseFeature): boolean {
 }
 /** `/status.features`: the houses' reads, `/status.houses` and the task kind `house` (`kind=house`, `known=house`). */
 export const HOUSE_FEATURE: HouseFeature = 'house';
+
+/**
+ * `/status.features` (spec 165 §7): `GET /find` (the research's records searched as `strom find --json`) and the
+ * links `open&show=<ID>` / `open&grep=<query>`.
+ */
+export const FIND_FEATURE = 'find';
+
+/**
+ * Whether the search of the tree asks the research too (spec 165 §7): the research says `find` and this is not a
+ * device of the home network (the gateway answers 403 `device.computer-only`: the results carry the full names and
+ * texts of the research, the device's tree protects the living).
+ */
+export function findFeature(features: readonly string[] | null | undefined): boolean {
+    return !!features?.includes(FIND_FEATURE) && !deviceState;
+}
 
 /** The house tasks by their state (`/status.houses.counts`). */
 export interface LiveHouseCounts {
@@ -4845,6 +5011,35 @@ export interface LiveQueueItem {
     heldBy?: QueueHeldBy;
     /** The task's archive with limited access is used by another session now (`archive.holds`, spec 127). */
     archiveHeld?: QueueArchiveHeld;
+    /** A task of history (`history.tasks`, spec 171 O5): its region, its place (with its key), or mapping the places. */
+    history?: HistoryTaskLink;
+    /** The person's own instruction (spec 173, `task.instruction`): its whole text, the materials attached, where given. */
+    instruction?: QueueInstruction;
+}
+
+/** The instruction of a task given in the person's own words (spec 173, `/status.queue[].instruction`). */
+export interface QueueInstruction {
+    text: string;
+    materials: string[];
+    from: 'app' | 'cli';
+    at?: string;
+}
+
+/** Most characters of an instruction (the research's limit, spec 173 V1). */
+export const TASK_INSTRUCTION_MAX = 2000;
+
+/** An instruction as the research says it (`{text, materials, from, at}`), checked; null: none or not valid. */
+export function sanitizeQueueInstruction(v: unknown): QueueInstruction | null {
+    const r = asRecord(v);
+    if (!r || typeof r.text !== 'string') return null;
+    const text = r.text.normalize('NFC').replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '').trim();
+    if (!text) return null;
+    // Longer than the research keeps: cut without tearing an emoji apart (its first half alone is U+FFFD).
+    const cut = clipText(text, TASK_INSTRUCTION_MAX);
+    const materials = Array.isArray(r.materials)
+        ? [...new Set(r.materials.filter((m): m is string => typeof m === 'string' && /^I\d{1,9}$/.test(m)))].slice(0, 100) : [];
+    const at = typeof r.at === 'string' && r.at.length <= 40 && !Number.isNaN(Date.parse(r.at)) ? r.at : null;
+    return { text: cut, materials, from: r.from === 'cli' ? 'cli' : 'app', ...(at ? { at } : {}) };
 }
 
 /** The kinds of a queued task the research names. */
@@ -5283,8 +5478,14 @@ export const WORK_LINK_FEATURE = 'work.link';
  * queue to one kind and `/status.queueCounts.kind` counts them (spec 065 K7.4).
  */
 export const QUEUE_KIND_FEATURE = 'queue.kind';
+/**
+ * `/status.features` (spec 173): a task with the person's own instruction (`POST /tasks`, `GET /tasks…`, the task
+ * kind `instruction`, `tasks` of `GET /material`); `task.undo` its changes undone as a whole (`…/undo`).
+ */
+export const TASK_INSTRUCTION_FEATURE = 'task.instruction';
+export const TASK_UNDO_FEATURE = 'task.undo';
 /** The kinds of work a queued task is, in the order their chips stand (`queue.kind`). */
-export const QUEUE_TASK_KINDS = ['verify', 'records', 'census', 'material', 'places', 'enrich', 'request', 'story', 'history', 'house', 'other'] as const;
+export const QUEUE_TASK_KINDS = ['verify', 'instruction', 'records', 'census', 'material', 'places', 'enrich', 'request', 'story', 'history', 'house', 'other'] as const;
 export type QueueTaskKind = typeof QUEUE_TASK_KINDS[number];
 /** A task's kind as the research says it: one known here, any other word `other` (a newer research), else null. */
 export function queueTaskKindOf(v: unknown): QueueTaskKind | null {
@@ -5853,16 +6054,20 @@ export function sanitizeWaiting(value: unknown, groups = false, branches = false
         const branch = branches && r.kind === 'branch' ? researchBranchRef(r.branch) : null;
         // A hypothesis to decide (spec 074, V13): it names the hypothesis by its id; without a valid one it is "other".
         const hypo = groups && !story && !host && r.kind === 'hypothesis' ? researchHypothesisRef(r.id) : null;
-        const kind: LiveWaiting['kind'] = story ? 'story' : houseStory ? 'houseStory' : host ? 'permission' : placeQ ? 'place' : branch ? 'branch' : hypo ? 'hypothesis' : task ?? undefined;
-        const personIds = !story && !houseStory && !host && !placeQ && !branch && !hypo ? waitingPersonIds(Array.isArray(r.persons) ? r.persons : r.personIds) : null;
+        // A conflict to decide (spec 174 U4): it names the conflict by its id; without a valid one it is "other".
+        const conflict = groups && !story && !host && r.kind === 'conflict' ? researchConflictRef(r.id) : null;
+        const kind: LiveWaiting['kind'] = story ? 'story' : houseStory ? 'houseStory' : host ? 'permission' : placeQ ? 'place' : branch ? 'branch' : hypo ? 'hypothesis'
+            : conflict ? 'conflict' : task ?? undefined;
+        const personIds = !story && !houseStory && !host && !placeQ && !branch && !hypo && !conflict ? waitingPersonIds(Array.isArray(r.persons) ? r.persons : r.personIds) : null;
         out.push({
             id: host ? `permission:${host}` : cleanText(r.id, 40), what, on: cleanText(r.on, MAX_WAITING_ON), at: cleanText(r.at ?? r.since, 40),
             ...(person ? { person } : {}), ...(research ? { research } : {}), ...(personIds ? { personIds } : {}),
             ...(story ? { kind: 'story' as const } : {}), ...(partner && partner !== person ? { partner } : {}),
             ...(houseStory ? { kind: 'houseStory' as const, house: houseStory } : {}),
             ...(host ? { kind: 'permission' as const, host } : {}),
-            ...(task && !placeQ && !branch && !hypo ? { kind: task } : {}),
+            ...(task && !placeQ && !branch && !hypo && !conflict ? { kind: task } : {}),
             ...(hypo ? { kind: 'hypothesis' as const, ...waitingHypothesisFields(r) } : {}),
+            ...(conflict ? { kind: 'conflict' as const, ...waitingConflictFields(r) } : {}),
             ...(placeQ ?? {}),
             ...(branch ? { kind: 'branch' as const, branch, tasks: asCount(r.tasks) ?? 0, persons: asCount(r.persons ?? r.newPersons) ?? 0 } : {}),
             ...(groups ? waitingGroupFields(r, kind) : {}),
@@ -5870,9 +6075,17 @@ export function sanitizeWaiting(value: unknown, groups = false, branches = false
             ...(audit ? waitingAuditField(r) : {}),
             ...(gain ? waitingGainField(r) : {}),
             ...(retry ? waitingRetryField(r) : {}),
+            ...(r.kind === 'transcript' ? waitingProposalSource(r) : {}),
         });
     }
     return out;
+}
+
+/** A transcript proposal's source (S…) of a waiting item (spec 175 K2.1); nothing when it names none. */
+function waitingProposalSource(r: Record<string, unknown>): { proposalSource?: string } {
+    const p = r.proposal;
+    const source = p && typeof p === 'object' && !Array.isArray(p) ? (p as Record<string, unknown>).source : undefined;
+    return typeof source === 'string' && /^S\d{1,9}$/.test(source) ? { proposalSource: source } : {};
 }
 
 /** A research's id of an import question ("W-S-I0042"). */
@@ -5953,6 +6166,38 @@ function waitingHypothesisFields(r: Record<string, unknown>): Partial<LiveWaitin
     return out;
 }
 
+const WAITING_CONFLICT_FACTS: readonly string[] = ['value', 'NAME', 'SEX', 'NPFX', 'NSFX', 'FAMC', 'PERSON'];
+const sideEffectOf = (v: unknown): 'keep' | 'remove' | null => v === 'keep' || v === 'remove' ? v : null;
+
+/**
+ * A conflict item's own fields (spec 174 U4): decidable by side (`take: true`) with a fact the app knows; for PERSON
+ * the sides' effects, only when one keeps and the other removes. Anything else: none (decided in the terminal).
+ */
+export function waitingConflictFields(r: Record<string, unknown>): Partial<LiveWaiting> {
+    // A conflict of the sources (spec 177 V6): its number of claims, never a side to take.
+    if (r.take !== true && typeof r.claims === 'number' && Number.isInteger(r.claims) && r.claims >= 2 && r.claims <= 99) return { claims: r.claims };
+    if (r.take !== true || typeof r.fact !== 'string' || !WAITING_CONFLICT_FACTS.includes(r.fact)) return {};
+    const s = asRecord(r.sides);
+    const user = sideEffectOf(s?.user);
+    const research = sideEffectOf(s?.research);
+    const sides = r.fact === 'PERSON' && user && research && user !== research ? { user, research } : null;
+    // A person removed on one side is told only with what each side does to them.
+    if (r.fact === 'PERSON' && !sides) return {};
+    const person = r.fact === 'PERSON' ? waitingConflictPerson(r) : {};
+    const v = asRecord(r.values);
+    const vu = cleanText(v?.user, 200);
+    const vr = cleanText(v?.research, 200);
+    return { conflict: { take: true, fact: r.fact, ...(sides ? { sides } : {}), ...person, ...(vu && vr ? { values: { user: vu, research: vr } } : {}) } };
+}
+
+/** A PERSON conflict's person as the research says them (spec 175): name, year born, the deleting send. */
+function waitingConflictPerson(r: Record<string, unknown>): Pick<WaitingConflict, 'name' | 'born' | 'sent'> {
+    const name = cleanText(r.name, 120);
+    const born = typeof r.born === 'string' || typeof r.born === 'number' ? String(r.born).trim().match(/^\d{3,4}$/)?.[0] : undefined;
+    const sent = typeof r.sent === 'string' && /^I\d{1,9}$/.test(r.sent) ? r.sent : undefined;
+    return { ...(name ? { name } : {}), ...(born ? { born } : {}), ...(sent ? { sent } : {}) };
+}
+
 /** Most queue items taken from the status. */
 const MAX_QUEUE = 20;
 
@@ -5993,13 +6238,18 @@ export function sanitizeQueue(value: unknown, offLine = false, branches = false,
         // Who holds it, or the archive it waits for (spec 127): only from a research that says them, never both.
         const heldBy = holds.task ? sanitizeHeldBy(r.heldBy) : null;
         const archiveHeld = !heldBy && holds.archive ? sanitizeArchiveHeld(r.archiveHeld) : null;
+        // What a task of history is about (spec 171 O5): only a valid region, place or the mapping.
+        const history = parseHistoryTaskLink(r.history);
+        // The person's own instruction (spec 173): its whole text as the research keeps it.
+        const instruction = sanitizeQueueInstruction(r.instruction);
         if (state) out.push({
             id, text, state, ...(person ? { person } : {}), ...(research ? { research } : {}),
             ...(off ? { offLine: off } : {}), ...(helps ? { helps } : {}),
             ...(branch ? { branch } : {}), ...(own ? { own } : {}), ...(why ? { why } : {}), ...(pos ? { pos } : {}),
             ...(kind ? { kind } : {}), ...(taskKind ? { taskKind } : {}), ...(house ? { house } : {}), ...(book ? { book } : {}), ...(sameBook ? { sameBook } : {}),
             ...(run ? { run } : {}),
-            ...(heldBy ? { heldBy } : {}), ...(archiveHeld ? { archiveHeld } : {}),
+            ...(heldBy ? { heldBy } : {}), ...(archiveHeld ? { archiveHeld } : {}), ...(history ? { history } : {}),
+            ...(instruction ? { instruction } : {}),
         });
     }
     return out;
@@ -6571,6 +6821,10 @@ function experimentsSaid(r: Record<string, unknown>, features: string[] | null):
             history: ex.history,
             ...(split && typeof ex.regions === 'boolean' && typeof ex.places === 'boolean' ? { regions: ex.regions, places: ex.places } : {}),
             ...(features?.includes(HISTORY_KINDS_FEATURE) ? kindsSaid(ex) : {}),
+            ...(features?.includes(EXPERIMENTS_HISTORY_MODE_FEATURE) && (ex.historyMode === 'auto' || ex.historyMode === 'planned')
+                ? { historyMode: ex.historyMode } : {}),
+            ...(features?.includes(EXPERIMENTS_HISTORY_PLACES_ON_FEATURE) && typeof ex.historyPlaces === 'boolean'
+                ? { historyPlaces: ex.historyPlaces } : {}),
         } } : {}),
         ...(rev ? { historyRev: rev } : {}),
         ...(pace === 'sometimes' || pace === 'rare' || pace === 'idle' ? { historyPace: pace } : {}),

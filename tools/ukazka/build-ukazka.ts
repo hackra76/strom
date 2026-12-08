@@ -32,7 +32,7 @@ import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { SAMPLE_AS_OF, SAMPLE_LANGS, sampleExportId, sampleTreeId, type SampleLang } from "./sample.ts";
-import { checkThenPack } from "./sample-clock.ts";
+import { checkThenPack, recentAtMoment } from "./sample-clock.ts";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..", "..");
@@ -120,8 +120,10 @@ function homeAsTilde<T>(v: T, home: string): T {
 }
 
 /** The status as the published file carries it. */
-function cleanStatus(status: J): J {
+function cleanStatus(status: J, asOf: string): J {
   const s: J = without(status, NO_KEYS);
+  // the day's summary at the moment, not a fraction of a second after it (the bridge's clock runs on)
+  if ("recent" in s) s.recent = recentAtMoment(s.recent, asOf);
   for (const k of STATUS_DROP) delete s[k];
   for (const k of STATUS_NULL) if (k in s) s[k] = null;
   s.working = [];
@@ -304,6 +306,10 @@ async function build(lang: SampleLang): Promise<void> {
   const port = new URL(base).port;
   let status: J, log: J, material: J, queue: J, ged: string;
   try {
+    // the tree with its images in it, as the app imports it (src/research-link.ts: tree.ged, media=app; no images=ref).
+    // Asked first: the bridge's clock runs on from the sample's moment (STROM_SAMPLE_CLOCK) and the export writes its
+    // time into the file (_STROM_ASOF); asked after the queue's pages on a busy computer it said 09:00:01 (1204).
+    ged = (await ask(`${base}/tree.ged?media=app`, "text")) as string;
     status = (await ask(`${base}/status`, "json")) as J;
     log = (await ask(`${base}/log`, "json")) as J;
     material = (await ask(`${base}/material`, "json")) as J;
@@ -318,8 +324,6 @@ async function build(lang: SampleLang): Promise<void> {
     queue = { ...first, items, from: 0 };
     delete queue.next;
     if (typeof first.total === "number" && items.length !== first.total) throw new Error(`queue: ${items.length} items of ${first.total}`);
-    // the tree with its images in it, as the app imports it (src/research-link.ts: tree.ged, media=app; no images=ref)
-    ged = (await ask(`${base}/tree.ged?media=app`, "text")) as string;
   } finally {
     strom("live", "stop");
   }
@@ -333,7 +337,7 @@ async function build(lang: SampleLang): Promise<void> {
   // the folders a waiting task names (the shared inbox's: waiting[].inbox.dir) as in the person's home, not the build's
   const research = homeAsTilde({
     id: treeId,
-    status: cleanStatus(status),
+    status: cleanStatus(status, meta.asOf),
     log: without(log, NO_KEYS),
     material: without(material, NO_KEYS),
     queue: without(queue, NO_KEYS),

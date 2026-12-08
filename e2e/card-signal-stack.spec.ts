@@ -82,6 +82,17 @@ async function moveStackTo(page: Page, stack: Locator, x: number, y: number): Pr
     }, { dx: x - (b.x + b.width / 2), dy: y - (b.y + b.height / 2) });
 }
 
+/**
+ * The pointer on the stack and the card's hover growth (3 %) ended: the menu is placed against the stack's final box, so a
+ * stack measured after the click is where the menu was placed from (on CI's slower runners the growth could still run while
+ * the click placed the menu, the stack a fraction of a px elsewhere after it).
+ */
+async function hoverSettled(stack: Locator): Promise<void> {
+    await stack.hover();
+    await stack.evaluate(() => Promise.all(document.getAnimations()
+        .filter(a => a.effect?.getComputedTiming().endTime !== Infinity).map(a => a.finished.catch(() => undefined))));
+}
+
 /** Record calls of a UI method (it still runs). */
 async function spyOn(page: Page, method: string): Promise<void> {
     await page.evaluate((m) => {
@@ -297,6 +308,7 @@ test.describe('the stack of badges: what to open', () => {
         const vh = 900;
 
         await moveStackTo(page, stack, vw - 120, 300);
+        await hoverSettled(stack);
         await stack.click();
         let sb = (await stack.boundingBox())!;
         let mb = await boxOf(menu);
@@ -307,6 +319,7 @@ test.describe('the stack of badges: what to open', () => {
         await page.keyboard.press('Escape');
 
         await moveStackTo(page, stack, 500, vh - 60);
+        await hoverSettled(stack);
         await stack.click();
         sb = (await stack.boundingBox())!;
         mb = await boxOf(menu);
@@ -341,10 +354,11 @@ test.describe('the stack of badges by touch', () => {
         await expect(items).toHaveCount(2);
         await expect(items.nth(0)).toHaveAttribute('data-action', 'signal-waiting-list');
         await expect(items.nth(0).locator('.menu-act-text')).toHaveText('Waiting · 1 ›Uložte snímek oddací matriky');
-        await page.waitForTimeout(300);
+        // Slid up: `active` comes a frame after the open. Not a fixed wait: on the fixed clock a frame waits for the
+        // clock's own timer, on a Mac's headless Chromium (coarse timers) up to a second (the sheet still below).
+        await expect(page.locator('.bottom-sheet-overlay')).toHaveClass(/\bactive\b/);
         for (const h of await items.evaluateAll(els => els.map(e => e.getBoundingClientRect().height))) expect(h).toBeGreaterThanOrEqual(47.5);
-        const box = (await sheet.boundingBox())!;
-        expect(box.y + box.height).toBeCloseTo(844, 0);
+        await expect.poll(async () => { const box = (await sheet.boundingBox())!; return Math.round(box.y + box.height); }).toBe(844);
         expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
         // A tap on the darkened tree: the sheet goes, nothing else opens.
         await page.locator('.bottom-sheet-overlay').click({ position: { x: 20, y: 20 } });

@@ -55,7 +55,7 @@ import type { HousePageSectionKey } from '../house-page.js';
 import { collectHouses, houseTitle } from '../houses.js';
 import type { HouseId } from '../types.js';
 import { houseGroupIds } from '../houses-view.js';
-import { isLivingPerson, inferBirthUpperBounds } from '../privacy.js';
+import { isLivingPerson, inferBirthUpperBounds, type PrivacyMode } from '../privacy.js';
 import * as CrossTree from '../cross-tree.js';
 import { AuditLogManager } from '../audit-log.js';
 import { uiModule } from './module.js';
@@ -869,7 +869,7 @@ export const healthErrorsMethods = uiModule({
      * window counts (an import's report: about its people), all of them, by
      * severity and group, as plain text (tree-health-file.ts).
      */
-    healthErrorsFileHtml(result: TreeValidationResult, treeData: StromData, treeId: string): string {
+    healthErrorsFileHtml(result: TreeValidationResult, treeData: StromData, treeId: string, privacy?: PrivacyMode): string {
         const personIds = view && view.treeId === treeId ? view.personIds : null;
         const shown = this.healthErrorsShown(result, treeData, treeId, personIds);
         const plain = (html: string): string => {
@@ -891,6 +891,7 @@ export const healthErrorsMethods = uiModule({
             issues: shown.issues,
             data: treeData,
             dismissed: (treeData.qualityDismissed ?? []).length,
+            ...(privacy ? { privacy } : {}),
             extra: issue => {
                 const x = this.validationRowExtra(issue, treeId, treeData);
                 if (!x) return null;
@@ -1008,6 +1009,8 @@ export const healthErrorsMethods = uiModule({
             </button>`;
         if (open) {
             const sends = this.qualitySendsToResearch(treeId);
+            const houseRid = sends ? TreeManager.getTreeMetadata(treeId as TreeId)?.research?.id : undefined;
+            const house = !!houseRid && this.qualityTakesHouseMarks(houseRid);
             const newest = [...list].sort((a, b) => (b.at ?? '').localeCompare(a.at ?? ''));
             html += '<div class="vq-dismissed-list">';
             for (const d of newest) {
@@ -1015,7 +1018,7 @@ export const healthErrorsMethods = uiModule({
                 const meta = d.by === 'research' ? s.markedInResearch : s.dismissedOn(formatFlexDate((d.at ?? '').slice(0, 10)));
                 let state = '';
                 if (sends && d.by !== 'research') {
-                    const sync = d.sync ?? (dismissBody(d, treeData.persons) ? 'queued' : 'app');
+                    const sync = d.sync ?? (dismissBody(d, treeData.persons, false, house) ? 'queued' : 'app');
                     const text = sync === 'sent' ? s.sentToResearch : sync === 'queued' ? s.waitingForResearch : s.appOnly;
                     state = `<span class="vq-sync vq-sync--${sync}">${esc(text)}</span>`;
                 }

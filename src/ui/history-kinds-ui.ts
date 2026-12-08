@@ -312,7 +312,8 @@ export const historyKindsMethods = uiModule({
 
         // Below the notes: the origins' sentences, then the kinds.
         let html = '';
-        if (!up) html += `<div class="history-kinds-down ${ADDED}">${esc(h.storiesBridgeDown)}</div>`;
+        // Spec 172 §6: the mark "Research off" says it (the switches greyed); today's sentence only where it has nothing to say.
+        if (!up) html += `<div class="history-kinds-down ${ADDED}">${this.historyOffMarkHtml(h.manageOffWhy, h.storiesBridgeDown)}</div>`;
         const originNotes: string[] = [];
         for (const o of ['regions', 'places'] as const) {
             const name = o === 'regions' ? h.switchRegions : h.switchPlaces;
@@ -508,7 +509,7 @@ export const historyKindsMethods = uiModule({
         if (manageOpen && align) this.historyAlignBadgeLoad(rid, status);
         const pv = previews.get(rid)?.preview;
         const n = pv ? alignHideCount(pv) : 0;
-        let html = '<div class="hm-kinds" id="hm-kinds"><div class="hm-kinds-head">'
+        let html = '<div class="hm-kinds hm-set-kinds" id="hm-kinds"><div class="hm-kinds-head">'
             + `<button type="button" class="hm-kinds-toggle" data-hm="kindsToggle" aria-expanded="${manageOpen}" aria-controls="hm-kinds-body">`
             + `<span class="hm-kinds-title">${esc(h.manageKindsTitle)}</span><span class="hm-kinds-chev" aria-hidden="true">▾</span>`
             + `<span class="hm-kinds-sum">${esc(sum)}</span></button>`

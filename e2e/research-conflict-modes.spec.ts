@@ -3,7 +3,7 @@ import { openApp, card, mergeCreateNewTree } from './helpers.js';
 import { NEW_HEAD, links, dropFile } from './research-bridge.js';
 import {
     ARCHIVE_ACCEPTS, KEEP_200, TAKE_200, Reply, conflictOf, setupConflict, openKnows, openEdit, editJosef, janBirth, cardOf, side, tag, panel, choice,
-    activeId, pageBoxes, partBoxes,
+    activeId, pageBoxes, partBoxes, decideSide, decidePanel,
 } from './research-conflict.js';
 
 /**
@@ -28,7 +28,7 @@ test.describe('a decision is no change of the tree', () => {
         expect(undoBefore).toBe(true);
         await openKnows(page);
         decide.replies.push({ status: 200, body: { decided: 'X0007', take: 'user', head: NEW_HEAD }, then: { head: NEW_HEAD, janState: 'decided' } });
-        await side(page, 'user').locator('.prc-choice').click();
+        await decideSide(page, 'user');
         await expect(cardOf(page)).toHaveAttribute('data-state', 'kept');
         await page.locator('#person-research-close').click();
         await page.keyboard.press('ControlOrMeta+z');
@@ -55,12 +55,12 @@ test.describe('an archive: the choices, no agent', () => {
         await expect(c.locator('.prc-links [data-do="decide"]')).toBeVisible();
         await expect(c.locator('[data-do="agent"], .research-ai-badge')).toHaveCount(0);
         decide.replies.push(KEEP_200);
-        await side(page, 'user').locator('.prc-choice').click();
+        await decideSide(page, 'user');
         await expect(c).toHaveAttribute('data-state', 'kept');
-        expect(decide.asks).toEqual([{ id: 'X0007', body: { do: 'decide', take: 'user' } }]);
+        expect(decide.asks).toEqual([{ id: 'X0007', body: { take: 'user' } }]);
     });
 
-    test('by a link (no conflict.decide): the choices are links, no agent anywhere', async ({ page }) => {
+    test('by a link (an older research, no decide.here): the choices are links, no agent anywhere', async ({ page }) => {
         await setupConflict(page, { opened: { archive: true }, accepts: ARCHIVE_ACCEPTS, features: [] });
         await openKnows(page);
         const c = cardOf(page);
@@ -88,7 +88,7 @@ test.describe('an archive: the choices, no agent', () => {
 test.describe('the phone\'s sheet in every mode', () => {
     test.use({ locale: 'en-US' });
 
-    test('by a link (360 px, no conflict.decide): Keep and Take 44 px across the width, the note under them; a choice opens the research taking its side', async ({ page }) => {
+    test('by a link (360 px, an older research, no decide.here): Keep and Take 44 px across the width, the note under them; a choice opens the research taking its side', async ({ page }) => {
         await page.setViewportSize({ width: 360, height: 740 });
         const { decide } = await setupConflict(page, { features: [] });
         await openEdit(page);
@@ -108,7 +108,7 @@ test.describe('the phone\'s sheet in every mode', () => {
             expect(b.width).toBeGreaterThan(row.width - 30);
         }
         expect(note.y).toBeGreaterThan(take.y + take.height - 1);
-        await choice(page, 'user').click();
+        await decidePanel(page, 'user');
         expect(await links(page)).toEqual([expect.stringMatching(/^strom-research:\/\/conflict\?.*id=X0007&do=decide&take=user$/)]);
         expect(decide.asks).toHaveLength(0);
     });
@@ -264,12 +264,12 @@ test.describe('the panel for the name, the sex and the titles', () => {
         await expect(p.locator('.prc-panel-row[data-side="user"] .prc-panel-value')).toHaveText('Jan Fíšek');
         await expect(p.locator('.prc-panel-row[data-side="research"] .prc-panel-value')).toHaveText('Johann Fischek');
         decide.replies.push(reply('X0011', 'user', { head: NEW_HEAD, noBirthConflict: true, janConflicts: conflictOf('X0011', 'NAME', 'Johann Fischek', 'Jan Fíšek', undefined, 'decided') }));
-        await choice(page, 'user').click();
+        await decidePanel(page, 'user');
         await expect(p).toHaveCount(0);
         await expect(t).toHaveCount(0);
         expect(await activeId(page)).toBe('input-firstname');
         await expect(page.locator('#input-firstname')).toHaveValue('Jan');
-        expect(decide.asks).toEqual([{ id: 'X0011', body: { do: 'decide', take: 'user' } }]);
+        expect(decide.asks).toEqual([{ id: 'X0011', body: { take: 'user' } }]);
     });
 
     test('the sex: "conflict ›" at the gender segment, the values by their machine value; Take loads the research\'s and the segment follows', async ({ page }) => {
@@ -284,13 +284,13 @@ test.describe('the panel for the name, the sex and the titles', () => {
         await expect(p.locator('.prc-panel-row[data-side="user"] .prc-panel-value')).toHaveText('Male');
         await expect(p.locator('.prc-panel-row[data-side="research"] .prc-panel-value')).toHaveText('Female');
         decide.replies.push(reply('X0012', 'research', { head: NEW_HEAD, noBirthConflict: true, janSex: 'F', janConflicts: sex('decided') }));
-        await choice(page, 'research').click();
+        await decidePanel(page, 'research');
         await expect.poll(() => page.evaluate(() => window.Strom.DataManager.getAllPersons().find(p => p.firstName === 'Jan')!.gender)).toBe('female');
         await expect(p).toHaveCount(0);
         await expect(t).toHaveCount(0);
         await expect(page.locator('#gender-segment .segment-btn.active')).toHaveAttribute('data-gender', 'female');
         expect(await page.evaluate(() => window.Strom.UI.hasPersonModalChanges())).toBe(false);
-        expect(decide.asks).toEqual([{ id: 'X0012', body: { do: 'decide', take: 'research' } }]);
+        expect(decide.asks).toEqual([{ id: 'X0012', body: { take: 'research' } }]);
         await expect(page.locator('.toast')).toHaveText('Conflict decided: Female');
     });
 
@@ -312,11 +312,11 @@ test.describe('the panel for the name, the sex and the titles', () => {
         await expect(panel(page).locator('.prc-panel-title')).toHaveText('Conflict · Title before name');
         await expect(panel(page).locator('.prc-panel-row[data-side="research"] .prc-panel-value')).toHaveText('MUDr.');
         decide.replies.push(reply('X0013', 'user'));
-        await choice(page, 'user').click();
+        await decidePanel(page, 'user');
         await expect(panel(page)).toHaveCount(0);
         await expect(before).toHaveCount(0);
         await expect(after).toHaveCount(1);
-        expect(decide.asks).toEqual([{ id: 'X0013', body: { do: 'decide', take: 'user' } }]);
+        expect(decide.asks).toEqual([{ id: 'X0013', body: { take: 'user' } }]);
     });
 });
 
@@ -329,7 +329,7 @@ test.describe('the bridge\'s answers from the panel', () => {
         await tag(page).click();
         decide.replies.push({ status: 409, body: { error: 'decided', code: 'conflict.decided', resolution: '3 FEB 1865 (S0001)', take: 'research' },
             then: { head: NEW_HEAD, janBirth: '3 FEB 1865', janState: 'decided', janDecision: '3 FEB 1865 (S0001)' } });
-        await choice(page, 'user').click();
+        await decidePanel(page, 'user');
         await expect(panel(page)).toHaveCount(0);
         await expect(tag(page)).toHaveCount(0);
         // The message (the load of its version runs beside it in its progress toast).
@@ -346,7 +346,7 @@ test.describe('the bridge\'s answers from the panel', () => {
         await openEdit(page);
         await tag(page).click();
         decide.replies.push({ status: 409, body: { error: 'decided', code: 'conflict.decided', resolution: '1865', take: 'user' }, then: { head: NEW_HEAD, janState: 'decided' } });
-        await choice(page, 'research').click();
+        await decidePanel(page, 'research');
         await expect(panel(page)).toHaveCount(0);
         await expect(tag(page)).toHaveCount(0);
         await expect(page.locator('.toast')).toHaveText(/^Already decided in the research: 1865(Undo)?$/);
@@ -361,7 +361,7 @@ test.describe('the bridge\'s answers from the panel', () => {
         await openEdit(page);
         await tag(page).click();
         decide.replies.push({ status: 404, body: { error: 'none', code: 'conflict.none' } });
-        await choice(page, 'user').click();
+        await decidePanel(page, 'user');
         await expect(panel(page)).toHaveCount(0);
         await expect(tag(page)).toHaveCount(0);
         await expect(card(page, 'Jan').locator('.card-signal')).toHaveCount(0);
@@ -376,7 +376,7 @@ test.describe('the bridge\'s answers from the panel', () => {
         await tag(page).click();
         await expect(panel(page).locator('#prc-panel-note-research')).toHaveText("The value here changes to the research's. The research has 1 more change; they will be shown for loading.");
         decide.replies.push(TAKE_200({ janBirth: '3 FEB 1865', janDeath: '1933' }));
-        await choice(page, 'research').click();
+        await decidePanel(page, 'research');
         const dialog = page.locator('#research-load-modal');
         await expect(dialog).toBeVisible();
         await expect(dialog.locator('.research-load-backup')).toHaveText('Later: 1865 stays here for now.');

@@ -22,10 +22,11 @@ import { MAP_HOUSE_BUBBLE } from './map-houses-ui.js';
 import { TreeRenderer } from '../renderer.js';
 import { SettingsManager } from '../settings.js';
 import { strings, getCurrentLanguage } from '../strings.js';
-import { placeOriginBadge, type PlaceIdentity } from '../place-identity.js';
+import { isConfirmedLocation, placeStateBadge, type PlaceIdentity } from '../place-identity.js';
 import { checkFindingText, placeFormerLine, placeLocationLabel } from '../places-dialog.js';
-import { mapBarState, mapBubbleResearch, type MapBarAction } from '../place-actions.js';
-import { researchBridgeAgentLabel } from './research-open-mark.js';
+import { mapBarState, mapBubbleResearch, mapPlacesToFind, type MapBarAction } from '../place-actions.js';
+import type { PlacesResearchAccess } from '../places-bridge.js';
+import { researchBridgeActionLabel } from './research-open-mark.js';
 import { placeGeoHash } from '../place-records.js';
 import { PersonId, PlaceGeo } from '../types.js';
 import {
@@ -39,14 +40,14 @@ import { PERSON_CHOSEN_EVENT } from '../windows/window-selection.js';
 import { KIND_MARK, houseMatches, kindMarks } from '../map-bubble.js';
 import { MQ_MOBILE, MQ_PHONE_BAR } from '../breakpoints.js';
 import { collectDatedPlacePoints, DatedPlaceHarvest, datedRowCount } from '../map-time.js';
-import { yearOf } from '../dates.js';
+import { shownYear, yearOf } from '../dates.js';
 import { pickMapLabels, type LabelBox } from '../map-labels.js';
 import { mapSpellingPlaces } from '../place-groups.js';
 import {
     fitBounds, panCenter, pinchZoomStep, pointInViewport, tileUrl, tilesForViewport, zoomAround,
     TILE_ATTRIBUTION, TILE_ATTRIBUTION_URL,
 } from '../map.js';
-import { GEOCODER_NAME, GEOCODE_TIMEOUT_MS, geocodePlaces, placesCentroid, type GeocodeFailure } from '../geocode.js';
+import { GEOCODE_TIMEOUT_MS, geocodePlaces, placesCentroid, type GeocodeFailure } from '../geocode.js';
 import { serviceFailText } from './busy.js';
 import { uiModule } from './module.js';
 import { loadMapTile, mapTilesBlocked, mapTilesFailedIn, onMapTilesChange, releaseMapTile, retryMapTiles, tilesFailedNote } from './map-tiles.js';
@@ -58,6 +59,12 @@ import { scopePersonIds as mapScopePersonIds, type ViewScope as MapScope } from 
 import { getSelection, selectionIds, selectionText } from './view-selection-ui.js';
 import { PLACES_OPEN_ACTION, satResearchForward, type PlacesOpenArgs } from '../windows/window-sat-research.js';
 import { guardEdit } from './browse-mode-ui.js';
+import { onResearchCameUp } from './research-came-up.js';
+
+// Spec 172 §5: switched on from a mark, the open map's bar, notices and bubble take in the research's steps in place.
+onResearchCameUp(function () {
+    this.refreshMapPlaceStates();
+});
 /** A place that has coordinates and therefore something to draw. */
 export interface MappedPlace {
     key: string;
@@ -116,8 +123,6 @@ function markMapTimeTipSeen(): void {
 /** The map listens once for the tile server's refusal (its note), for every map canvas. */
 let mapTilesBound = false;
 
-/** Per tree: the places the map's own lookup asked for and did not find (this page's life). */
-const geocodeMissed = new Map<string, Set<string>>();
 /** A lookup run stopped by a request without an answer (§10.3), by tree: the bar says why, with Try again. */
 const geocodeFailed = new Map<string, GeocodeFailure>();
 /** How old the research's places may be when the map opens before it reads them again. */
@@ -466,12 +471,12 @@ export const mapMethods = uiModule({
             <button type="button" class="map-kind map-kind-houses sel-opt" data-sel-form="chip" data-layer="houses" aria-pressed="false" hidden>
                 <span class="map-kind-check" aria-hidden="true">✓</span>
                 <span class="map-kind-label">${this.escapeHtml(H.mapLayer)}</span>
-            </button>`;
+            </button>${this.mapHousesBadgeHtml('map-kind-houses-badge')}`;
         const housesRow = `
             <button type="button" class="map-kinds-row map-kinds-houses" role="switch" data-layer="houses" aria-checked="false" hidden>
                 <span class="map-kinds-box" aria-hidden="true">✓</span>
                 <span class="map-kinds-text"><span class="map-kinds-name">${this.escapeHtml(H.mapLayer)}</span></span>
-            </button>`;
+            </button>${this.mapHousesBadgeHtml('map-kinds-houses-badge')}`;
         return `
             <div class="map-kinds" role="group" aria-label="${this.escapeHtml(m.kindsAria)}">${chips}${housesChip}</div>
             <div class="map-kinds-wrap">
@@ -524,11 +529,21 @@ export const mapMethods = uiModule({
         this.renderMapHousesSwitch(root);
     },
 
+    /**
+     * The mark "Research off" beside the Family houses layer (spec 172 §4): its points and states come from the
+     * research; shown with the layer's chip (or the phone menu's row), never on the map or in a bubble.
+     */
+    mapHousesBadgeHtml(cls: string): string {
+        const slot = this.researchLiveBadgeSlotHtml(DataManager.getCurrentTreeId() ?? '', strings.houses.mapLayerOffWhy, { inline: true });
+        return `<span class="map-houses-badge ${cls}" hidden>${slot}</span>`;
+    },
+
     /** The Family houses switch (spec 030 §9): shown with a house point, greyed in Migration over time. */
     renderMapHousesSwitch(root: ParentNode): void {
         const sw = this.mapHousesSwitch();
         const off = this.mapTimeOn;
         const why = strings.houses.mapMigOff;
+        root.querySelectorAll<HTMLElement>('.map-houses-badge').forEach(el => { el.hidden = !sw.shown; });
         root.querySelectorAll<HTMLElement>('.map-kind-houses, .map-kinds-houses, .map-kind-houses-sep').forEach(el => {
             el.hidden = !sw.shown;
             if (el.classList.contains('map-kind-houses-sep')) return;
@@ -773,20 +788,22 @@ export const mapMethods = uiModule({
 
         // The Places button stays even when everything is placed: a pin can be
         // in the wrong country, and that needs a way back. After the map's own
-        // lookup the places it did not find go on to the research (§7).
-        const treeId = DataManager.getCurrentTreeId();
-        const missed = (treeId && geocodeMissed.get(treeId)) || new Set<string>();
+        // lookup the places it did not find go on to the research (§7); what it
+        // did not find is kept in the tree (D2), so the bar says it after a reload too.
+        const notFoundByMap = DataManager.getData().placesMissed ?? {};
         const research = this.placesResearchContext();
         const input = {
-            shown: places.length, missing: missing.length, missingTried: missing.filter(p => missed.has(p.key)).length,
+            shown: places.length, missing: missing.length, missingTried: missing.filter(p => !!notFoundByMap[p.key]).length,
             access: research.access, confirm: 0, look: 0,
         };
         // With a research: what it could look up (as Places' preview: no location or not identified,
-        // nothing queued twice, spec 058); "N to confirm" counts only after the lookup.
+        // nothing queued twice, spec 058); "N to confirm" counts only after the lookup. Its step only
+        // where it goes from here (§9): elsewhere the quiet line says where the research looks places up.
         if (input.missing > 0 && research.access !== 'none') {
             const after = input.missingTried >= input.missing;
             const ids = this.placeIdentitiesNow([...(after ? places.map(p => p.key) : []), ...missing.map(p => p.key)]);
-            input.look = missing.filter(p => { const st = ids.get(p.key)?.state; return st === 'none' || st === 'undet'; }).length;
+            // Not found by the map (D2: `missed`) is what goes on to the research, as in Places' preview.
+            if (research.stepAccess === 'ok') input.look = missing.filter(p => { const st = ids.get(p.key)?.state; return st === 'none' || st === 'missed' || st === 'undet'; }).length;
             if (after) input.confirm = [...ids.values()].filter(id => id.state === 'confirm').length;
         }
         const bar = mapBarState(input);
@@ -798,18 +815,75 @@ export const mapMethods = uiModule({
         const button = (a: MapBarAction): string => {
             const go = `onclick="window.Strom.UI.mapBarAction('${a}')"`;
             switch (a) {
-                case 'geocode': return `<button type="button" ${go}>${strings.map.lookUp(missing.length)}</button>`;
+                // The map's own verb and mark (⌖): it finds, the research looks up (§4).
+                case 'geocode': return `<button type="button" class="map-status-find" ${go}><span aria-hidden="true">⌖</span> ${this.escapeHtml(strings.map.lookUp(missing.length - input.missingTried))}</button>`;
                 // An agent's work asked through the bridge (queued, nothing runs yet): the AI badge alone.
-                case 'research': return `<button type="button" class="map-status-research" ${go} title="${this.escapeHtml(om.lookResearchTitle)}">${researchBridgeAgentLabel(bar.after ? om.lookResearch(input.look) : om.lookResearchShort)}</button>`;
+                case 'research': return `<button type="button" class="map-status-research" ${go}>${researchBridgeActionLabel(bar.after ? om.lookResearch(input.look) : om.lookResearchShort, 'places-queue')}</button>`;
                 case 'confirm': return `<button type="button" class="secondary map-status-confirm" ${go} title="${this.escapeHtml(om.confirmTitle)}"><span aria-hidden="true">?</span> ${this.escapeHtml(om.confirm(confirm))}</button>`;
                 case 'places': return `<button type="button" class="secondary" ${go}>${strings.map.managePlaces}</button>`;
             }
         };
+        // One quiet line under the buttons (§6, §9): how the map and the research differ, seen without a hover;
+        // where the research's steps do not go from here, where it looks places up.
+        // The research here, not running (spec 172 §5): the mark "Research off" in that line, no sentence of its own.
+        const offMark = missing.length > 0 && research.stepAccess === 'off'
+            ? `<span class="map-status-badge">${this.researchLiveBadgeSlotHtml(DataManager.getCurrentTreeId() ?? '', strings.map.barOffWhy)}</span>` : '';
+        const away = missing.length > 0 && research.access !== 'none' ? this.mapBarAwayLine(research.stepAccess, research.mainClosed) : '';
+        const sub = away || (!bar.after && actions.includes('research') ? strings.map.barSub : '');
         box.innerHTML = `
             <span class="map-status-text">${this.escapeHtml(text)}${pathNote}</span>
-            ${actions.map(button).join('')}${lines}`;
+            ${actions.map(button).join('')}${sub ? `<span class="map-status-sub">${this.escapeHtml(sub)}</span>` : ''}${offMark}${this.mapBarLegendHtml(places)}${lines}`;
         box.classList.toggle('is-after', bar.after);
         box.style.display = 'flex';
+    },
+
+    /**
+     * The bar's line where the research's steps do not go from here: its computer, the main window, a newer research
+     * ('' while the research here does not run: the mark "Research off" says it, spec 172 §5).
+     */
+    mapBarAwayLine(access: PlacesResearchAccess, mainClosed: boolean): string {
+        switch (access) {
+            case 'elsewhere': return mainClosed ? strings.places.dialog.mainClosed : strings.map.barSubAway;
+            case 'phone': return strings.map.barSubAway;
+            case 'old': return strings.places.dialog.steps.old;
+            default: return '';
+        }
+    },
+
+    /**
+     * How each point of the map is drawn (§6): the "!" of a location to check with its reason, and an
+     * outline dot for a location the map picked by itself or of an unknown source (not confirmed).
+     */
+    mapPointMarks(points: MapPoint[]): Map<string, { check?: string; unconfirmed: boolean }> {
+        const keys = points.map(p => this.mapMarkerInfo(p).key);
+        const ids = this.placeIdentitiesNow(keys);
+        const geos = DataManager.getData().places ?? {};
+        const lang = getCurrentLanguage();
+        const out = new Map<string, { check?: string; unconfirmed: boolean }>();
+        for (const k of keys) {
+            const id = ids.get(k);
+            out.set(k, {
+                ...(id?.state === 'check' ? { check: this.mapCheckReason(id, lang) } : {}),
+                unconfirmed: !!id?.located && !isConfirmedLocation(id, geos[k]),
+            });
+        }
+        return out;
+    },
+
+    /** The legend of the points, only when the map shows both kinds of dots or a "!" (§6). */
+    mapBarLegendHtml(places: MappedPlace[]): string {
+        const marks = [...this.mapPointMarks(this.mapPoints(places)).values()];
+        const unconfirmed = marks.some(m => m.unconfirmed);
+        const check = marks.some(m => m.check !== undefined);
+        if (!check && !(unconfirmed && marks.some(m => !m.unconfirmed))) return '';
+        const m = strings.map;
+        const item = (dot: string, text: string): string =>
+            `<span class="map-status-legend-item">${dot}${this.escapeHtml(text)}</span>`;
+        return `<span class="map-status-legend" role="note" aria-label="${this.escapeHtml(m.legendLabel)}">`
+            + item('<span class="map-marker-dot" aria-hidden="true"></span>', m.legendConfirmed)
+            + item('<span class="map-marker-dot is-unconfirmed" aria-hidden="true"></span>', m.legendUnconfirmed)
+            + (check ? item('<span class="map-marker-dot" aria-hidden="true"></span><span class="map-marker-check map-status-legend-check" aria-hidden="true">!</span>', m.legendCheck) : '')
+            + '</span>';
     },
 
     drawMapTiles(container: HTMLElement): void {
@@ -908,18 +982,16 @@ export const mapMethods = uiModule({
         const { width, height } = this.mapViewportSize(container);
 
         const points = this.mapPoints(places);
-        const ids = this.placeIdentitiesNow(points.map(p => this.mapMarkerInfo(p).key));
-        const lang = getCurrentLanguage();
+        const marks = this.mapPointMarks(points);
         // The window's selection with This view or the Whole tree (spec 098 §11d): points without its people dimmed.
         const hl = this.mapHighlightIds();
         layer.innerHTML = points.map(p => {
             const info = this.mapMarkerInfo(p);
             // The bubble's rows: a person per own facts, a shared event once (spec 085 §2f).
             const persons = mapPointRowCount(p);
-            const id = ids.get(info.key);
-            const check = id?.state === 'check' ? this.mapCheckReason(id, lang) : undefined;
+            const mark = marks.get(info.key);
             const dim = !!hl && !someIn(mapPointPersonIds(p), hl);
-            return this.mapMarkerHtml(info, persons, false, width, height, check, dim);
+            return this.mapMarkerHtml(info, persons, false, width, height, mark?.check, dim, mark?.unconfirmed);
         }).join('')
             // The Family houses layer (spec 030 §9): the houses with a point of their own, over the towns.
             + this.mapHousePointsHtml(width, height, openPoint?.startsWith(MAP_HOUSE_BUBBLE) ? openPoint.slice(MAP_HOUSE_BUBBLE.length) : null);
@@ -984,14 +1056,15 @@ export const mapMethods = uiModule({
     /**
      * One marker: the dot with its people, a town's "⌂ N" tag, the name under
      * it; `check`: the Check mark ("!" on the dot's top right) with its reason;
-     * `dim`: none of the window's selection here (spec 098 §11d).
+     * `dim`: none of the window's selection here (spec 098 §11d); `unconfirmed`: an outline dot, a location
+     * the map picked by itself or of an unknown source (§6).
      */
-    mapMarkerHtml(info: MapMarkerInfo, persons: number, fresh: boolean, width: number, height: number, check?: string, dim = false): string {
+    mapMarkerHtml(info: MapMarkerInfo, persons: number, fresh: boolean, width: number, height: number, check?: string, dim = false, unconfirmed = false): string {
         const at = pointInViewport(info.geo, this.mapCenter!, this.mapZoom, width, height);
         // Skip what is far off-screen; keeps big trees light while panning.
         if (at.x < -200 || at.y < -200 || at.x > width + 200 || at.y > height + 200) return '';
         return `
-            <button type="button" class="map-marker${fresh ? ' map-marker-fresh' : ''}${info.houses > 0 ? ' map-marker-town' : ''}${dim ? ' evidence-dim' : ''}" data-key="${this.escapeHtml(info.key)}"
+            <button type="button" class="map-marker${fresh ? ' map-marker-fresh' : ''}${info.houses > 0 ? ' map-marker-town' : ''}${dim ? ' evidence-dim' : ''}${unconfirmed ? ' is-unconfirmed' : ''}" data-key="${this.escapeHtml(info.key)}"
                     style="left:${Math.round(at.x)}px; top:${Math.round(at.y)}px;">
                 <span class="map-marker-dot">${persons}</span>
                 ${check !== undefined ? `<span class="map-marker-check" role="img" aria-label="${this.escapeHtml(strings.places.onMap.checkMark(check))}" title="${this.escapeHtml(strings.places.onMap.checkMark(check))}">!</span>` : ''}
@@ -1098,7 +1171,10 @@ export const mapMethods = uiModule({
         const year = this.mapTimeYear;
 
         const hl = this.mapHighlightIds();
-        markers.innerHTML = this.mapTimePlacesData().map(tp => {
+        const data = this.mapTimePlacesData();
+        const ids = this.placeIdentitiesNow(data.map(tp => tp.key));
+        const geos = DataManager.getData().places ?? {};
+        markers.innerHTML = data.map(tp => {
             const upto = tp.points.filter(p => p.year <= year);
             if (upto.length === 0) return '';
             // The bubble's rows so far: a shared event once (spec 085 §2f).
@@ -1106,7 +1182,8 @@ export const mapMethods = uiModule({
             // "Fresh" = something happened here within the last ten years (Y−10, Y].
             const fresh = upto.some(p => p.year > year - 10);
             const dim = !!hl && !upto.some(p => hl.has(p.personId));
-            return this.mapMarkerHtml(tp, persons, fresh, width, height, undefined, dim);
+            const id = ids.get(tp.key);
+            return this.mapMarkerHtml(tp, persons, fresh, width, height, undefined, dim, !!id?.located && !isConfirmedLocation(id, geos[tp.key]));
         }).join('');
         declutterMapLabels(markers);
 
@@ -1506,8 +1583,8 @@ export const mapMethods = uiModule({
         const where = located ? placeLocationLabel(located, geo, lang) : geo.label;
         const label = [where, geo.byTown ? m.byTownShort(geo.byTown) : ''].filter(Boolean).join(' · ');
         const former = located ? placeFormerLine(located, name, lang) : '';
-        const origin = located?.origin
-            ? placeOriginBadge(located.origin, lang, located.origin === 'research' ? located.at : undefined, { small: true }) : '';
+        // Its state and who gave the location, as small badges (§6).
+        const origin = located ? placeStateBadge(located, lang, { small: true, origin: true }) : '';
         const town = point.type === 'town' && !path;
         const big = town && point.type === 'town' && point.houseCount > TOWN_BIG;
         const sel = this.mapEffectiveScope() === 'sel';
@@ -1634,13 +1711,24 @@ export const mapMethods = uiModule({
         const esc = (t: string): string => this.escapeHtml(t);
         const key = esc(id ? (point.type === 'town' ? point.ownKey ?? point.key : point.key) : point.key);
         const note = (text: string): string => `<p class="map-popup-note">${esc(text)}</p>`;
-        const diamond = (cls: string, label: string, data = ''): string =>
-            `<button type="button" class="${cls}" data-key="${key}"${data}>${esc(label)}</button>`;
+        // The research here, not running (spec 172 §5): the mark "Research off" once, instead of where the steps go.
+        let marked = false;
+        const offMark = (): string => {
+            if (marked) return '';
+            marked = true;
+            return `<p class="map-popup-note map-popup-badge">${this.researchLiveBadgeSlotHtml(DataManager.getCurrentTreeId() ?? '', d.researchOffWhy)}</p>`;
+        };
+        const away = (text: string): string => access === 'off' ? offMark() : note(text);
+        // The research's steps through the bridge: the AI badge alone (§4).
+        const step = (cls: string, label: string, action: 'places-queue' | 'places-check', data = ''): string =>
+            `<button type="button" class="${cls}" data-key="${key}"${data}>${researchBridgeActionLabel(label, action)}</button>`;
         const parts: string[] = [];
         if (id) {
-            const b = mapBubbleResearch(id, access);
-            if (b.whyHere && !b.check) {
-                const why = id.why ? firstSentence(id.why) : '';
+            const geo = DataManager.getData().places?.[point.type === 'town' ? point.ownKey ?? '' : point.key];
+            const b = mapBubbleResearch(id, access, getCurrentLanguage(), geo);
+            // How sure the location is, for every source (§6): the research's own why, else the sentence of its source.
+            if (b.whyHere) {
+                const why = b.sure ?? (id.why ? firstSentence(id.why) : '');
                 parts.push(`<div class="map-popup-why">${why ? `<p>${esc(why)}</p>` : ''}<button type="button" class="map-popup-whymore" data-key="${key}">${esc(om.whyHere)}</button></div>`);
             }
             if (b.check) {
@@ -1650,14 +1738,14 @@ export const mapMethods = uiModule({
                     <div class="map-popup-actions">
                         <button type="button" class="map-popup-keep" data-key="${key}">${esc(d.keep)}</button>
                         <button type="button" class="secondary map-popup-change" data-key="${key}">${esc(d.change)}</button>
-                        ${b.checkResearch ? diamond('secondary map-popup-checkres', r.check) : ''}
+                        ${b.checkResearch ? step('secondary map-popup-checkres', r.check, 'places-check') : ''}
                     </div>
-                    ${b.note ? note(om.phoneCheck) : ''}
+                    ${b.note ? away(om.phoneCheck) : ''}
                 </div>`);
             } else if (b.checkResearch) {
-                parts.push(`<div class="map-popup-actions">${diamond('secondary map-popup-checkres', r.check)}</div>`);
+                parts.push(`<div class="map-popup-actions">${step('secondary map-popup-checkres', r.check, 'places-check')}</div>`);
             } else if (b.note) {
-                parts.push(note(om.phoneCheck));
+                parts.push(away(om.phoneCheck));
             }
         }
         if (point.type === 'town' && access !== 'none') {
@@ -1667,9 +1755,13 @@ export const mapMethods = uiModule({
                     const all = collectPlaces(DataManager.getData());
                     const names = houses.slice(0, 3).map(k => all.get(k)?.display ?? k).join(', ')
                         + (houses.length > 3 ? ` +${houses.length - 3}` : '');
-                    parts.push(`<div class="map-popup-actions">${diamond('secondary map-popup-look', om.lookHouses(names), ` data-keys="${esc(JSON.stringify(houses))}"`)}</div>`);
+                    parts.push(`<div class="map-popup-actions">${step('secondary map-popup-look', om.lookHouses(names), 'places-queue', ` data-keys="${esc(JSON.stringify(houses))}"`)}</div>`);
+                } else if (access === 'off') {
+                    parts.push(offMark());
                 } else {
-                    parts.push(note(strings.places.menu.note));
+                    // Where the research's steps go instead: the one sentence of §9.
+                    const where = this.placesResearchNote(access);
+                    if (where) parts.push(note(where));
                 }
             }
         }
@@ -1852,14 +1944,14 @@ export const mapMethods = uiModule({
         return [...rows].sort((a, b) => year(a) - year(b)).map(r => {
             const names = sharedNames(data, r.personIds);
             if (names.length === 0) return '';
-            const y = yearOf(r.event.date);
+            const y = shownYear(r.event.date);
             const what = lifeEventLabel(r.event);
             const last = names.length - 1;
             const who = names.map((n, i) => `<span class="map-popup-share-item"><button type="button" class="map-popup-share-name" data-person-id="${esc(n.personId)}" title="${esc(n.full)}">${esc(n.text)}</button>${i < last ? ',' : ''}</span>`).join(' ');
             const marks = kindMarks(new Set([r.kind]), on);
             return `<div class="map-popup-share" data-share="${esc(r.shareId)}">`
                 + (marks ? `<span class="map-popup-marks" aria-hidden="true">${marks}</span>` : '')
-                + `<span class="map-popup-share-year">${y !== null ? y : ''}</span>`
+                + `<span class="map-popup-share-year">${esc(y)}</span>`
                 + `<span class="map-popup-share-text"><span class="map-popup-share-what">${esc(what)} ·</span> ${who}</span></div>`;
         }).join('');
     },
@@ -2190,8 +2282,9 @@ export const mapMethods = uiModule({
      */
     async confirmGeocoding(count: number): Promise<boolean> {
         if (SettingsManager.isGeocodingAllowed()) return true;
+        // What the map does not find goes on to the research, if the tree has one, else to a person (§6).
         const ok = await this.showConfirm(
-            strings.map.consentBody(count, GEOCODER_NAME),
+            strings.map.consentBody(count, this.placesResearchContext().access !== 'none'),
             strings.map.consentTitle,
             { ok: strings.map.consentConfirm },
         );
@@ -2202,7 +2295,8 @@ export const mapMethods = uiModule({
     async startGeocoding(): Promise<void> {
         // View mode (spec 153 §6): no looking up of locations.
         if (!guardEdit('edit')) return;
-        const missing = this.mapMissingPlaces();
+        // Not the places the map did not find (D2): those are a person's or the research's step now.
+        const missing = mapPlacesToFind(this.mapMissingPlaces(), DataManager.getData().placesMissed);
         if (missing.length === 0 || this.mapGeocoding) return;
         if (!await this.confirmGeocoding(missing.length)) return;
         if (this.mapGeocoding) return;   // second click raced the consent dialog
@@ -2251,15 +2345,14 @@ export const mapMethods = uiModule({
             if (key && geo) found.set(key, stampedGeo(geo, 'map'));
         }
         if (found.size > 0) DataManager.setPlaceGeos(found);
-        if (treeId) {
-            const missed = geocodeMissed.get(treeId) ?? new Set<string>();
-            for (const [name, geo] of results) {
-                const key = keyOfName.get(name);
-                if (key && !geo) missed.add(key);
-                else if (key) missed.delete(key);
-            }
-            geocodeMissed.set(treeId, missed);
+        // What the map did not find is kept in the tree (D2, no undo): "Not found by the map" after a reload too.
+        // A place found later leaves the record by itself (setPlaceGeos).
+        const tried = new Map<string, string[]>();
+        for (const [name, geo] of results) {
+            const key = keyOfName.get(name);
+            if (key && !geo) tried.set(key, [name]);
         }
+        if (tried.size > 0) DataManager.markPlacesMissed(tried.keys(), new Date().toISOString().slice(0, 10), tried);
 
         if (failure) {
             // The places from the failure on are neither found nor "not found": the bar says why, with Try again.
@@ -2271,12 +2364,14 @@ export const mapMethods = uiModule({
 
         const notFound = results.size - found.size;
         const byTown = [...found.values()].filter(g => g.byTown).length;
-        // The places still without a location are one tap away: the dialog with its "No location" chip.
-        this.showToast(strings.map.geocodeDone(found.size, byTown, notFound), notFound > 0 ? 10000 : 6000, {
-            action: {
-                label: strings.map.managePlaces,
-                run: () => this.showPlacesManager(undefined, undefined, undefined, { unplaced: notFound > 0 }),
-            },
+        // Of several towns of a name the map took one by itself, or it did not find a place (§6): both are a person's
+        // to decide, "Review ›" opens Places on them. Else Places as it is.
+        const multi = [...found.values()].filter(g => (g.townChoices ?? 0) > 1).length;
+        const decide = notFound > 0 || multi > 0;
+        this.showToast(strings.map.geocodeDone(found.size, byTown, notFound, multi), decide ? 10000 : 6000, {
+            action: decide
+                ? { label: strings.map.geocodeCheck, run: () => this.showPlacesManager(undefined, undefined, undefined, { filter: 'decide' }) }
+                : { label: strings.map.managePlaces, run: () => this.showPlacesManager() },
         });
 
         this.mapCenter = null;  // reframe now that there is more to show

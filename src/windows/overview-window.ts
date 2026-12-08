@@ -125,6 +125,12 @@ export interface OverviewExtras {
     diary?: { researchId: string; read: unknown; view: unknown } | null;
     /** The overview's sections in windows of their own now (spec 161 §3: the overview's window draws a row for each); absent: none. */
     sectionWindows?: OverviewSectionKey[];
+    /**
+     * A task for the agent (spec 173 U4 §9) as the main window has it: its gate and the undo's (null: not offered,
+     * 'offRun': greyed), whether tasks can be read, and the research's tasks known there (their raw records, read
+     * again here). The task is given and its changes shown in the main window. Absent: none.
+     */
+    agentTask?: { gate: 'on' | 'offRun' | null; undo: 'on' | 'offRun' | null; read: boolean; tasks: unknown[] } | null;
 }
 
 /** The tree's verification as the overview's "Verifying" block draws it. */
@@ -413,7 +419,8 @@ export type OverviewAction =
     /** "Try again" at a line whose write was refused. */
     | { action: 'line-retry'; args: { directionId: string } }
     /** An answer to an item of "Awaiting action" (the outcome comes back: WaitingAnswerOutcome). */
-    | { action: 'waiting-answer'; args: { itemId: string; text: string } }
+    // `check`: a check of a site's choice (spec 175 K1.2), answered by the main window as the app paired there.
+    | { action: 'waiting-answer'; args: { itemId: string; text: string; check?: 'works' | 'view' | 'no' } }
     /** Mark an item sent, or back to do. */
     /** `day`: the day it went out ("2026-11-24", spec 149); `change`: a sent item's day changed. */
     | { action: 'waiting-sent'; args: { itemId: string; day?: string; change?: true } }
@@ -452,6 +459,8 @@ export type OverviewAction =
     | { action: 'hypotheses-accept'; args: { ids: string[] } }
     /** "Answer (research)" at an item: its task, story or archive in the research. */
     | { action: 'answer-task'; args: { itemId: string } }
+    /** "Decide at the source" of a transcript the agent proposed (spec 175 K2.1): the source opened in the main window. */
+    | { action: 'waiting-proposal'; args: { itemId: string } }
     /** A link into the research (its mark as today): built and launched by the main window for its open tree. */
     | { action: 'research-link'; args: { link: ResearchLinkAction; params?: Record<string, unknown>; kind?: 'terminal' | 'agent' } }
     /**
@@ -481,7 +490,11 @@ export type OverviewAction =
      */
     | { action: 'diary-search'; args: { way: 'diary' | 'people'; q: string; lang: string } }
     /** A section's row in the overview's window (spec 161 §3): that section's own window to the front. */
-    | { action: 'section-focus'; args: { section: OverviewSectionKey } };
+    | { action: 'section-focus'; args: { section: OverviewSectionKey } }
+    /** "Task for the agent…" in the queue's heading (spec 173 U4 §9): the dialog opened in the main window. */
+    | { action: 'agent-task'; args: Record<string, never> }
+    /** "Show changes" of a task for the agent (spec 173 U4 §6): its overview opened in the main window. */
+    | { action: 'agent-task-changes'; args: { task: string } };
 
 export type OverviewActionId = OverviewAction['action'];
 export type OverviewActionArgs<T extends OverviewActionId> = Extract<OverviewAction, { action: T }>['args'];
@@ -492,14 +505,15 @@ export const OVERVIEW_ACTION_IDS = [
     'hover-person', 'verify-stop', 'run-stop', 'highlight-end', 'follow-live', 'stop-follow', 'follow-tree', 'follow-view', 'follow-run', 'turn-on',
     'line-select', 'line-state', 'line-move', 'line-retry',
     'waiting-answer', 'waiting-sent', 'waiting-unsent', 'waiting-group-sent', 'waiting-scope', 'waiting-retry', 'waiting-agent-retry', 'waiting-group-agent-retry', 'waiting-file', 'waiting-audit', 'waiting-aside',
-    'waiting-import', 'hypothesis-ask', 'hypotheses-accept', 'answer-task', 'research-link',
-    'queue-list', 'queue-order', 'diary-read', 'log-read', 'diary-search', 'section-focus',
+    'waiting-import', 'hypothesis-ask', 'hypotheses-accept', 'answer-task', 'waiting-proposal', 'research-link',
+    'queue-list', 'queue-order', 'diary-read', 'log-read', 'diary-search', 'section-focus', 'agent-task', 'agent-task-changes',
 ] as const satisfies readonly OverviewActionId[];
 
 /** Actions whose result shows in the main window: the overview window asks it to the front after them. */
 export const OVERVIEW_ACTIONS_TO_MAIN: ReadonlySet<OverviewActionId> = new Set<OverviewActionId>([
     'show-person', 'show-people', 'show-direction', 'direction-found', 'person-research', 'open-house', 'tree-overview', 'waiting-places', 'waiting-group-note',
     'waiting-images', 'line-edit', 'line-new', 'verify-bulk', 'offline-settings', 'books-settings', 'runs-settings',
+    'agent-task', 'agent-task-changes', 'waiting-proposal',
 ]);
 
 const str = (v: unknown): v is string => typeof v === 'string' && v.length > 0;
@@ -552,6 +566,10 @@ export function readOverviewAction(action: unknown, args: unknown): OverviewActi
             const section = overviewSectionKey(a.section);
             return section ? { action, args: { section } } : null;
         }
+        case 'agent-task':
+            return { action, args: {} };
+        case 'agent-task-changes':
+            return str(a.task) && a.task.length <= 200 ? { action, args: { task: a.task } } : null;
         case 'show-person':
             return str(a.personId) ? { action, args: { personId: a.personId } } : null;
         case 'show-people':
@@ -621,8 +639,11 @@ export function readOverviewAction(action: unknown, args: unknown): OverviewActi
             const drop = obj(m).drop;
             return typeof drop === 'number' && Number.isInteger(drop) && drop >= 0 ? { action, args: { directionId: a.directionId, move: { drop } } } : null;
         }
-        case 'waiting-answer':
-            return str(a.itemId) && typeof a.text === 'string' ? { action, args: { itemId: a.itemId, text: a.text } } : null;
+        case 'waiting-answer': {
+            if (!str(a.itemId) || typeof a.text !== 'string') return null;
+            if (a.check !== undefined && a.check !== 'works' && a.check !== 'view' && a.check !== 'no') return null;
+            return { action, args: { itemId: a.itemId, text: a.text, ...(a.check ? { check: a.check } : {}) } };
+        }
         case 'waiting-sent': {
             if (!str(a.itemId)) return null;
             const day = a.day === undefined ? undefined : calendarDay(a.day);
@@ -633,6 +654,7 @@ export function readOverviewAction(action: unknown, args: unknown): OverviewActi
         case 'waiting-retry':
         case 'waiting-agent-retry':
         case 'answer-task':
+        case 'waiting-proposal':
             return str(a.itemId) ? { action, args: { itemId: a.itemId } } as OverviewAction : null;
         case 'waiting-group-sent': {
             if (!str(a.group)) return null;

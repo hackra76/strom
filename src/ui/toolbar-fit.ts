@@ -11,7 +11,8 @@
  * is cut shorter than the name's own cap (de at 1440 with a research: "F."),
  * the search field of any tree is narrower than SEARCH_MIN_PX (de and pl
  * without a research at 1300 px: a stub of 8-36 px), or a research tree's
- * search field cannot hold its placeholder (up to SEARCH_ROOM_CAP_PX). The
+ * search field cannot hold its placeholder (up to SEARCH_ROOM_CAP_PX; for the
+ * magnifier of step 5 up to SEARCH_FOLD_CAP_PX, the short form then shows). The
  * steps (spec 073 §1.2), each taken only when the
  * ones before it are not enough:
  *
@@ -79,8 +80,17 @@ export const TABLET_NAME_MIN_PX = 64;
 export const SEARCH_MIN_PX = 80;
 /** The tablet's search input keeps at least this width beside the "Children & siblings" switch. */
 export const TABLET_SEARCH_MIN_PX = SEARCH_MIN_PX;
-/** The search input never asks for more room than this (a long placeholder may be cut). */
-export const SEARCH_ROOM_CAP_PX = 120;
+/**
+ * The search input never asks for more room than this (a long placeholder may be cut).
+ * 160: de "Im Stammbaum suchen…" (spec 165 §1) is 151 px in the bar's font; the others stay under 120.
+ */
+export const SEARCH_ROOM_CAP_PX = 160;
+/**
+ * The magnifier (step 5) is taken for a placeholder only when the field cannot hold this much of it (as
+ * before spec 165): a field with this room keeps its short form ("Suchen…") rather than fold. With 160 px
+ * de's research tree with a long name folded its search into the magnifier at 1440 px.
+ */
+export const SEARCH_FOLD_CAP_PX = 120;
 
 let measureCtx: CanvasRenderingContext2D | null | undefined;
 const placeholderWidths = new Map<string, number>();
@@ -89,7 +99,7 @@ const placeholderWidths = new Map<string, number>();
 function placeholderWidth(input: HTMLInputElement, cs: CSSStyleDeclaration): number {
     const font = `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
     // Measured in full even while the field shows the short form (fitSearchPlaceholder).
-    const text = input.placeholder === strings.search.placeholderShort ? strings.search.placeholder : input.placeholder;
+    const text = input.placeholder === strings.search.placeholderShort ? strings.search.placeholderTree : input.placeholder;
     const key = `${font}|${text}`;
     const known = placeholderWidths.get(key);
     if (known !== undefined) return known;
@@ -107,14 +117,14 @@ function placeholderWidth(input: HTMLInputElement, cs: CSSStyleDeclaration): num
  * also for its placeholder (up to SEARCH_ROOM_CAP_PX). With `placeholder`
  * any tree's input asks for its placeholder too (the first step, below).
  */
-export function searchShortfall(toolbar: HTMLElement, reserve = 0, placeholder = false): number {
+export function searchShortfall(toolbar: HTMLElement, reserve = 0, placeholder = false, cap = SEARCH_ROOM_CAP_PX): number {
     const input = toolbar.querySelector<HTMLInputElement>('#toolbar-search-picker .person-picker-input');
     if (!input || input.getClientRects().length === 0) return 0;
     const belowMin = Math.max(0, Math.ceil(SEARCH_MIN_PX - (input.getBoundingClientRect().width - reserve)));
     if ((!placeholder && !document.body.classList.contains('research-actions')) || !input.placeholder) return belowMin;
     const cs = getComputedStyle(input);
     const room = input.clientWidth - (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0) - reserve;
-    const need = Math.min(placeholderWidth(input, cs), SEARCH_ROOM_CAP_PX);
+    const need = Math.min(placeholderWidth(input, cs), cap);
     return Math.max(belowMin, Math.ceil(need - room));
 }
 
@@ -140,7 +150,7 @@ function switcherSqueezed(toolbar: HTMLElement, nameCap: boolean): boolean {
  * True when the toolbar, as laid out now, does not hold its content. The
  * first step ("＋ Add person" → ＋) is taken also when the search field of a
  * tree without a research cannot hold its full placeholder: a computer's
- * width then keeps "Person suchen…" whole, whatever the line picker's label
+ * width then keeps "Im Stammbaum suchen…" whole, whatever the line picker's label
  * ("Wybór ▾" is wider than "Rody ▾" was, spec 098 §1.1). The later steps
  * still ask such a field for SEARCH_MIN_PX alone (it has its short form).
  */
@@ -152,7 +162,8 @@ function tooTight(toolbar: HTMLElement, reserve: number, step: string): boolean 
     }
     const tight = toolbar.scrollWidth > toolbar.clientWidth + 0.5 || switcherSqueezed(toolbar, true);
     toolbar.style.paddingRight = previous;
-    return tight || searchShortfall(toolbar, reserve, step === TOOLBAR_FIT_STEPS[0]) > 0;
+    const cap = step === 'toolbar-squeeze-3' ? SEARCH_FOLD_CAP_PX : SEARCH_ROOM_CAP_PX;
+    return tight || searchShortfall(toolbar, reserve, step === TOOLBAR_FIT_STEPS[0], cap) > 0;
 }
 
 /**
@@ -241,14 +252,14 @@ export function updateToolbarFit(): void {
 
 /**
  * The search field's placeholder in full where it fits, else its short form
- * ("Person suchen…" → "Suchen…"): over a tree without a research the field
+ * ("Im Stammbaum suchen…" → "Suchen…"): over a tree without a research the field
  * keeps only SEARCH_MIN_PX before the steps fold the bar, and de showed
  * "Person suche" (verification of 3.30.0). Only the placeholder changes, the
  * layout does not.
  */
 function fitSearchPlaceholder(toolbar: HTMLElement): void {
     const input = toolbar.querySelector<HTMLInputElement>('#toolbar-search-picker .person-picker-input');
-    const { placeholder: full, placeholderShort: short } = strings.search;
+    const { placeholderTree: full, placeholderShort: short } = strings.search;
     if (!input || (input.placeholder !== full && input.placeholder !== short)) return;
     if (input.getClientRects().length === 0) return;
     const cs = getComputedStyle(input);

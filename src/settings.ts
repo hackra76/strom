@@ -7,9 +7,9 @@ import { personMediaCount } from './media.js';
 import type { PrivacyMode } from './privacy.js';
 import { AppSettings, BranchMarker, ThemeMode, SurnameDisplay, LanguageSetting, CardDensity, TreeSpacing, StromData, CardPhotoSize, CardPhotoShape, SavedMergeRule, ListTemplate } from './types.js';
 import { sanitizeCustomRule } from './person-lists-data.js';
-import { CARD_SIZE, NORMAL_PHOTO_BOX } from './layout-config.js';
+import { CARD_SIZE, NORMAL_PHOTO_BOX, NORMAL_PHOTO_ABOVE_BOX } from './layout-config.js';
 import { BRANCH_MARKERS, SURNAME_DISPLAYS, SETTINGS_KEY, personSourceIds } from './model-values.js';
-import { CardFieldSettings, normalizeCardFields, customCardSize, normalizeCardDensity, effectiveCardFields, normalizeCardPhoto } from './card-fields.js';
+import { CardFieldSettings, normalizeCardFields, customCardSize, normalizeCardDensity, effectiveCardFields, normalizeCardPhoto, CardPhoto } from './card-fields.js';
 import { initLanguage, Language } from './strings.js';
 import { MapKind, MAP_KINDS, isMapKind, readPlacesSort, type PlacesSort } from './places.js';
 import { HISTORY_KINDS, isHistoryKind, type HistoryKind } from './history.js';
@@ -193,6 +193,8 @@ export const CARD_SIGNALS_KEY = 'strom-card-signals';
 export const MAP_KINDS_KEY = 'strom.map.kinds';
 /** The Map tab's Family houses layer switched on or off on this device (spec 030 §9); absent: on. */
 export const MAP_HOUSES_KEY = 'strom.map.houses';
+/** The ancestors' path on the map coloured by every family line (spec 166 C34) on this device; absent: the grandparent lines. */
+export const MAP_LINE_RODS_KEY = 'strom.map.lineRods';
 /** The person page's fan as last switched on this device (1. 12. 2026): shape and colours; absent: the page's default. */
 export const PERSON_PAGE_FAN_KEY = 'strom.personPage.fan';
 /** The Timeline detail's sections open or folded on this device (spec 128 §2): section key → open. */
@@ -242,6 +244,7 @@ class SettingsManagerClass {
 
     /** The Family houses layer switched in a read-only window: kept here, never stored. */
     private localMapHouses: boolean | null = null;
+    private localMapLineRods: boolean | null = null;
 
     /** The person page's fan switched in a read-only window: kept here, never stored. */
     private localPersonPageFan: PersonPageFanSetting | null = null;
@@ -268,7 +271,7 @@ class SettingsManagerClass {
     setReadOnly(on: boolean): void {
         this.readOnly = on;
         if (!on) {
-            this.localCardSignals = null; this.localMapKinds = null; this.localMapHouses = null; this.localKnowsGroups = null;
+            this.localCardSignals = null; this.localMapKinds = null; this.localMapHouses = null; this.localMapLineRods = null; this.localKnowsGroups = null;
             this.localDiaryDefaults = null; this.localPersonPageFan = null; this.localTimelineDetailOpen = null;
         }
     }
@@ -285,13 +288,14 @@ class SettingsManagerClass {
     watchOtherWindows(onChange: (change: SettingsChange) => void): () => void {
         const handler = (e: StorageEvent): void => {
             if (e.key !== null && e.key !== SETTINGS_KEY && e.key !== CARD_SIGNALS_KEY && e.key !== MAP_KINDS_KEY && e.key !== MAP_HOUSES_KEY
-                && e.key !== PERSON_PAGE_FAN_KEY) return;
+                && e.key !== MAP_LINE_RODS_KEY && e.key !== PERSON_PAGE_FAN_KEY) return;
             const languageBefore = this.settings.language;
             this.settings = { ...DEFAULT_SETTINGS };
             // What the main window stores wins over a change made here, as for the other settings.
             this.localCardSignals = null;
             this.localMapKinds = null;
             this.localMapHouses = null;
+            this.localMapLineRods = null;
             this.localPersonPageFan = null;
             this.localKnowsGroups = null;
             this.localDiaryDefaults = null;
@@ -684,6 +688,17 @@ class SettingsManagerClass {
         this.save();
     }
 
+    /** History of places → Places: all places, or only those whose own history is not looked for / planned / done (spec 171 §6). */
+    getHistoryPlacesFilter(): 'all' | 'none' | 'planned' | 'done' {
+        const f = this.settings.historyPlacesFilter;
+        return f === 'none' || f === 'planned' || f === 'done' ? f : 'all';
+    }
+
+    setHistoryPlacesFilter(filter: 'all' | 'none' | 'planned' | 'done'): void {
+        this.settings.historyPlacesFilter = filter;
+        this.save();
+    }
+
     /** Places dialog: the order of the places (default by state; an old 'unplaced' is the state order). */
     getPlacesSort(): PlacesSort {
         return readPlacesSort(this.settings.placesSort);
@@ -803,6 +818,21 @@ class SettingsManagerClass {
 
     setOutputHouseLocation(show: boolean): void {
         this.settings.outputHouseLocation = show;
+        this.save();
+    }
+
+    /**
+     * "Fact reliability in outputs" (spec 167 §4): the saved person page, the
+     * book (its preset "For the family"), the family pages, the HTML export
+     * and the gift start with the marks at the facts shown (default) or left
+     * out; each output's switch "Fact reliability" starts from it.
+     */
+    isOutputReliability(): boolean {
+        return this.settings.outputReliability !== false;
+    }
+
+    setOutputReliability(on: boolean): void {
+        this.settings.outputReliability = on;
         this.save();
     }
 
@@ -1059,14 +1089,23 @@ class SettingsManagerClass {
         this.save();
     }
 
-    /** Settings → Person card → Photo on the card (spec 096): its size and shape; absent or unknown = small + circle. */
-    getCardPhoto(): { size: CardPhotoSize; shape: CardPhotoShape } {
+    /**
+     * Settings → Person card → Photo on the card (spec 096, spec 176 K2): its size and shape, whether
+     * the cards show it and where; absent or unknown = small + circle, shown, beside the name.
+     */
+    getCardPhoto(): CardPhoto {
         return normalizeCardPhoto(this.settings.cardPhoto);
     }
 
-    setCardPhoto(photo: { size?: CardPhotoSize; shape?: CardPhotoShape }): void {
-        this.settings.cardPhoto = normalizeCardPhoto(photo);
+    /** A change of some of the photo's choices: the others stay as they are. */
+    setCardPhoto(photo: { size?: CardPhotoSize; shape?: CardPhotoShape; show?: boolean; place?: CardPhoto['place'] }): void {
+        this.settings.cardPhoto = normalizeCardPhoto({ ...this.getCardPhoto(), ...photo });
         this.save();
+    }
+
+    /** Whether the reader ever chose a photo on the card (a file's own then only when not: spec 176 K2.3). */
+    hasCardPhoto(): boolean {
+        return this.settings.cardPhoto !== undefined;
     }
 
     /** The export dialog's scope: the whole tree, only the current view, a list of people (spec 084 §12) or a person's family tree (spec 093 §10). */
@@ -1139,17 +1178,29 @@ class SettingsManagerClass {
      * The Normal card with a medium or large photo (spec 096 §2) is wider,
      * only in a view where someone drawn has an avatar, a photo or the
      * initials (`viewHasAvatar`, D3, spec 103 K2.1); its base height stays 64
-     * (a large card's own height: personHeights).
+     * (a large card's own height: personHeights). With the photo above the
+     * name (spec 176 K2.2) the narrower, taller box of NORMAL_PHOTO_ABOVE_BOX,
+     * the cards of details a taller header. No photo on the card: no card of
+     * the view has an avatar (`viewHasAvatar` false), the card as without one.
      */
     getCardSize(viewHasAvatar = false): { cardWidth: number; cardHeight: number } {
         const density = this.getCardDensity();
         const fields = this.getEffectiveCardFields(density);
+        const photo = this.getCardPhoto();
+        // No photo on the card (spec 176 K2.1): no card has an avatar, whoever is drawn.
+        const avatar = viewHasAvatar && photo.show;
+        // The photo above the name (spec 176 K2.2): only where someone drawn has an avatar.
+        const above = avatar && photo.place === 'above';
         if (density === 'normal') {
-            const box = NORMAL_PHOTO_BOX[viewHasAvatar ? this.getCardPhoto().size : 'small'];
+            if (above) {
+                const up = NORMAL_PHOTO_ABOVE_BOX[photo.size];
+                return { cardWidth: up.cardWidth, cardHeight: up.cardHeight };
+            }
+            const box = NORMAL_PHOTO_BOX[avatar ? photo.size : 'small'];
             return { cardWidth: box.cardWidth, cardHeight: CARD_SIZE.normal.cardHeight };
         }
         if (!fields) return CARD_SIZE[density as 'compact' | 'normal'];
-        return customCardSize(fields.on.length, fields.years, viewHasAvatar ? this.getCardPhoto().size : 'small');
+        return customCardSize(fields.on.length, fields.years, avatar ? photo.size : 'small', above);
     }
 
     /** The stored card signals as they are (older builds' keys kept), brought to version 2 once (spec 066 P4 §8). */
@@ -1256,6 +1307,18 @@ class SettingsManagerClass {
     setMapHouses(on: boolean): void {
         if (this.readOnly) { this.localMapHouses = on; return; }
         try { localStorage.setItem(MAP_HOUSES_KEY, on ? '1' : '0'); } catch { /* not kept */ }
+    }
+
+    /** The path's lines coloured by every family line (the legend's "All") on this device; default off (the grandparent lines). */
+    getMapLineRods(): boolean {
+        if (this.localMapLineRods !== null) return this.localMapLineRods;
+        try { return localStorage.getItem(MAP_LINE_RODS_KEY) === '1'; } catch { return false; }
+    }
+
+    /** Remember the path's colours by every family line on or off for this device. */
+    setMapLineRods(on: boolean): void {
+        if (this.readOnly) { this.localMapLineRods = on; return; }
+        try { localStorage.setItem(MAP_LINE_RODS_KEY, on ? '1' : '0'); } catch { /* not kept */ }
     }
 
     /** Toolbar "Add family" button default OFF (opt-in). */

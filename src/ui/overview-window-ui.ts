@@ -22,6 +22,7 @@ import { fetchLogPage, type LogPage } from '../research-period-log.js';
 import { diaryViewHandover } from './research-diary-ui.js';
 import { researchHypotheses } from '../view-links.js';
 import { uiModule } from './module.js';
+import { scopedWaiting } from '../research-waiting.js';
 import { followStartOf, liveSession, overviewViewing, overviewViewingForWindows, queuePaged, researchSession, setOverviewViewingForWindows, type LiveSession } from './research-ui.js';
 import { directionsWindowState, retryDirectionProblem } from './research-directions-ui.js';
 import { queueNextOffered, taskOrderWindowState } from './research-offline-ui.js';
@@ -30,7 +31,7 @@ import { noteSectionMoved } from './live-section-edit-ui.js';
 import { prefKeyOfOverview } from './live-section-prefs.js';
 import { OVERVIEW_START_MS } from './research-live-ui.js';
 import {
-    OVERVIEW_STATE_VERSION, bridgeSecrets, cloneSafe, emptyOverviewExtras, focusSectionWindow, overviewChanged, overviewInWindow, overviewSessionData, overviewStatusData,
+    OVERVIEW_STATE_VERSION, bridgeSecrets, cloneSafe, emptyOverviewExtras, focusOverviewWindow, focusSectionWindow, overviewChanged, overviewInWindow, overviewSessionData, overviewStatusData,
     sectionWindowsOpen,
     type OverviewAction, type OverviewExtras, type OverviewResearchState, type OverviewSource, type OverviewViewingData,
 } from '../windows/overview-window.js';
@@ -109,6 +110,24 @@ export const overviewWindowMethods = uiModule({
     },
 
     /**
+     * One item of Awaiting action shown in the overview's own window, or in Awaiting action's window (spec 161):
+     * the next snapshot carries it once (`waitingReveal`), that window opens the item and comes to the front. A
+     * scope of Awaiting action that would hide it goes (the window's ✕ is the main window's too).
+     */
+    revealWaitingInWindows(id: string): void {
+        const w = windowSession();
+        if (w) {
+            const scope = w.s.waitingScope;
+            if (scope && !scopedWaiting(w.s.waiting, scope).some(x => x.id === id)) w.s.waitingScope = null;
+            w.s.waitingReveal = { id };
+        }
+        this.renderLivePanel();
+        overviewChanged();
+        if (overviewInWindow()) focusOverviewWindow();
+        else focusSectionWindow('waiting');
+    },
+
+    /**
      * The overview window's state now (`research-state`): the session it
      * draws, where it comes from, and what only this window knows. Without a
      * session of the open tree's research (not followed), its overview
@@ -163,6 +182,15 @@ export const overviewWindowMethods = uiModule({
             if (filesSending.size) extras.fileSending = [...filesSending];
             if (notesReading.size) extras.noteReading = [...notesReading];
             if (verifyStopping) extras.verifyStopping = true;
+            // A task for the agent (spec 173 U4 §9): given and its changes shown here, for the window's queue and Now.
+            const gate = this.agentTaskGate();
+            const read = this.agentTaskReadOn();
+            if (gate || read) {
+                const known = this.agentTasksCached();
+                extras.agentTask = { gate, undo: this.agentTaskUndoGate(), read, tasks: known.map(t => ({ ...t })) };
+                // The list read here at most once a minute; a new one goes to the window with the next snapshot.
+                if (read) void this.agentTasksKnown().then(list => { if (list && list !== known) overviewChanged(); });
+            }
         }
         // What the evidence pill lights up in the tree here (the window's rows say it).
         extras.highlight = this.evidenceHighlightNow();
@@ -193,6 +221,8 @@ export const overviewWindowMethods = uiModule({
         // The research's status as read here (its features), with whether its bridge answers here now.
         const status = researchId ? this.researchStatusOf(researchId) : null;
         if (researchId && status) state.status = overviewStatusData(status, this.researchBridgeUp(researchId), secrets);
+        // An item to show (revealWaitingInWindows) goes with this snapshot only.
+        if (w?.s.waitingReveal) w.s.waitingReveal = null;
         return cloneSafe(state, secrets) as OverviewResearchState;
     },
 
@@ -211,6 +241,14 @@ export const overviewWindowMethods = uiModule({
             case 'section-focus':
                 // A section's row in the overview's window (spec 161 §3): its own window to the front.
                 focusSectionWindow(a.args.section);
+                return true;
+            case 'agent-task':
+                // The queue's heading in the overview's window (spec 173 U4 §9): the dialog here, the queue its place.
+                if (this.agentTaskGate() !== 'on') return false;
+                this.openAgentTaskDialog({ items: [], from: 'queue' });
+                return true;
+            case 'agent-task-changes':
+                this.openAgentTaskChanges(a.args.task);
                 return true;
             case 'show-person':
                 this.overviewShowPerson(a.args.personId as PersonId, 'docked');
@@ -347,7 +385,7 @@ export const overviewWindowMethods = uiModule({
             case 'waiting-answer': {
                 const w = item(a.args.itemId);
                 if (!s || !w) return 'gone';
-                return this.sendWaitingAnswer(s, w, a.args.text);
+                return this.sendWaitingAnswer(s, w, a.args.text, undefined, a.args.check);
             }
             case 'waiting-sent': {
                 const w = item(a.args.itemId);
@@ -441,6 +479,15 @@ export const overviewWindowMethods = uiModule({
                 const w = item(a.args.itemId);
                 if (!w) return false;
                 this.answerResearchTask(w);
+                return true;
+            }
+            case 'waiting-proposal': {
+                // The source shown here; another tree shown or the source gone: as "Answer" before.
+                const w = item(a.args.itemId);
+                if (!w) return false;
+                const proposal = this.waitingProposalButton(s ?? null, w, '');
+                if (proposal) proposal.click();
+                else this.answerResearchTask(w);
                 return true;
             }
             case 'research-link': {

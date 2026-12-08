@@ -273,6 +273,23 @@ result.
   **Ancestors of a person** and **Descendants of a person** ([A11.2](#A11.2)); **Person's menu → Add to list › →
   List from this person’s family…** (quick choice **Closest family**, [A11.5](#A11.5)).
 - **Since:** app 3.32.0
+- **From app 3.36.0:** above the quick choice is the row **Circle of kinship**: **Circle 1** to **Circle 4** and **All
+  blood relatives** ([A6.3.5](A6-views.md#A6.3.5)). With a circle chosen the condition takes the people of the circle;
+  the directions **Up** and **Down** show the circle's generations subdued and **Sideways** "by circle". A change of
+  any direction leaves the circle and starts from the directions that roughly match the circle:
+
+| Circle | Up | Down | Sideways |
+|---|---|---|---|
+| **Circle 1** | 1 | 1 | + siblings |
+| **Circle 2** | 2 | 2 | + siblings |
+| **Circle 3** | 3 | 3 | + cousins up to the 1st degree |
+| **Circle 4** | 4 | 4 | + cousins up to the 2nd degree |
+| **All blood relatives** | all | all | + cousins of all degrees |
+
+- The choice **Spouses** stays as it was. The condition in words: "Family: {person} · circle 2". A list with a circle
+  carries the approximate directions along for an older version of the app.
+
+<!-- zdroj 3.36.0: app:2be36d6e src/ui/person-list-rule-family.ts familyAxesEditor (plr-ring nad rychlou volbou, ringChip, ringAll, na kruhu stepper muted a width 'ring' = byRing, change: familyWithRing → vlastní osy, spouses zachované) · src/lineage.ts ringApproxAxes, FAMILY_RINGS, familySet (spec.ring → ringSet) · src/person-list-rules.ts condLabel say.familyRing · strings.ts lists.rules.family.ringRow, ringChip, ringAll, byRing, say.familyRing · dirigent:spec/164 §5, O1 -->
 
 <!-- zdroj: app:src/lineage.ts familySet (seenUp, via v každém kroku, parentInRole, siblings osoby a předků v dosahu, cousins: potomci předků do degree + 1 v dosahu up, spouses / families: rodiče a sourozenci partnerů, zástupné ven, descentParents bez nevlastních a pěstounských), FAMILY_PRESETS, familyPresetOf · src/ui/person-list-rule-family.ts (FAMILY_GEN_MAX 10, FAMILY_COUSIN_MAX 5, pořadí rychlých voleb, nápověda slovy) · src/person-list-rules.ts customToRule (family → ancestors / descendants) · src/ui/person-list-add.ts LIST_FROM_FAMILY_ACTION (FAMILY_PRESETS.closest) · strings.ts lists.rules.family.*, preset.*, say.family, say.preset, contextMenu.listFromFamily · app:ffc7ff32, 007581af · spec 136 K1.1 -->
 
@@ -529,7 +546,8 @@ Some views can be saved as a list: only where a choice of people makes sense.
 | Table › People | the Table's **⋯** or the menu **View** → **Save as list of people…** | fixed: the people in the order of the Table's rows |
 | Table › Unions | the Table's **⋯** → **Save as list of people…** | fixed: both partners of each union, each person once |
 | search results | **Results to a list ›** ([A11.5](#A11.5)) | fixed only |
-| the window's selection | **Selection ▾**, the footer **Save the selection as a list…** (family line, ancestors, descendants, research line; [A6.6.1](A6-views.md#A6.6.1)); up to app 3.30.0 only a family line: **Save the {family line} family line as a list…** | automatic |
+| the window's selection | **Selection ▾**, the footer **Save the selection as a list…** (family line, ancestors, descendants, research line, from app 3.36.0 a person's family; [A6.6.1](A6-views.md#A6.6.1)); up to app 3.30.0 only a family line: **Save the {family line} family line as a list…** | automatic |
+| a person's family on the Timeline | the section **Family** of the person's detail → **Save as list…** ([A6.3.5](A6-views.md#A6.3.5)); from app 3.36.0 | automatic |
 | research line | **⋯** of the line → **Save as list…** | automatic |
 
 - From the Table the people after the filter and sort are saved; rows shown for now are not. A pinned row outside the
@@ -539,8 +557,12 @@ Some views can be saved as a list: only where a choice of people makes sense.
   and the Table's **⋯** offers **Save to the list {name}**.
 - **Limits:** Events, Sources and the Family, Descendants, Fan, Timeline and Map views are not saved as a list.
 - **Since:** app 3.30.0
+- **From app 3.36.0:** a person's family is saved as a list with the single condition **Family of a person** with the
+  same circle or directions ([A11.2.6](#A11.2.6)); the rule builder is not shown. The name "Family – {person} · circle
+  2", the line "17 people · Family: {person} · circle 2". An automatic list keeps to the rule; a fixed one takes the
+  people the family has now.
 
-<!-- zdroj: app:src/ui/person-list-new-ui.ts (SAVE_ID person-list-save; zdroje table/unions/search/rod/line, pinOut, keepFilter) · src/ui/table-view/table-ui.ts saveTableAsList, saveTableRule (lists.saveRule), canSaveAsList · src/ui/rod-view.ts (rodView.saveList) · src/ui/research-directions-ui.ts:1127 directionSaveListItem · src/person-lists.ts rulePersonIds tableFilter (unions: p1, p2) · strings.ts lists.saveAs, save.*, saveRule, rodView.saveList, research.dirSaveList · app:e09dcacb, 68363dbe, 211323e8 · ZADANI_DEV §6 · spec 084 K1.4, K6.3 a · 3.31.0: src/ui/selection-picker-ui.ts saveListOptions (rod, line, selection = předci/potomci), person-list-new-ui.ts dynamic pro rod/line/selection, strings.ts selection.saveList (app:61873988, ZADANI_DEV_vyber-osob §2) -->
+<!-- zdroj: app:src/ui/person-list-new-ui.ts (SAVE_ID person-list-save; zdroje table/unions/search/rod/line, pinOut, keepFilter) · src/ui/table-view/table-ui.ts saveTableAsList, saveTableRule (lists.saveRule), canSaveAsList · src/ui/rod-view.ts (rodView.saveList) · src/ui/research-directions-ui.ts:1127 directionSaveListItem · src/person-lists.ts rulePersonIds tableFilter (unions: p1, p2) · strings.ts lists.saveAs, save.*, saveRule, rodView.saveList, research.dirSaveList · app:e09dcacb, 68363dbe, 211323e8 · ZADANI_DEV §6 · spec 084 K1.4, K6.3 a · 3.31.0: src/ui/selection-picker-ui.ts saveListOptions (rod, line, selection = předci/potomci), person-list-new-ui.ts dynamic pro rod/line/selection, strings.ts selection.saveList (app:61873988, ZADANI_DEV_vyber-osob §2) · 3.36.0: app:2be36d6e src/ui/person-list-new-ui.ts saveCustom (bez stavitele), familyListName (nameFamily + timeline.ring.short), věta persons + customLabel, createCustomPersonList auto = dynamic · src/ui/selection-picker-ui.ts saveListOptions family (selectionFamilyCond) · src/ui/timeline-detail-ui.ts saveTimelineFamily · strings.ts lists.new.nameFamily, timeline.detail.famSave · dirigent:spec/164 §7, K2.2 -->
 
 <a id="A11.7"></a>
 ## A11.7 When a person came: Added in the last 30 days
@@ -609,6 +631,10 @@ A list can be exported in two ways: as a part of the tree (GEDCOM, JSON backup) 
 - The names of lists stay in the export, also with living people protected.
 - **Limits:** GEDCOM does not carry lists, not even for the whole tree. An exported HTML page only shows the lists and
   opens them in the Table.
+- **From app 3.37.0:** the GEDCOM export **To share with others** with the mode **Full data** and the whole tree
+  carries the lists whole; the file loaded back into Strom brings them back. An export of a list or a part of the
+  tree, an export with living people protected and **Back to {program}** still do not carry them
+  ([S6.6](S6-tree-from-another-program.md#S6.6)).
 - **Since:** app 3.30.0
 
 <!-- zdroj: app:src/ui/import-export.ts exportableLists (jen s osobami, podle jména), scope 'list' (neplatný seznam → tree), exportScopeList, exportPersonListJSON (exportFocusedJSON), GEDCOM podstrom (:389), option.disabled scopeWholeOnly · src/subtree.ts:153 subsetForSubtree · src/person-lists-data.ts subsetForSubtree (pevný zúžit, prázdný ven, automatický celý) · src/ui/table-view/table-ui.ts:3215 exportPersonListCsv (leadColumnsOf: # a Hotovo, shownColumns persons, tableCsvFileName) · src/ui/person-list-hooks.ts exportRows (jen seznam s osobami) · strings.ts exportMenu.scopeLabel, scopeList, listPick, backupListDesc, gedcomListDesc, scopeWholeOnly, scopeView, lists.menu.export, export.ged, export.csv · app:33fa6cd4 · dirigent:MILAN.md 35 (4) jména seznamů v exportu zůstávají · 3.33.0: app:bda4fd2c src/ui/table-view/table-ui.ts exportPersonListCsv (panel, Nastavení), strings.ts table.exportListTitle -->
@@ -626,6 +652,10 @@ of them has an **Undo** step.
   app 3.32.0 the kept person also takes over the references of custom rules.
 - **A tree from the research** keeps its lists and the dates added when a new version is loaded from the research,
   from app 3.32.0 also the custom rules, the origins of lists and the change times of people.
+- **From app 3.37.0 (research 1.42.0)** lists go with a send to the research and the research gives them back in
+  every next version of the tree, so a device has them too ([S2.2.4](S2-edits-from-the-app.md#S2.2.4),
+  [S5.18](S5-phone.md#S5.18)). When a version from the research is loaded, lists are merged one by one: the newer
+  change wins, a deletion holds on the other side too, a list missing from the version stays.
 - From app 3.32.0 (data version 26) a list also carries a custom rule and its origin (a template), and a person the
   time of the last change (for **Changed in a period**).
   - A list with a custom rule also has the people the rule found at the last save stored; an app that does not know
@@ -638,4 +668,5 @@ of them has an **Undo** step.
 - **Since:** app 3.30.0; 3.32.0: custom rule, origin of a list and change time of a person in the data (data version
   26)
 
+<!-- zdroj: app:0a1c0a22, c34a8e7a src/ged-lists.ts _STROM_LIST, mergeAppItems (_UPD, _DEL; chybějící nic nesmaže), src/data.ts personListsDeleted · src/ui/import-export.ts wholeFile · research:9e415881, 1d553cdc src/core/apprecords.ts lists.json · spec/168 K1.1, O4 -->
 <!-- zdroj: app:src/types.ts STROM_DATA_VERSION 22 (seznamy, addedAt; app:714a8ab2) · src/data.ts:436 sanitizePersonLists při načtení · src/person-lists-data.ts onPersonDeleted, onPersonsMerged, keepPersonListData · src/research-link.ts:1903 keepPersonListData · strings.ts lists.toast.personDeleted · src/tree-manager.ts isTreeNewer, src/data.ts isNewerData · app:714a8ab2 · ZADANI_DEV „Data a rozhraní“, §16a, §16b · 3.32.0: src/version.ts v26 (PersonList.custom, origin, customUnknown, Person.changedAt aditivně; vlastní pravidlo dynamic false s personIds), src/person-lists-data.ts sanitizeCustomRule (celé, nebo customUnknown), withCustomSnapshot, onPersonsMerged, keepPersonListData (custom, origin, changedAt), src/types.ts ListTemplate v nastavení · app:5b16c6fc, efc14cff · spec 136 K1.8 -->

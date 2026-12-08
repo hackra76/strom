@@ -16,7 +16,7 @@ import type { Language } from './strings.js';
 import { getStringsForLang } from './strings.js';
 import type { StromData, PersonId, Person, Gender, PartnershipId, Partnership } from './types.js';
 import { computePersonLifeline, type LifelinePoint } from './timeline.js';
-import { parseFlexDate, yearFraction, displayYear } from './dates.js';
+import { parseFlexDate, yearFraction, displayYear, widenYearSpan, yearSpanText } from './dates.js';
 import { isLivingPerson } from './privacy.js';
 import { residencePoints, type LifelineHistoryItem } from './history.js';
 import { placeKey } from './places.js';
@@ -52,7 +52,8 @@ export interface ChartDate {
 }
 
 /** 'life': the bar where no period is known (no marriage date, or before the first dated marriage with an undated union there). */
-export type ChartPeriodKind = 'youth' | 'life' | 'marriage' | 'partnership' | 'widowed' | 'divorced';
+/** 'bereaved': after the partner of a union without a marriage died (no widowhood without a marriage). */
+export type ChartPeriodKind = 'youth' | 'life' | 'marriage' | 'partnership' | 'widowed' | 'bereaved' | 'divorced' | 'separated';
 
 export interface ChartPeriod {
     kind: ChartPeriodKind;
@@ -60,11 +61,17 @@ export interface ChartPeriod {
     to: number;
     /** The partner's first name (marriage, partnership). */
     name?: string;
+    /** 'bereaved': the partner's gender, for the words. */
+    partnerGender?: Gender;
     /** The text timeline anchor of the period's start. */
     anchor?: string;
 }
 
-export interface ChartResidence { from: number; to: number; place: string; key: string; anchor: string }
+export interface ChartResidence {
+    from: number; to: number; place: string; key: string; anchor: string;
+    /** The run's first and last year as their records show them ("~1798", spec 166 C19); missing: the bare year. */
+    fromLabel?: string; toLabel?: string;
+}
 
 export type ChartMarkKind = 'birth' | 'death' | 'marriage' | 'divorce' | 'emigration' | 'event';
 
@@ -79,6 +86,8 @@ export interface ChartMark {
     anchor: string;
     /** Birth / death: "~1798". */
     label?: string;
+    /** A union of partners who never married (spec 166 X2): "⚯", "relationship began", no wedding. */
+    unmarried?: boolean;
 }
 
 export interface ChartLine {
@@ -88,12 +97,16 @@ export interface ChartLine {
     /** The end of the line (death); missing: the life goes on past the axis or is unknown. */
     to?: number;
     deathYear?: number;
+    /** The death year as shown, its uncertainty kept ("<1850", ">1950"; spec 166 C19). */
+    deathLabel?: string;
     /** A child who died in childhood (under 15): age in whole years. */
     childAge?: number;
     /** The start is only the first known point (an undated union: the first common child's birth): it fades in. */
     fadeStart?: boolean;
     /** A former partner: the line stops at the dated divorce or separation (`to`) and fades out there. */
     fadeEnd?: boolean;
+    /** A partner of a union without a marriage (spec 166 X2): the legend says "partners", not "spouses". */
+    unmarried?: boolean;
     anchor: string;
 }
 
@@ -268,7 +281,15 @@ export function lifeChartInput(tree: StromData, personId: PersonId, opts: LifeCh
                 const anchor = byEnd ? anchorOf(p => p.kind === 'divorce' && p.partnershipId === x.u.id) : '';
                 if (unknown) periods.push({ kind: 'life', from: to, to: gapEnd, anchor });
                 else {
-                    if (until - to > 0.2) periods.push({ kind: byDeath && !byEnd ? 'widowed' : 'divorced', from: to, to: until, anchor });
+                    // A union without a marriage ended by a separation, not a divorce (spec 166 X2).
+                    const parted: ChartPeriodKind = unmarried ? 'separated' : 'divorced';
+                    // Widowhood only after a marriage: the partner's death ends a partnership plainly (no hatch).
+                    const died: ChartPeriodKind = unmarried ? 'bereaved' : 'widowed';
+                    if (until - to > 0.2) {
+                        periods.push(byDeath && !byEnd
+                            ? { kind: died, from: to, to: until, anchor, ...(died === 'bereaved' && x.other ? { partnerGender: x.other.gender } : {}) }
+                            : { kind: parted, from: to, to: until, anchor });
+                    }
                     if (until < gapEnd) periods.push({ kind: 'life', from: until, to: gapEnd, anchor: '' });
                 }
             }
@@ -277,14 +298,31 @@ export function lifeChartInput(tree: StromData, personId: PersonId, opts: LifeCh
 
     // Places lived: runs of the same place, each up to the next place (the last one to the end of the bar).
     const res = residencePoints(lifeline, person.birthPlace);
+    // A run's first year as its record shows it: the date of the lifeline's point the run starts with.
+    const pointDate = (sortKey: number): string | undefined => {
+        const p = lifeline.find(x => x.sortKey === sortKey);
+        if (!p) return undefined;
+        const u = p.partnershipId ? tree.partnerships[p.partnershipId] : undefined;
+        switch (p.kind) {
+            case 'birth': return person.birthDate;
+            case 'death': return person.deathDate;
+            case 'marriage': return u?.startDate;
+            case 'divorce': return u?.endDate;
+            case 'event': return person.events?.find(e => e.id === p.eventId)?.date;
+            case 'coupleEvent': return u?.events?.find(e => e.id === p.eventId)?.date;
+            default: return undefined;
+        }
+    };
     const residence: ChartResidence[] = [];
     for (let i = 0; i < res.length; i++) {
         const key = placeKey(res[i].place);
         const prev = residence[residence.length - 1];
         const from = Math.max(start, res[i].sortKey);
         if (prev && prev.key === key) continue;
-        if (prev) prev.to = from;
-        residence.push({ from, to: lifeEnd, place: res[i].place, key, anchor: chartAnchorId(res[i].sortKey) });
+        const label = widenYearSpan(null, pointDate(res[i].sortKey))?.fromLabel;
+        if (prev) { prev.to = from; if (label) prev.toLabel = label; else delete prev.toLabel; }
+        residence.push({ from, to: lifeEnd, place: res[i].place, key, anchor: chartAnchorId(res[i].sortKey),
+            ...(label ? { fromLabel: label } : {}), ...(endKind === 'death' && death?.label ? { toLabel: death.label } : {}) });
     }
     const residenceKept = residence.filter(r => r.to - r.from > 0);
 
@@ -309,7 +347,8 @@ export function lifeChartInput(tree: StromData, personId: PersonId, opts: LifeCh
         else if (p.kind === 'marriage') {
             // A union with a living partner: the year alone (the family tree's "⚭ 1974 L. Ž.").
             const shieldedAt = hiddenUnion(p.partnershipId) ? p.year + 0.05 : undefined;
-            marks.push({ ...base, ...(shieldedAt !== undefined ? { at: shieldedAt } : {}), kind: 'marriage', title: partnerNameOf(p.partnershipId) });
+            marks.push({ ...base, ...(shieldedAt !== undefined ? { at: shieldedAt } : {}), kind: 'marriage', title: partnerNameOf(p.partnershipId),
+                ...(p.unmarried ? { unmarried: true } : {}) });
         }
         else if (p.kind === 'divorce' && !p.unmarried && !hiddenUnion(p.partnershipId)) marks.push({ ...base, kind: 'divorce', title: partnerNameOf(p.partnershipId) });
         else if (p.kind === 'event' && p.eventType && p.eventType !== 'birth' && p.eventType !== 'death') {
@@ -332,7 +371,8 @@ export function lifeChartInput(tree: StromData, personId: PersonId, opts: LifeCh
         const parted = x.u.status === 'divorced' || x.u.status === 'separated' ? chartDate(x.u.endDate, true) : undefined;
         const split = parted && parted.at > from && (!d || parted.at < d.at) ? parted.at : undefined;
         lines.push({ kind: 'partner', name: x.other.firstName?.trim() || '', from,
-            ...(split !== undefined ? { to: split, fadeEnd: true } : d ? { to: d.at, deathYear: d.year } : {}),
+            ...(x.u.status === 'partners' || x.u.status === 'separated' ? { unmarried: true } : {}),
+            ...(split !== undefined ? { to: split, fadeEnd: true } : d ? { to: d.at, deathYear: d.year, ...(d.label ? { deathLabel: d.label } : {}) } : {}),
             ...(fade ? { fadeStart: true } : {}),
             anchor: fade ? anchorOf(p => p.kind === 'child' && !!p.relatedId && x.u.childIds.includes(p.relatedId as PersonId))
                 : anchorOf(p => p.kind === 'marriage' && p.partnershipId === x.u.id) });
@@ -347,7 +387,7 @@ export function lifeChartInput(tree: StromData, personId: PersonId, opts: LifeCh
         const d = chartDate(c.deathDate, true);
         const age = d ? Math.max(0, Math.floor(d.at - b!.at)) : undefined;
         lines.push({ kind: 'child', name: c.firstName?.trim() || '', from: b!.at,
-            ...(d ? { to: d.at, deathYear: d.year } : {}),
+            ...(d ? { to: d.at, deathYear: d.year, ...(d.label ? { deathLabel: d.label } : {}) } : {}),
             ...(age !== undefined && age < CHILDHOOD ? { childAge: age } : {}),
             anchor: anchorOf(p => p.kind === 'child' && p.relatedId === c.id) });
     }
@@ -531,9 +571,11 @@ export function chartSet(input: LifeChartInput, S: CS, ctx: LifeChartCtx, W: num
  * band has no room for its name): "Bristol 1916–1921", "Bristol 1916" within a
  * year, "Bristol 1990–" when the run goes on to the end of a life not closed by a death.
  */
-export function residenceLabel(r: Pick<ChartResidence, 'from' | 'to' | 'place'>, open: boolean): string {
+export function residenceLabel(r: Pick<ChartResidence, 'from' | 'to' | 'place' | 'fromLabel' | 'toLabel'>, open: boolean): string {
     const a = Math.floor(r.from), b = Math.floor(r.to);
-    return `${r.place} ${open ? `${a}–` : a === b ? a : `${a}–${b}`}`;
+    // Each end as its record shows it ("Altweil ~1798–1861", spec 166 C19).
+    const from = r.fromLabel ?? String(a), to = r.toLabel ?? String(b);
+    return `${r.place} ${open ? `${from}–` : a === b && from === to ? from : yearSpanText({ from: a, to: b, fromLabel: from, toLabel: to })}`;
 }
 
 function periodLabel(p: ChartPeriod, S: CS, gender: Gender, narrow: boolean): string {
@@ -543,7 +585,12 @@ function periodLabel(p: ChartPeriod, S: CS, gender: Gender, narrow: boolean): st
         case 'youth': return C.youth;
         case 'life': return '';
         case 'widowed': return C.widowed[g];
+        case 'bereaved': {
+            const pg = p.partnerGender === 'male' ? 'm' : p.partnerGender === 'female' ? 'f' : 'u';
+            return C.bereaved[pg];
+        }
         case 'divorced': return C.divorced;
+        case 'separated': return C.separated;
         default: {
             // A phone: the word alone ("Marriage"); wider: with the first name and the years.
             const name = narrow ? '' : p.name ?? '';
@@ -554,6 +601,7 @@ function periodLabel(p: ChartPeriod, S: CS, gender: Gender, narrow: boolean): st
     }
 }
 
+const UNMARRIED_SIGN = '⚯';
 const GLYPH: Record<ChartMarkKind, string> = { birth: '*', death: '†', marriage: '⚭', divorce: '⚮', emigration: '→', event: '' };
 
 function markTitle(m: ChartMark, S: CS): string {
@@ -561,7 +609,7 @@ function markTitle(m: ChartMark, S: CS): string {
     switch (m.kind) {
         case 'birth': return `${C.mk.birth} ${m.label ?? m.year}`;
         case 'death': return `${C.mk.death} ${m.label ?? m.year}`;
-        case 'marriage': return `${C.mk.marriage(m.title)} ${m.year}`;
+        case 'marriage': return `${m.unmarried ? C.mk.partnership(m.title) : C.mk.marriage(m.title)} ${m.year}`;
         case 'divorce': return `${C.mk.divorce(m.title)} ${m.year}`;
         default: {
             const label = m.title || lifeEventLabel({ type: (m.eventType ?? 'custom') as never }, S);
@@ -617,7 +665,8 @@ function marksRow(input: LifeChartInput, S: CS, xpx: (y: number) => number, x: (
     groups.forEach((g, i) => {
         const lead = [...g.marks].sort((a, b) => prio(a) - prio(b))[0];
         const title = g.marks.map(m => markTitle(m, S)).join(' · ');
-        const glyph = GLYPH[lead.kind];
+        // A union without a marriage: the unmarried partnership's sign, no rings (spec 166 X2).
+        const glyph = lead.kind === 'marriage' && lead.unmarried ? UNMARRIED_SIGN : GLYPH[lead.kind];
         const label = labelOf.get(i);
         const edge = g.px < 30 ? ' pp-ch-mk--s' : g.px > W - 30 ? ' pp-ch-mk--e' : '';
         html += `<a class="pp-ch-mk pp-ch-mk--${lead.kind}${edge}" href="#${lead.anchor}" data-pp-osa="${lead.anchor}" style="left:${x(lead.at)}" title="${esc(title)}">`
@@ -654,10 +703,10 @@ function lineRow(l: ChartLine, input: LifeChartInput, S: CS, xpx: (y: number) =>
         // The life goes on past the axis: to the right edge, fading out.
         to = input.end;
         cls += ' pp-ch-ln--on';
-        label = narrow || l.deathYear === undefined ? `${l.name} →` : `${l.name} · † ${l.deathYear} →`;
+        label = narrow || l.deathYear === undefined ? `${l.name} →` : `${l.name} · † ${l.deathLabel ?? l.deathYear} →`;
     } else {
         to = l.to;
-        label = narrow || l.deathYear === undefined ? l.name : `${l.name} · † ${l.deathYear}`;
+        label = narrow || l.deathYear === undefined ? l.name : `${l.name} · † ${l.deathLabel ?? l.deathYear}`;
     }
     if (l.fadeStart) cls += ' pp-ch-ln--fs';
     const left = xpx(from);
@@ -885,13 +934,17 @@ function legendHtml(input: LifeChartInput, S: CS): string {
     if (kinds.has('life') && (input.periods.length > 1 || input.periodsUnknown)) items.push(sw('pp-ch-p--life', L.life));
     if (input.periods.length > 1) {
         if (kinds.has('youth')) items.push(sw('pp-ch-p--youth', L.youth));
-        if (kinds.has('marriage') || kinds.has('partnership')) items.push(sw('pp-ch-p--marriage', L.married));
-        if (kinds.has('widowed') || kinds.has('divorced')) items.push(sw('pp-ch-p--widowed', L.widowed));
+        // A union without a marriage is a partnership, not a marriage (spec 166 X2).
+        if (kinds.has('marriage')) items.push(sw('pp-ch-p--marriage', L.married));
+        if (kinds.has('partnership')) items.push(sw('pp-ch-p--marriage', L.partnership));
+        // The hatch is widowhood alone: the time after a divorce or a separation (the partner may live) is plain.
+        if (kinds.has('widowed')) items.push(sw('pp-ch-p--widowed', L.widowed));
     }
     if (input.residence.length) items.push(sw('pp-ch-res--1', L.residence));
-    if (input.lines.some(l => l.kind === 'partner')) {
+    const partners = input.lines.filter(l => l.kind === 'partner');
+    if (partners.length) {
         const g = input.gender === 'male' ? 'm' : input.gender === 'female' ? 'f' : 'u';
-        items.push(sw('pp-ch-sw--partner', L.spouses[g]));
+        items.push(sw('pp-ch-sw--partner', partners.some(l => l.unmarried) ? L.partners[g] : L.spouses[g]));
     }
     if (input.lines.some(l => l.kind === 'child')) items.push(`<span class="pp-ch-kid-lg">${sw('pp-ch-sw--child', L.children)}</span>`);
     return items.length ? `<p class="pp-legend pp-chart-legend">${items.join('')}</p>` : '';

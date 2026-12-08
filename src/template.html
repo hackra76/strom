@@ -1099,6 +1099,97 @@
             content: ''; flex: none; width: 6px; height: 6px; border-radius: 50%;
             border: 1.5px solid var(--text-ghost); box-sizing: border-box;
         }
+        /* One mark: live …, not running (ring) — "Research off · Switch on" (spec 172): one component everywhere, no callout */
+        .research-live--badge { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; min-width: 0; }
+        .research-live--badge[hidden] { display: none; }
+        .research-live--badge.is-reserved { visibility: hidden; }
+        .research-live--badge .sr-only {
+            position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+        }
+        .modal-header:has(> .research-live--badge) { flex-wrap: wrap; row-gap: 4px; }
+        .modal-header > .research-live--badge { margin: 0 auto 0 10px; }
+        .research-live--badge > button.rs-mark, .modal .research-live--badge > button.rs-mark {
+            position: relative; height: 20px; min-height: 0; min-width: 0; padding: 0 6px; margin: 0 -6px 0 0; border: 0; border-radius: var(--r-tag);
+            background: none; font: inherit; font-size: 12px; line-height: 1; color: var(--text-faint); cursor: pointer; white-space: nowrap; box-shadow: none;
+        }
+        .research-live--badge > button.rs-mark::after { content: ''; position: absolute; inset: -6px 0; }
+        .rs-mark--badge .rs-mark__sep { color: var(--text-faint); }
+        .rs-mark--badge .rs-mark__act { color: var(--primary); font-weight: 500; }
+        .rs-mark--badge.rs-mark--failed .rs-mark__t { color: var(--error-text); }
+        .rs-mark--badge.rs-mark--pend { height: 20px; padding: 0 6px; color: var(--text-faint); gap: 6px; }
+        .research-live--badge > button.rs-mark--why { cursor: help; }
+        .research-live--badge > button.rs-mark:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
+        @media (hover: hover) {
+            .research-live--badge > button.rs-mark:hover { background: var(--hover-bg); }
+            .research-live--badge > button.rs-mark:hover .rs-mark__act { text-decoration: underline; text-underline-offset: 2px; }
+        }
+        .research-live-badge-why, .research-live--badge > .research-live-badge-cmd {
+            flex: 1 0 100%; margin: 2px 0 0; font-size: 12px; line-height: 1.45; color: var(--text-faint); white-space: normal;
+        }
+        .research-live-badge-why[hidden] { display: none; }
+        .research-live--badge > .research-live-badge-cmd { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 6px; }
+        .research-live--badge.is-inline { margin-left: 8px; vertical-align: middle; }
+        .research-live--badge.is-end { margin-left: auto; }
+        .modal .buttons > .research-live--badge.is-foot { margin-right: auto; }
+        /* Phones: the footer stacks reversed; the mark goes above the buttons, at the left (spec 172 §9). */
+        @media (max-width: 640px) {
+            .modal .buttons > .research-live--badge.is-foot { order: 1; align-self: flex-start; margin: 0; }
+        }
+        /* "Portrait from a photo": the mark under the sentence on the research's photos (spec 172 §9, M4). */
+        .portrait-pick-badge { padding: 0 12px 8px; }
+        .portrait-pick-badge:has(> .research-live--badge[hidden]) { display: none; }
+        .portrait-pick-sheet .portrait-pick-badge { padding: 0 14px 12px; }
+        /* History (spec 172 §6): the mark at the end of the manager's heading, after the tree's name (the name gives way);
+           on the card after the state's sentence, and at the right end of the row of the person's places. */
+        .hm-heading > .research-live--badge { flex: none; margin-left: 0; }
+        .pm-lifeline-row > .research-live--badge.is-end { flex: none; margin-left: auto; }
+        .history-kinds-down > .research-live--badge, .hpf-note > .research-live--badge { margin-left: -6px; }
+        :has(> .research-live--badge:not([hidden])) > .history-off-fallback { display: none; }
+        @media (max-width: 640px) {
+            .hm-heading:has(> .research-live--badge:not([hidden])) { flex-wrap: wrap; row-gap: 2px; }
+            .hm-heading > .research-live--badge { flex: 1 0 100%; }
+            .pm-lifeline-row:has(> .research-live--badge.is-end:not([hidden])) { flex-wrap: wrap; row-gap: 2px; }
+        }
+        /* Places on the map (spec 172 §5): the mark in the place of the line "where the research looks up" — the bar's line,
+           the notices' line, the bubble's and the place menu's note; nothing of it while the mark has nothing to say. */
+        .map-status-badge { flex: 1 0 100%; display: flex; justify-content: center; }
+        /* Tree check (spec 172 §7): the research's rows greyed in the choice, the mark after the report's title, findings
+           already read greyed while off, the mark under the head of Possible duplicates (never inside its button). */
+        .kst-builtins > span.is-off { color: var(--text-faint); }
+        .kst-builtins > span.is-off::before { opacity: .45; }
+        #tree-health-modal .stv-titlebar > .research-live--badge { flex: none; }
+        .kst-ai-off :is(.kst-fd-what, .kst-fd-fix, .kst-grp-t) { color: var(--text-faint); }
+        .kst-ai-off .tov-dot { opacity: .45; }
+        .vq-group-badge { padding: 0 0 8px 40px; }
+        /* On touch the mark's 32 px target would reach 6 px into the group's head (spec 172, question 13). */
+        @media (pointer: coarse) { .vq-group-badge { padding-top: 4px; } }
+        @media (max-width: 640px) {
+            #tree-health-modal .stv-titlebar > .research-live--badge { order: 4; flex: 1 0 100%; }
+        }
+        .map-status-badge:has(> .research-live--badge[hidden]), .map-follow-badge:has(> .research-live--badge[hidden]),
+        .map-popup-badge:has(> .research-live--badge[hidden]), .place-menu-badge:has(> .research-live--badge[hidden]) { display: none; }
+        .map-follow-badge > .research-live--badge, .map-popup-badge > .research-live--badge, .place-menu-badge > .research-live--badge { margin-left: -6px; }
+        /* Search of the tree (spec 172 §8): "Searching the tree only." with the mark, under the panel's chips and as
+           one line at the end of the toolbar's results. */
+        .person-picker-resnote:has(> .research-live--badge) { display: flex; align-items: center; flex-wrap: wrap; gap: 2px 4px; }
+        .person-picker-list > .person-picker-resoff { padding: 6px 12px 8px; }
+        /* Materials, images from the research, surname variants (spec 172 §9): the mark after the window's counts and
+           in the person's section head, after the Sources title (modal header rule), after the suggestions' heading. */
+        .mw-titles > .research-live--badge { flex: none; margin-left: 8px; }
+        .materials-head > .research-live--badge { flex: none; margin-left: 0; }
+        .ss-head > .research-live--badge { margin-left: 8px; }
+        @media (max-width: 640px) {
+            .mw-titles > .research-live--badge { order: 3; margin-left: 0; }
+        }
+        /* Table, the tree's research settings, tree fixes (spec 172 §9): the mark before the status line's muted time
+           (the time gives way with "…"), after the settings' title. */
+        .tv-status-res.has-badge { display: inline-flex; align-items: center; gap: 6px; }
+        .tv-status-res.has-badge > .research-live--badge { flex: none; flex-wrap: nowrap; }
+        .tv-status-res-when { color: var(--text-faint); min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+        .research-title-row > .research-live--badge { margin-left: 10px; }
+        @media (max-width: 640px) {
+            .modal-header > .research-live--badge { order: 5; flex: 1 0 100%; margin: 0; }
+        }
         .rs-short { display: none; }
         .rs-marks__hint { font-size: 12px; color: var(--text-faint); white-space: nowrap; }
         .rs-marks__hint code, .rs-off-hint code {
@@ -2499,6 +2590,16 @@
         @media print {
             [data-img-state]::after { display: none; }
         }
+        /* The browser's print of a view with protected living people (spec 166 C7, view-print-ui.ts): one sentence
+           instead of the view; put on at beforeprint only (the app's own prints and an emulated print never get it). */
+        #print-living-note { display: none; }
+        @media print {
+            body.print-living-note > :not(#print-living-note) { display: none !important; }
+            body.print-living-note > #print-living-note {
+                display: block !important; margin: 20mm; color: #000; background: #fff;
+                font: 14pt/1.5 system-ui, -apple-system, 'Segoe UI', sans-serif;
+            }
+        }
         /* Body column: name + meta, ellipsized within the remaining width. */
         .card-body {
             flex: 1 1 auto;
@@ -3640,6 +3741,15 @@
         .hm-group-title { margin: 0; font-size: 11px; font-weight: 600; letter-spacing: 0.1em; text-transform: uppercase; color: var(--accent-text); }
         .hm-group-note { font-size: 12px; color: var(--text-faint); }
         .hm-sort { margin-left: auto; }
+        /* spec 171 §6: the filter by a place's own history beside the sort; the sort then follows it. */
+        .hm-pfilter { display: inline-flex; align-items: baseline; gap: 6px; min-width: 0; max-width: 100%; }
+        .hm-pfilter + .hm-sort { margin-left: 0; }
+        .hm-pfilter-label { font-size: 12px; color: var(--text-faint); white-space: nowrap; }
+        .modal .hm-pfilter select { min-width: 0; flex: 0 1 auto; }
+        .hm-places-how { padding-bottom: 0; }
+        /* A "·" goes with the tag or link after it: a wrap never leaves it hanging at a line's end. */
+        .hm-nowrap { white-space: nowrap; }
+        .hm-p-device { font-style: italic; }
         .hm-sort .sr-only, .hm-p-name .sr-only {
             position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
         }
@@ -3796,6 +3906,121 @@
             .hm-search { height: 44px; }
             .modal .hm-sort select { min-height: 44px; }
         }
+        /* History manager 2 (spec 171 §1): a place's row opens its detail (›); the detail's head says the regions with years and
+           its own history (▲); its events in groups by origin (▲ own history, ◇ each region, ■ the records) with a note under each. */
+        .hm-place.is-open { cursor: pointer; }
+        .hm-place .hm-chev { color: var(--text-faint); }
+        .hm-detail-place { display: block; }
+        .hm-detail-place .hm-mark { margin-right: 4px; }
+        #history-modal .hm-detail-place .hm-row-link, #history-modal .hm-detail-place button.link { font-size: 13px; }
+        .hm-detail-acts { margin: 0; display: flex; flex-wrap: wrap; gap: 4px 16px; padding-left: 18px; }
+        #history-modal .hm-detail-acts .hm-row-link { font-size: 13px; }
+        .hm-detail-why { color: var(--text-faint); }
+        .hd-origin-note {
+            margin: -2px 0 4px; padding: 0 20px 0 42px; font-size: 12.5px; line-height: 1.45; color: var(--text-faint);
+            overflow-wrap: anywhere; text-wrap: pretty;
+        }
+        #history-modal .hd-origin-note button.link { font-size: 12.5px; }
+        #history-modal .hd-origin .hd-century-head { gap: 7px; }
+        .hd-origin .hd-century-head .hm-mark { display: inline-block; }
+        .hd-origin .hd-century-head .hm-mark.is-region {
+            width: 7px; height: 7px; box-sizing: border-box; border: 1.5px solid var(--hist-mark); transform: rotate(45deg) translateY(-1px); margin: 0 2px;
+        }
+        .hd-origin .hd-century-head .hm-mark.is-place { font-size: 9px; }
+        #history-modal .hd-origin-f select { max-width: 220px; }
+        /* spec 171 §3: a task's label in a row's state (its T-number, a button to the research's Queue), "+1" with the other tasks'
+           kinds, a done region's task in a line of its own; a detail's "Tasks in the queue" with a row per task and its own ⋯. */
+        #history-modal button.hm-task-id {
+            display: inline-block; width: auto; margin: 0; padding: 0 5px; min-height: 0; border: 1px solid var(--border); border-radius: var(--r-tag);
+            background: transparent; font: inherit; font-size: 11.5px; line-height: 1.45; font-variant-numeric: tabular-nums; letter-spacing: 0.02em;
+            color: var(--text-light); cursor: pointer; vertical-align: baseline; white-space: nowrap;
+        }
+        .hm-task-more, .hm-task-last { font-size: 12px; color: var(--text-faint); font-variant-numeric: tabular-nums; white-space: nowrap; }
+        .hm-r-task { display: block; padding-left: 18px; font-size: 12px; line-height: 1.45; color: var(--text-light); overflow-wrap: anywhere; }
+        .hm-tasks { display: flex; flex-direction: column; gap: 2px; padding-top: 4px; }
+        .hm-tasks-title { margin: 0; font-size: 11px; font-weight: 600; letter-spacing: 0.1em; text-transform: uppercase; color: var(--accent-text); }
+        .hm-task-row { display: flex; align-items: center; gap: 8px; min-height: 30px; font-size: 13px; color: var(--text-light); }
+        .hm-task-text { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+        #history-modal .hm-r-state .hm-r-plan, #history-modal .hm-p-state .hm-p-plan { margin-left: 0; font-size: inherit; }
+        .hm-p-state .hm-glyph { margin-right: 6px; }
+        @media (min-width: 1025px) {
+            /* The state's column holds "Up · 37th in line · T0412 +1" (230 px before tasks). */
+            .hm-region { grid-template-columns: minmax(0, 1fr) 250px 84px 48px; }
+        }
+        @media (hover: hover) {
+            #history-modal button.hm-task-id:hover { border-color: var(--text-faint); color: var(--text); }
+        }
+        @media (pointer: coarse) {
+            /* The small label keeps its look; its tap area is 44 px high. */
+            #history-modal button.hm-task-id { position: relative; }
+            #history-modal button.hm-task-id::after { content: ''; position: absolute; left: -4px; right: -4px; top: 50%; height: 44px; transform: translateY(-50%); }
+            .hm-task-row { min-height: 44px; }
+        }
+        /* §2: Select / Done beside the head or a tab's note; "Select all (n)" over the rows; a picked row on the selection's fill;
+           the footer (Close gone, × stays) says the count and holds the actions, the result or error under them. */
+        #history-modal button.hm-pick-btn { flex: 0 0 auto; width: auto; height: 30px; padding: 0 12px; font-size: 13px; white-space: nowrap; }
+        .hm-note-line { display: flex; align-items: center; gap: 4px 14px; padding-right: 20px; }
+        .hm-note-line > .hm-note { flex: 1 1 auto; min-width: 0; }
+        #history-modal .hm-note-line > button.hm-pick-btn { margin-top: 8px; }
+        .hm-pick-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; padding: 8px 20px 2px; }
+        /* Over `.modal label` (a block, 12 px, a margin below). */
+        #history-modal .hm-pick-head label.hp2-all {
+            display: inline-flex; align-items: center; gap: 10px; min-height: 28px; margin: 0;
+            font-size: 13px; font-weight: 400; line-height: 1.35; color: var(--text); cursor: pointer;
+        }
+        #history-modal .hd-ev[data-pick-id], #history-modal .hm-hidden[data-pick-id] { cursor: pointer; }
+        #history-modal .hd-ev.is-picked, #history-modal .hm-hidden.is-picked { background: var(--sel-fill); }
+        #history-modal input.hp2-box.hd-pick { margin: 1px 0 0; }
+        #history-modal .hm-hidden input.hp2-box.hd-pick { margin-top: 2px; }
+        .modal.history-manage-modal > .buttons.hm-foot-pick { flex-wrap: wrap; justify-content: flex-start; gap: 6px 14px; }
+        .hm-pick-sum { flex: 0 1 auto; min-width: 0; margin: 0; font-size: 13.5px; font-weight: 600; color: var(--text); font-variant-numeric: tabular-nums; }
+        .hm-pick-sum.research-overview__bulk-hidden { flex: 0 1 auto; font-size: 12.5px; font-weight: 400; color: var(--warn-text); }
+        .hm-foot-pick .hm-pick-acts { margin-left: auto; display: flex; flex-wrap: wrap; gap: 8px; }
+        #history-modal .hm-foot-pick .hm-pick-acts button { width: auto; white-space: nowrap; }
+        #history-modal button.hm-pick-danger { color: var(--danger); }
+        #history-modal .hm-foot-pick button.link { width: auto; flex: 0 0 auto; min-height: 0; }
+        #history-modal .hm-foot-pick button.link.hm-pick-clear { font-size: 13px; }
+        .hm-pick-msg { flex: 1 1 100%; margin: 0; font-size: 12.5px; line-height: 1.45; color: var(--text-light); text-wrap: pretty; overflow-wrap: anywhere; }
+        .hm-pick-msg.is-error { color: var(--danger); }
+        @media (hover: hover) {
+            .hm-place.is-open:hover { background: var(--hover-bg); }
+            .hm-place.is-open:hover .hm-chev { color: var(--text); }
+        }
+        @media (max-width: 640px) {
+            /* A place in a grid (design Mista-390): name · events · ⋯ · › / its state / its actions, each on its own line. */
+            .hm-place.is-open { display: grid; grid-template-columns: minmax(0, 1fr) auto auto 12px; gap: 2px 8px; align-items: center; }
+            .hm-place.is-open > * { grid-column: 1 / -1; justify-self: start; }
+            .hm-place.is-open > .hm-p-main { grid-row: 1; grid-column: 1; justify-self: stretch; }
+            .hm-place.is-open > .hm-p-count { grid-row: 1; grid-column: 2; width: auto; justify-self: end; }
+            .hm-place.is-open > .hm-dots { grid-row: 1; grid-column: 3; }
+            .hm-place.is-open > .hm-chev { grid-row: 1; grid-column: 4; }
+            .hm-place.is-open > .hm-p-state { grid-row: 2; }
+            #history-modal .hm-place.is-open > button.hm-assign, #history-modal .hm-place.is-open > .hm-row-link { margin-top: 4px; }
+            .hd-origin-note { padding: 0 14px 0 36px; }
+            .hm-detail-acts { padding-left: 0; }
+            .hm-note-line { padding-right: 14px; }
+            .hm-pick-head { padding: 8px 14px 2px; }
+            /* The footer while selecting: a row, not the phone's column of buttons; the actions 44 px across the width. */
+            .modal.history-manage-modal > .buttons.hm-foot-pick { flex-direction: row; align-items: center; gap: 6px 12px; }
+            .modal.history-manage-modal > .buttons.hm-foot-pick > button { width: auto; }
+            .hm-foot-pick .hm-pick-acts { flex: 1 1 100%; margin-left: 0; flex-wrap: nowrap; }
+            #history-modal .hm-foot-pick .hm-pick-acts button { flex: 1 1 0; min-width: 0; min-height: 44px; padding: 8px 10px; white-space: normal; }
+            #history-modal .hm-foot-pick button.link { min-height: 44px; }
+        }
+        @media (max-width: 1024px) and (max-height: 500px) and (orientation: landscape) {
+            .hm-pick-head { padding: 4px 16px 0; }
+            /* One line of actions across the footer; a long place's name wraps inside its button. */
+            .hm-foot-pick .hm-pick-acts { flex: 1 1 100%; margin-left: 0; flex-wrap: nowrap; }
+            #history-modal .hm-foot-pick .hm-pick-acts button { flex: 1 1 auto; min-width: 0; padding: 6px 12px; white-space: normal; }
+            .modal.history-manage-modal > .buttons.hm-foot-pick { gap: 4px 12px; }
+        }
+        @media (pointer: coarse) {
+            #history-modal button.hm-pick-btn { height: 44px; }
+            #history-modal .hm-foot-pick button, #history-modal .hm-foot-pick button.link.hm-pick-clear { min-height: 44px; }
+            #history-modal .hd-origin-note button.link.hm-origin-link { display: inline-flex; align-items: center; min-height: 44px; }
+            #history-modal input.hp2-box.hd-pick, .hm-pick-head .hp2-all-box { width: 22px; height: 22px; }
+            .hm-pick-head .hp2-all { min-height: 44px; }
+        }
         /* History of places — a place's region by hand (spec 1028 §4): the picker over the manager
            or Places (560px; a bottom sheet on a phone), the step "decide again" with a note, and
            the History line of a place in Places (§4.6). */
@@ -3898,8 +4123,13 @@
             .hpf-modal .modal-content.hpf-body { padding: 4px 16px 8px; gap: 6px; }
             .hpf-modal .buttons.hpf-foot { padding: 6px 16px 8px; }
         }
+        /* spec 171 §4: "First" of a place's plan, its box before its words (over `.modal label { display: block }`). */
+        .hpf-body label.hpf-first { display: inline-flex; gap: 10px; align-self: flex-start; align-items: flex-start; font-size: 14px; line-height: 1.4; }
+        .hpf-body label.hpf-first .hp2-all-box { margin-top: 1px; }
         @media (pointer: coarse) {
             .hpf-modal .hpf-foot button, .hpf-modal button.link, #history-modal button.link.hm-detail-again { min-height: 44px; }
+            .hpf-body label.hpf-first { min-height: 44px; align-items: center; }
+            .hpf-body label.hpf-first .hp2-all-box { margin-top: 0; }
         }
         @media (hover: hover) {
             .hpf-modal button.link:hover { text-decoration-thickness: 2px; }
@@ -4019,6 +4249,36 @@
         .hm-kinds-notes { font-size: 12.5px; }
         .hm-kinds-notes > div { background-clip: padding-box; }
         .modal .hm-kinds button.link { color: var(--primary); text-decoration: underline; text-underline-offset: 2px; }
+        /* spec 171 §5: "Searching ▾" — the way of searching, the switches with "Local history by itself", the pace and
+           what the research searches in one box (the kinds' box inside, without its own frame). */
+        .hm-set-body { display: flex; flex-direction: column; gap: 8px; padding: 8px 12px 12px; min-width: 0; }
+        .hm-set-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; min-width: 0; }
+        .hm-set-label { font-size: 13px; font-weight: 600; color: var(--text); }
+        .segment.sel-seg.hm-set-seg { display: inline-flex; max-width: 100%; }
+        #history-modal .hm-set-seg > .segment-btn { padding: 5px 14px; font-size: 13px; min-width: 0; overflow-wrap: anywhere; }
+        #history-modal .hm-set-seg > .segment-btn:disabled { cursor: default; }
+        #history-modal .hm-set-seg > .segment-btn:disabled:not([aria-checked="true"]) { color: var(--text-faint); }
+        .hm-set-note { font-size: 12.5px; line-height: 1.45; color: var(--text-light); text-wrap: pretty; overflow-wrap: anywhere; }
+        .hm-set-note.hm-set-warn { color: var(--accent-text); }
+        #history-modal .hm-set-note .hm-row-link { font-size: 12.5px; }
+        .hm-set-switches { gap: 2px 20px; }
+        .hm-set-sum { min-width: 0; }
+        .hm-set .hm-set-kinds { margin: 0; border: 0; border-top: 1px solid var(--divider); border-radius: 0; background: none; }
+        .hm-set .hm-set-kinds > .hm-kinds-head { padding: 6px 0 0; }
+        /* The switches' knobs reach 6 px past their rows: room on the right. */
+        .hm-set .hm-set-kinds > .hm-kinds-body { padding: 0 8px 0 0; border-top: 0; }
+        @media (max-width: 640px) {
+            .hm-set-body { padding: 8px 10px 10px; }
+            .segment.sel-seg.hm-set-seg { display: flex; width: 100%; }
+            #history-modal .hm-set-seg > .segment-btn { flex: 1 1 0; padding: 6px 8px; }
+        }
+        @media (max-width: 1024px) and (max-height: 500px) and (orientation: landscape) {
+            /* The header stays within a third of the height: open, the box scrolls by itself. */
+            .hm-set-body { max-height: 18vh; max-height: 18dvh; overflow-y: auto; padding: 6px 10px 8px; gap: 6px; }
+        }
+        @media (pointer: coarse) {
+            #history-modal .hm-set-seg > .segment-btn { min-height: 44px; }
+        }
         .hm-fill { display: flex; align-items: baseline; gap: 6px; min-width: 0; font-size: 12px; line-height: 1.4; color: var(--research); }
         .hm-fill-dot { flex: none; box-sizing: border-box; width: 8px; height: 8px; border-radius: 50%; border: 1.5px dashed var(--research); align-self: center; }
         .hm-fill.is-running .hm-fill-dot { border-style: solid; background: var(--research); }
@@ -4244,6 +4504,13 @@
             border: 1px solid var(--border); border-radius: 7px; background: var(--surface); color: var(--text); font: inherit; font-size: 13px;
         }
         .hd-menu-people { max-height: 260px; overflow-y: auto; }
+        /* spec 171 §4: "Park ›" with its reason; a refusal in an open menu; Plan's AI badge in a menu item. */
+        label.hd-menu-field { display: block; margin: 4px 0 0; padding: 4px 4px 0; border-top: 1px solid var(--divider); }
+        label.hd-menu-field > span { display: block; padding: 2px 6px 4px; font-size: 12px; color: var(--text-faint); }
+        label.hd-menu-field input.hd-menu-search { width: calc(100% - 4px); margin: 0 2px 4px; }
+        .hd-menu-note.is-err { color: var(--danger); }
+        .hm-menu .pm-lifeline-hmenu-label .research-ai-badge { margin-left: 6px; }
+        .hd-menu-sheet label.hd-menu-field { padding: 6px 12px 4px; }
         .hd-who-pop { padding: 8px 6px 6px; }
         .hd-who-title { padding: 4px 10px 6px; font-size: 13px; font-weight: 600; color: var(--text); }
         .hd-who-note { margin: 0; padding: 0 10px 6px; font-size: 12px; line-height: 1.4; color: var(--text-faint); text-wrap: pretty; }
@@ -4907,6 +5174,8 @@
             margin-right: 8px;
         }
         .rel-item-name { min-width: 0; }
+        /* A locked person's link kind as text (spec 166 C27): quiet, never squeezes the name. */
+        .parent-rel-type-text { flex: 0 0 auto; font-size: 12px; color: var(--text-light); white-space: nowrap; }
         .rel-status-select:focus {
             outline: none;
             border-color: var(--primary);
@@ -6884,7 +7153,52 @@
         .modal.modal--lg.places-modal { width: 860px; max-width: min(860px, 94vw); }
         /* Rename, split and "use for the others" answer with a toast and its Undo: above the dialog's overlay (200). */
         body:has(#places-modal) .toast:not([data-kind="materials"]) { z-index: 250; }
-        .places-intro { margin: 4px 0 6px; font-size: 13px; color: var(--text-light); line-height: 1.5; }
+        /* How a place gets onto the map (DEV mista-dohledani §3): numbered quiet lines, no frame. */
+        .places-steps-box { margin: 4px 0 8px; }
+        .places-modal button.places-steps-toggle {
+            min-height: 0; padding: 0; border: 0; background: none; font: inherit; font-size: 13px; font-weight: 600;
+            color: var(--text-light); text-align: left; white-space: normal; cursor: pointer;
+        }
+        .places-steps { margin: 6px 0 0; padding: 0; list-style: none; counter-reset: pstep; display: flex; flex-direction: column; gap: 4px; }
+        .places-steps[hidden] { display: none; }
+        .places-steps > li {
+            counter-increment: pstep; display: grid; grid-template-columns: 14px minmax(16px, auto) minmax(0, 1fr); gap: 0 6px; align-items: baseline;
+            font-size: 13px; line-height: 1.5; color: var(--text-light); overflow-wrap: anywhere;
+        }
+        /* The glyph column is as wide as its widest glyph (the AI badge of
+           step 2) and shared by all steps, so the texts stay aligned. */
+        @supports (grid-template-columns: subgrid) {
+            .places-steps:not([hidden]) { display: grid; grid-template-columns: 14px minmax(16px, auto) minmax(0, 1fr); column-gap: 6px; }
+            .places-steps > li { grid-column: 1 / -1; grid-template-columns: subgrid; }
+        }
+        .places-steps > li::before { content: counter(pstep); font-weight: 600; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+        .places-step-g { font-weight: 700; color: var(--text-muted); text-align: center; white-space: nowrap; }
+        .places-step-g .research-ai-badge { margin-left: 0; white-space: nowrap; }
+        .places-steps--empty { gap: 10px; margin: 4px 0 6px; }
+        .places-steps--empty > li { color: var(--text); }
+        .places-step-body { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; min-width: 0; }
+        .places-step-body .place-near { align-self: stretch; }
+        .place-empty-next { margin: 0; font-size: 13px; color: var(--text-light); }
+        .place-search-who { margin: 0; }
+        .place-none-fits-line { margin: 0; font-size: 13px; color: var(--text-light); }
+        /* The groups of the list by whose turn it is (§2). */
+        .places-turn { padding: 14px 0 2px; }
+        .places-turn:first-child { padding-top: 4px; }
+        .places-turn[hidden] { display: none; }
+        .places-turn-head {
+            margin: 0; font-size: 11px; font-weight: 600; letter-spacing: .12em; text-transform: uppercase; color: var(--accent-text);
+            overflow-wrap: anywhere;
+        }
+        .places-turn-n { margin-left: 4px; letter-spacing: 0; color: var(--text-light); font-variant-numeric: tabular-nums; }
+        .places-turn-sub {
+            display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; margin: 2px 0 0;
+            font-size: 12.5px; line-height: 1.45; color: var(--text-light); overflow-wrap: anywhere;
+        }
+        .places-modal button.places-turn-act {
+            min-height: 0; padding: 0; border: 0; background: none; font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer;
+            color: var(--primary-dark); text-align: left; white-space: normal;
+        }
+        .places-modal button.places-turn-act.is-research { color: var(--research); }
         .places-list { display: flex; flex-direction: column; }
         /* Footer: housekeeping (clean orphans) on the left, Close on the right. */
         .modal .places-footer { justify-content: space-between; flex-wrap: wrap; }
@@ -6965,7 +7279,6 @@
         }
         .place-pin-none { flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 10px; }
         .place-pin-label { font-size: 13px; line-height: 1.4; overflow-wrap: anywhere; }
-        .place-pin-mark { color: var(--primary-dark); }
                 .place-nearest { font-size: 12px; line-height: 1.4; color: var(--text-light); }
         /* Place identification (spec 034): the state badge and the origin badge, anywhere a place is shown. */
         .place-state, .place-origin {
@@ -6988,17 +7301,22 @@
         .place-state[data-state="check"] { background: var(--warn-soft); color: var(--warn-text); border: 1.5px solid var(--warn-text); }
         .place-state[data-state="verified"] { background: var(--primary-soft); color: var(--primary-dark); border-color: var(--primary); }
         .place-state[data-state="town"] { background: var(--primary-soft); color: var(--primary-dark); }
+        .place-state[data-state="placed"] { background: var(--surface); color: var(--text); border-color: var(--border); }
+        .place-state[data-state="missed"] { background: var(--surface); color: var(--text); border: 1px dashed var(--text-faint); }
         .place-origin[data-origin="research"] { background: var(--research-soft); color: var(--research); }
         .place-origin[data-origin="hand"] { background: var(--surface-2); color: var(--text); }
         .place-origin[data-origin="map"] { background: var(--primary-soft); color: var(--primary-dark); }
         .place-origin[data-origin="other"] { background: var(--surface-2); color: var(--text); }
+        .place-origin[data-origin="pick"] { background: var(--primary-soft); color: var(--primary-dark); }
+        .place-origin[data-origin="decided"] { background: var(--research-soft); color: var(--research); }
+        .place-origin[data-origin="unknown"] { background: var(--surface-2); color: var(--text-light); font-weight: 500; }
         .place-pin-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; }
         .place-pin-state { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; }
         .place-pin-text { margin: 0; font-size: 12.5px; line-height: 1.45; color: var(--text-light); overflow-wrap: anywhere; }
         .place-pin-text[data-tone="warn"] { color: var(--warn-text); }
         .place-pin[data-state="check"] { border: 1px solid var(--warn-line); background: var(--surface); }
         .place-pin[data-state="confirm"] { border: 1px solid var(--warn-line); }
-        .place-pin[data-state="queued"], .place-pin[data-state="running"] { background: var(--research-soft); }
+        .place-pin[data-state="queued"], .place-pin[data-state="running"] { background: var(--surface-2); }
         /* The research's steps: the research's colour, never the app's primary. */
         .places-modal button.place-look, .places-modal button.place-check {
             min-height: 0; padding: 0; border: 0; background: none; font: inherit; font-size: 12.5px; font-weight: 600;
@@ -7066,9 +7384,9 @@
             border-radius: var(--sel-r); font: inherit; font-size: 12.5px; cursor: pointer; white-space: nowrap;
         }
         .places-chip-icon { font-weight: 700; color: var(--text-light); }
-        .places-chip[data-filter="check"] .places-chip-icon, .places-chip[data-filter="confirm"] .places-chip-icon { color: var(--warn-text); }
+        .places-chip[data-filter="decide"] .places-chip-icon { color: var(--warn-text); }
         .places-chip[data-filter="research"] .places-chip-icon { color: var(--research); }
-        .places-chip[data-filter="map"] .places-chip-icon { color: var(--primary-dark); }
+        .places-chip[data-filter="done"] .places-chip-icon { color: var(--primary-dark); }
         .places-chip-n { font-weight: 600; color: var(--text-light); }
         .places-modal button.places-select-btn, .places-modal button.places-more-btn {
             flex: none; min-height: 30px; padding: 0 12px; border: 1px solid var(--border); border-radius: var(--sel-r);
@@ -7089,20 +7407,9 @@
         .places-more-item.is-research .places-more-title { color: var(--research); font-weight: 600; }
         .places-more-sub { font-size: 12px; line-height: 1.4; color: var(--text-light); }
         .places-more-sep { height: 1px; margin: 4px 6px; background: var(--divider); }
-        .places-context { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; font-size: 13px; line-height: 1.45; }
-        .places-context-icon { font-weight: 700; color: var(--text-light); }
-        .places-context-icon[data-tone="warn"] { color: var(--warn-text); }
-        .places-context-icon[data-tone="research"] { color: var(--research); }
-        .places-context-icon[data-tone="faint"] { color: var(--text-faint); }
-        .places-context-text { flex: 1 1 240px; min-width: 0; color: var(--text-light); overflow-wrap: anywhere; }
-        .places-modal button.places-context-act {
-            min-height: 0; padding: 0; border: 0; background: none; font: inherit; font-size: 13px; font-weight: 600; cursor: pointer;
-            color: var(--primary-dark); text-align: left; white-space: normal;
-        }
-        .places-modal button.places-context-act.is-research { color: var(--research); }
         .places-bulk {
-            display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; border-radius: var(--r-lg);
-            border: 1px solid var(--research-line); background: var(--research-soft);
+            display: flex; flex-direction: column; gap: 8px; padding: 12px 0 4px;
+            border: 0; border-top: 1px solid var(--divider); border-radius: 0; background: none;
         }
         .places-bulk p { margin: 0; }
         .places-bulk-head { font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
@@ -7171,11 +7478,6 @@
         .place-search-row { display: flex; gap: 8px; min-width: 0; }
         .place-search-row .place-query { flex: 1 1 auto; }
         .places-modal button.place-search-go { flex: none; height: 36px; padding: 0 14px; font-size: 13.5px; font-weight: 600; }
-        .place-attach-note {
-            display: flex; gap: 8px; align-items: flex-start; padding: 8px 10px; border-radius: 8px;
-            background: var(--primary-soft); color: var(--primary-dark); font-size: 13px; line-height: 1.45;
-        }
-        .place-attach-mark { font-weight: 700; }
         .place-results { display: flex; flex-direction: column; }
         .places-modal button.place-candidate {
             display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; width: 100%; min-width: 0;
@@ -7377,6 +7679,12 @@
         .waiting-place-cand-name { font-size: 14.5px; font-weight: 600; color: var(--text); overflow-wrap: anywhere; }
         .waiting-place-cand-where { font-size: 12.5px; color: var(--text-light); overflow-wrap: anywhere; }
         .waiting-place-cand-why { font-size: 13px; color: var(--text); overflow-wrap: anywhere; }
+        /* Who suggests and who decides (DEV mista-dohledani §8): the candidate's "◆ Suggested by the research",
+           the source of a conflict's location now and, for a person's location, that the research only asks. */
+        .waiting-place-who { margin: 2px 0 0; font-size: 12.5px; line-height: 1.4; color: var(--text-faint); overflow-wrap: anywhere; text-wrap: pretty; }
+        .waiting-place-cand-text > .place-origin { align-self: flex-start; }
+        .waiting-place-cand-origin { display: flex; min-width: 0; }
+        .waiting-place-hand { font-size: 12.5px; line-height: 1.4; color: var(--text-light); overflow-wrap: anywhere; text-wrap: pretty; }
         .waiting-place-cand-warn { font-size: 12.5px; color: var(--warn-text); overflow-wrap: anywhere; }
         .waiting-place-cand-src { font-size: 12px; color: var(--text-light); overflow-wrap: anywhere; }
         a.waiting-place-cand-src { color: var(--primary-dark); }
@@ -7519,7 +7827,7 @@
             .places-modal button.place-find:hover { background: var(--primary-soft); }
             .places-modal button.places-more-btn:hover, .places-modal button.places-more-item:not(:disabled):hover { background: var(--surface-2); }
             .places-modal button.place-look:hover, .places-modal button.place-check:hover,
-            .places-modal button.places-context-act:hover { text-decoration: underline; }
+            .places-modal button.places-turn-act:hover, .places-modal button.places-steps-toggle:hover { text-decoration: underline; }
         }
         .map-popup-fix {
             width: 100%;
@@ -7553,7 +7861,7 @@
             .modal select.places-sort { max-width: 45%; }
             /* Nothing to clean: no stacked disabled button over Close. */
             .modal .places-footer .places-clean-orphans:disabled { display: none; }
-            .places-intro { display: none; }
+            .places-steps > li { font-size: 12.5px; }
             .places-top { padding: 8px 16px 10px; }
             .places-selbar { padding: 12px 16px; }
             .places-selbar-count { flex: 1 0 100%; }
@@ -7573,20 +7881,20 @@
             .places-modal > .modal-header h2 { font-size: 16px; }
             .places-bar { padding: 4px 16px; }
             .place-row { padding: 8px 0; gap: 6px; }
-            .places-intro { display: none; }
-            /* The summary and the context sentence share one line that scrolls sideways. */
+            /* The folded steps and the summary share one line that scrolls sideways. */
             .places-top {
                 flex-direction: row; align-items: center; gap: 12px; padding: 4px 16px;
                 overflow-x: auto; scrollbar-width: none; overscroll-behavior-x: contain;
             }
             .places-top::-webkit-scrollbar { display: none; }
-            .places-top > .places-summary, .places-top > .places-context-host { flex: none; }
+            .places-top > .places-summary, .places-top > .places-steps-box { flex: none; }
+            .places-top > .places-steps-box { margin: 0; }
+            .places-modal .places-top button.places-steps-toggle { white-space: nowrap; }
             .places-top .places-chips { flex-wrap: nowrap; overflow: visible; }
-            .places-top .places-context { flex-wrap: nowrap; white-space: nowrap; }
-            .places-top .places-context-text { flex: none; overflow-wrap: normal; }
-            .places-top > .places-bulk-host:empty, .places-top > .places-context-host:empty { display: none; }
-            /* An open ⋯ menu or a preview of a step for all needs the room below: back to a column. */
-            .places-top:has(.places-more:not([hidden])), .places-top:has(> .places-bulk-host:not(:empty)) {
+            .places-top > .places-bulk-host:empty { display: none; }
+            /* An open ⋯ menu, opened steps or a preview of a step for all need the room below: back to a column. */
+            .places-top:has(.places-more:not([hidden])), .places-top:has(> .places-bulk-host:not(:empty)),
+            .places-top:has(.places-steps:not([hidden])) {
                 flex-direction: column; align-items: stretch; overflow: visible;
             }
             .modal .places-footer { padding: 4px 16px; }
@@ -7610,7 +7918,8 @@
             .places-modal input.place-near-town { height: 44px; font-size: 16px; }
             .places-modal .place-hand-zoom button { width: 44px; height: 44px; }
             .places-modal button.places-chip, .places-modal button.places-select-btn, .places-modal button.places-more-btn,
-            .places-modal button.places-context-act, .places-modal button.places-more-item { min-height: 44px; }
+            .places-modal button.places-turn-act, .places-modal button.places-more-item,
+            .places-modal button.places-steps-toggle, .places-modal button.place-pin-open { min-height: 44px; }
             .places-modal button.places-more-btn { min-width: 44px; }
             .places-modal button.place-look, .places-modal button.place-check, .places-modal button.place-answer,
             .places-modal button.place-keep, .places-modal .places-selbar button, .places-modal button.places-bulk-go,
@@ -7629,6 +7938,14 @@
         body:has(#houses-modal) .toast:not([data-kind="materials"]) { z-index: 250; }
         .houses-modal > .modal-header h2 { flex: 0 1 auto; min-width: 0; }
         .houses-modal > .modal-header > button.help-mark { margin-left: 10px; margin-right: auto; }
+        /* Spec 172: the mark "Research off" after the help mark takes the free room (auto), not the help mark. */
+        .houses-modal > .modal-header:has(> .research-live--badge:not([hidden])) > button.help-mark { margin-right: 0; }
+        .houses-modal button.places-chip.is-off { color: var(--text-faint); border-color: var(--divider); background: none; cursor: default; }
+        .pp-sub:has(> .research-live--badge:not([hidden])) { display: flex; align-items: center; flex-wrap: wrap; min-height: 20px; }
+        .pp-sub > .research-live--badge:not(.is-inline) { margin-left: 0; }
+        .map-houses-badge { display: inline-flex; align-items: center; }
+        .map-houses-badge[hidden] { display: none; }
+        .map-kinds-houses-badge { padding: 0 12px 6px 40px; }
         /* Terms in the header: only where the window has no footer (a phone, also held sideways). */
         .houses-modal button.houses-head-terms {
             display: none; flex: none; align-items: center; min-height: 36px; padding: 0 12px; border: 1px solid var(--border);
@@ -7996,6 +8313,9 @@
             .modal.houses-modal > .houses-bar::-webkit-scrollbar { display: none; }
             .houses-modal button.houses-head-terms { display: inline-flex; grid-column: 4; grid-row: 1; align-self: center; margin: 0 2px 0 4px; }
             .houses-modal > .modal-header > .close-btn { grid-column: 5; grid-row: 1; align-self: center; }
+            .houses-modal > .modal-header > .research-live--badge { grid-column: 1 / -1; grid-row: 2; margin: 0; padding: 0 16px 4px; }
+            .modal.modal--lg.houses-modal:has(> .modal-header > .research-live--badge:not([hidden])) { grid-template-rows: auto auto minmax(0, 1fr); }
+            .houses-modal:has(> .modal-header > .research-live--badge:not([hidden])) > .modal-content { grid-row: 3; }
             .houses-modal > .modal-content { grid-column: 1 / -1; grid-row: 2; border-top: 1px solid var(--divider); padding: 0 16px 12px; }
             .modal.houses-modal > .houses-footer { display: none; }
             .houses-intro { display: none; }
@@ -8426,6 +8746,10 @@
             text-align: left; font: inherit; font-size: 14px; color: var(--text); cursor: pointer;
         }
         .modal button.pm-rod-item[aria-disabled="true"] { color: var(--text-faint); cursor: default; }
+        /* "Family" with its count on the right (spec 166 C30), as on the person page. */
+        .modal button.pm-rod-item--fam { display: flex; align-items: baseline; gap: 12px; }
+        .pm-rod-item--fam .pm-rod-item-t { flex: 1 1 auto; min-width: 0; }
+        .pm-rod-item--fam .pm-rod-item-n { flex: none; font-size: 12.5px; color: var(--text-light); font-variant-numeric: tabular-nums; }
         .pm-rod-menu-note { margin: 4px 10px 6px; font-size: 12px; line-height: 1.4; color: var(--text-faint); }
         .modal button.pm-rod-item--sub::after { content: ' ▸'; color: var(--text-faint); }
         .modal button.pm-rod-item--sub[aria-expanded="true"]::after { content: ' ▾'; }
@@ -8573,6 +8897,18 @@
         /* A place without a location (spec 034 §8): its state as a small badge after it; both open the place menu. */
         .pm-lifeline-place .pm-place-badge { margin-left: 2px; vertical-align: 1px; cursor: pointer; white-space: nowrap; }
         .pm-lifeline-place .pm-place-badge.is-small { font-size: 11px; padding: 0 6px; }
+        /* A place with a location (DEV mista-dohledani §7): only the muted mark of its source; "! suspicious"
+           before it is a button that opens the place menu (the name opens the map). */
+        .pm-place-origin { margin-left: 3px; font-size: 11px; font-weight: 700; color: var(--text-faint); cursor: default; }
+        .pm-place-origin[data-origin="research"], .pm-place-origin[data-origin="decided"] { color: var(--research); }
+        .modal button.pm-place-menu-btn {
+            display: inline; position: relative; min-height: 0; min-width: 0; margin: 0 0 0 2px; padding: 0; border: 0; border-radius: 6px;
+            background: none; font: inherit; line-height: inherit; color: inherit; vertical-align: baseline; cursor: pointer;
+        }
+        .modal button.pm-place-menu-btn .pm-place-badge { margin-left: 0; }
+        .modal button.pm-place-menu-btn:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
+        /* Touch: a 44 px tall target around the small badge, the row's line height unchanged. */
+        @media (pointer: coarse) { .modal button.pm-place-menu-btn::after { content: ''; position: absolute; inset: -13px -4px; } }
         /* A range of the history layer (round 4 §2.8): the start, "–end" on the line under it; the column stays narrow. */
         .pm-lifeline-year .pp-yr { display: inline-flex; flex-direction: column; align-items: flex-start; white-space: nowrap; }
         .pm-lifeline-year .pp-yr b { font-weight: inherit; }
@@ -8848,6 +9184,23 @@
         .k-historyState.is-place-row.is-find-one .pm-lifeline-desc { flex-wrap: wrap; column-gap: 6px; row-gap: 0; white-space: normal; }
         .k-historyState.is-find-both .pm-lifeline-hfind-text,
         .k-historyState.is-place-row.is-find-one .pm-lifeline-hfind-text { overflow: visible; }
+        /* spec 171 §6: one row for all the person's places — items whole, wrapping between them, a "·" before each next. */
+        .pm-lifeline-row.is-places .pm-lifeline-desc { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; min-width: 0; }
+        .pm-hp-title { color: var(--hist-meta, var(--text-faint)); margin-right: -6px; }
+        .pm-hp-item { white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+        .pm-hp-item + .pm-hp-item::before { content: '·'; margin-right: 6px; color: var(--text-faint); }
+        .pm-hp-name { font-weight: 500; }
+        .pm-hp-state { color: var(--text-secondary); }
+        .pm-hp-menu { width: 320px; }
+        .pm-hp-menu-row { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; }
+        .pm-hp-menu-note { margin: 0; padding: 4px 10px 6px; font-size: 12px; line-height: 1.4; color: var(--text-faint); overflow-wrap: anywhere; }
+        .pm-hp-manage { border-top: 1px solid var(--divider); border-radius: 0; margin-top: 4px; }
+        .pm-hp-sheet .pm-hp-menu-row { padding: 10px 16px; min-height: 44px; box-sizing: border-box; justify-content: center; }
+        .pm-hp-sheet .pm-hp-menu-note { padding: 4px 16px 8px; font-size: 13px; }
+        .modal button.pm-hp-menu-link { font-size: inherit; }
+        @media (pointer: coarse) {
+            .modal button.pm-lifeline-hplaces, .pm-hp-menu button.pm-hp-menu-link { min-height: 44px; }
+        }
         /* "Not searched yet" with its close button (spec 020 K1.6); a phone: one line like the find row. */
         .k-historyState.is-strip .pm-lifeline-desc { padding-right: 26px; }
         .k-historyState.is-find-one .pm-lifeline-hstrip-on { flex: none; white-space: nowrap; }
@@ -8937,9 +9290,9 @@
             border-bottom: 1px solid var(--divider);
         }
         .place-menu-name { font-size: 14px; font-weight: 600; color: var(--text); overflow-wrap: anywhere; }
-        .place-menu-state { font-size: 12.5px; line-height: 1.4; color: var(--text-light); overflow-wrap: anywhere; text-wrap: pretty; }
-        .place-menu-state[data-state="confirm"] { color: var(--warn-text); }
-        .place-menu-state[data-state="queued"], .place-menu-state[data-state="running"] { color: var(--research); }
+        /* The head says the state and the source in their small badges (§7); an undetermined place its why. */
+        .place-menu-state { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
+        .place-menu-why { font-size: 12.5px; line-height: 1.4; color: var(--text-light); overflow-wrap: anywhere; text-wrap: pretty; }
         button.place-menu-item {
             display: flex; align-items: center; gap: 6px; width: 100%; box-sizing: border-box; min-height: 0; margin: 0;
             padding: 9px 10px; border: none; border-radius: var(--r-sm); background: none; color: var(--text);
@@ -8956,7 +9309,7 @@
         .place-menu-note { margin: 4px 0 0; padding: 8px 10px 4px; border-top: 1px solid var(--divider); font-size: 12px; line-height: 1.45; color: var(--text-faint); text-wrap: pretty; }
         .place-menu-sheet .place-menu-head { padding: 2px 16px 10px; }
         .place-menu-sheet .place-menu-name { font-size: 15px; }
-        .place-menu-sheet .place-menu-state { font-size: 13px; }
+        .place-menu-sheet .place-menu-why { font-size: 13px; }
         .place-menu-sheet button.place-menu-item { min-height: 48px; padding: 10px 16px; font-size: 15px; }
         .place-menu-sheet .place-menu-note { padding: 10px 16px 6px; font-size: 13px; }
         @media (pointer: coarse) { button.place-menu-item { min-height: 44px; } }
@@ -11040,10 +11393,10 @@
         /* ===== View mode (spec 153 §0): one class on the root, body.browse-mode (src/ui/browse-mode-ui.ts).
            It hides every edit, check mark and research action the page or the renderer draws; what the code
            builds (menus, sheets, dialogs) is never built in it. A card keeps its size: the marks' room
-           classes stay, only the marks go. The story's fold stays (unlike body.view-mode-print). ===== */
+           classes stay, only the marks go. The story's fold and the reliability mark stay (spec 166 K2.7). ===== */
         body.browse-mode :is(.edit-only, .toolbar-buttons, #toolbar-family-btn, #research-menu-wrap, #add-person-btn, .add-person-round, .bottom-bar-fab) { display: none !important; }
         body.browse-mode .person-card :is(.add-btn, .rel-link-icon) { display: none !important; }
-        body.browse-mode #tree-canvas .person-card > :is(.lock-icon, .card-status-mark) { display: none !important; }
+        body.browse-mode #tree-canvas .person-card > .lock-icon { display: none !important; }
         body.browse-mode :is(.card-signal, .card-signal-stack, .card-signal-dot, .card-signal-dot--back, .card-agent, .card-agent-mark, .card-agent-dot, .card-done) { display: none !important; }
         /* A gift or a file in view mode: no "only in the browser" pill or file link (the own app keeps its ⋯ row). */
         body.browse-mode.browse-file :is(#unsaved-copy-indicator, #file-link-indicator) { display: none !important; }
@@ -11195,11 +11548,10 @@
             body.browse-mode:not(.data-locked) #empty-state > .vw-empty { padding: 24px 16px; }
         }
         @media (pointer: coarse) { .vw-empty button.vw-edit-plain { height: 44px; padding: 0 18px; } }
-        /* §6 Print in view mode (body.view-mode-print, put on at beforeprint): what the screen shows — no check's status mark
-           (today's print keeps it), no agent, research or lock mark, no control of editing or of the mode. */
-        body.browse-mode.view-mode-print #tree-canvas .person-card > .card-status-mark { display: none !important; }
+        /* §6 Print in view mode (body.view-mode-print, put on at beforeprint): what the screen shows — the reliability mark
+           as on the screen (spec 166 K2.7), no agent, research or lock mark, no control of editing or of the mode. */
         @media print {
-            body.browse-mode :is(#vw-mode-group, #vw-edit-btn, .vw-why, .vw-follow, .vw-edit-plain, #live-panel, .card-done, .card-status-mark,
+            body.browse-mode :is(#vw-mode-group, #vw-edit-btn, .vw-why, .vw-follow, .vw-edit-plain, #live-panel, .card-done,
                 .card-signal, .card-signal-stack, .card-signal-dot, .card-agent, .card-agent-mark, .card-agent-dot, .add-btn, .rel-link-icon,
                 .tv-legend-btn, .edit-only) { display: none !important; }
         }
@@ -11397,17 +11749,13 @@
             .zoom-controls button:nth-child(3) { display: none; }
         }
 
-        /* Anniversaries panel — "on this day" card with a copper left rim. */
+        /* Anniversaries panel — "on this day": a plain list, no rim, no tint (spec 122). */
         .anniversaries-summary { margin-bottom: 10px; }
         .anniversaries-summary:empty { display: none; }
         .anniversaries-list {
             display: flex;
             flex-direction: column;
             gap: 4px;
-            padding: 4px 4px 4px 14px;
-            border-left: 3px solid var(--accent);
-            background: var(--surface-2);
-            border-radius: 0 var(--r-lg) var(--r-lg) 0;
         }
         .anniversary-row {
             display: flex;
@@ -11578,7 +11926,7 @@
         #export-modal.scope-view .menu-option:not([data-view-ok]) .option-desc { display: none; }
         #export-modal.scope-view .menu-option:not([data-view-ok]) .option-scope-note { display: block; }
         #export-modal.scope-view .menu-option:disabled { opacity: 0.55; cursor: default; }
-        /* A list of people (spec 084 §12): GEDCOM and the JSON backup narrowed to the list, the rest as in the view scope. */
+        /* A list of people (spec 084 §12, spec 166 N10): every format the view scope has, GEDCOM and the JSON backup with their lines for the list. */
         #export-modal.scope-list .option-desc-list { display: block; }
         #export-modal.scope-list .menu-option:has(.option-desc-list) .option-desc-tree { display: none; }
         #export-modal.scope-list .menu-option:not([data-list-ok]) .option-desc { display: none; }
@@ -11604,6 +11952,13 @@
         .export-person-btn svg { flex: none; color: var(--text-light); }
         .export-person-n { font-size: 12.5px; color: var(--text-light); }
         #export-person-depth { min-width: 0; max-width: 100%; }
+        /* The extended cut (spec 163): one choice under the depth, offered only when it adds someone. */
+        #export-modal label.export-person-ext { display: grid; grid-template-columns: 16px minmax(0, 1fr); align-items: start; gap: 8px; margin: 0; font-size: 13px; font-weight: inherit; color: var(--text); cursor: pointer; }
+        #export-modal label.export-person-ext[hidden], .export-person-ext[hidden] { display: none; }
+        #export-modal .export-person-ext input[type="checkbox"] { margin: 2px 0 0; }
+        .export-person-ext-t { min-width: 0; overflow-wrap: anywhere; }
+        .export-person-ext .export-person-n { display: block; margin-top: 2px; }
+        .export-person-ext-d { display: block; margin-top: 2px; font-size: 12.5px; line-height: 1.45; color: var(--text-light); }
         .export-person-note { margin: 0; font-size: 12.5px; line-height: 1.45; color: var(--text-light); text-wrap: pretty; }
         .export-person-note .link-button { font-size: 12.5px; }
         @media (hover: hover) { .export-person-btn:hover { border-color: var(--sel-mute); } }
@@ -11618,6 +11973,8 @@
             .export-scope .segment.sel-seg > .segment-btn { min-height: 44px; }
             .export-list-field select { min-height: 44px; }
             .export-person-btn, #export-person-depth { min-height: 44px; }
+            #export-modal label.export-person-ext { grid-template-columns: 20px minmax(0, 1fr); min-height: 44px; }
+            #export-modal .export-person-ext input[type="checkbox"] { width: 20px; height: 20px; margin: 0; }
         }
         @media (min-width: 641px) and (max-width: 1024px) {
             .export-person-btn { min-height: 36px; }
@@ -12124,10 +12481,6 @@
         /* The person selected in another window (spec 079 §2): the card's ring as an outline of the bar. */
         .timeline-bar.window-selected .tl-bar-rect { stroke: var(--primary); stroke-width: 3; }
         .timeline-bar.window-selected .tl-name { font-weight: 700; }
-        @media (max-width: 640px) {
-            /* The narrow label column is for NAMES; the bar shows the era. */
-            .tl-name .tl-yr { display: none; }
-        }
         .timeline-bar.search-dim { opacity: 0.28; }
         /* The window's selection with This view or the Whole tree (spec 098 §11a, 11a·2): its rows outlined
            with a dashed line, the others dimmed; the focus and the person of another window keep their ring. */
@@ -12163,7 +12516,9 @@
         .timeline-bar.is-open .tl-name, .timeline-bar.is-pinned .tl-name { font-weight: 600; }
         .timeline-bar.is-open .tl-name { align-items: flex-start; }
         .tl-open-name { display: flex; flex-direction: column; min-width: 0; padding-top: 7px; font-family: var(--font-serif); font-size: 13px; }
-        .tl-open-name .tl-nm { white-space: normal; overflow-wrap: anywhere; -webkit-hyphens: auto; hyphens: auto; }
+        /* The open row's name breaks only at spaces and hyphens, never inside a word (DEV osa-jmena §5). */
+        .tl-open-name .tl-nm { white-space: normal; overflow-wrap: normal; -webkit-hyphens: manual; hyphens: manual; }
+        @media (max-width: 640px) { .tl-open-name { font-size: 12px; } }
         .tl-open-meta { margin-top: 2px; font-family: var(--font-sans); font-size: 11px; font-weight: 400; color: var(--text-light); white-space: normal; }
         .tl-chart { position: relative; width: 100%; height: 100%; overflow: hidden; cursor: default; }
         .tl-chart .pp-chart { margin: 0; }
@@ -12203,6 +12558,8 @@
         .tld-ev-t { line-height: 1.4; overflow-wrap: anywhere; }
         .tld-ev-meta { display: block; font-size: 12px; color: var(--text-light); overflow-wrap: anywhere; }
         .tld-ev--fam .tld-ev-t { color: var(--text-light); }
+        /* The relation to the person in a chronology (spec 164 §12): muted, the text's font, before the name (detail, person card). */
+        .ev-rel { color: var(--text-light); font-family: var(--font-sans); font-weight: 400; }
         .tld-ev.is-on { background: var(--sel-fill); box-shadow: inset 0 -2px 0 var(--sel-line); }
         .tld-proof--no { color: var(--text-faint); }
         .tld .tld-pl, .tld .tld-house { display: inline; padding: 0; font-size: inherit; text-align: left; white-space: normal; }
@@ -12215,6 +12572,61 @@
         .tld-hev-a { font-size: 12px; color: var(--text-light); }
         .tld-places li { display: grid; grid-template-columns: 82px minmax(0, 1fr); column-gap: 8px; padding: 4px 0; }
         .tld-sec-act { margin-top: 4px; padding: 0; font-size: 13px; }
+        /* The axis's kind filter hides some of the person's history (spec 166 C24): the sentence, then its filter. */
+        .tld-hist-filter-open { display: block; margin-bottom: 6px; text-align: left; }
+        @media (pointer: coarse) { .tld-hist-filter-open { min-height: 44px; } }
+        /* The Family section (spec 164 §2): the circle − / +, the relatives by circle and group, its two actions. */
+        .tld-fam-top { display: flex; align-items: flex-start; gap: 6px 10px; padding: 2px 0 6px; }
+        .tld-fam-top .ring { flex: 1 1 auto; }
+        .tld-fam-top .tld-fam-edit { flex: none; padding: 0; font-size: 13px; line-height: 28px; }
+        @media (pointer: coarse) { .tld-fam-top .tld-fam-edit { min-height: 44px; line-height: 44px; } }
+        .tld-fam-g { margin: 8px 0 0; font-size: 11px; font-weight: 600; letter-spacing: 0.1em; text-transform: uppercase; color: var(--text-light); }
+        .tld-fam-ring + .tld-fam-ring { margin-top: 6px; border-top: 1px solid var(--divider); }
+        .tld-who li.is-new { background: var(--hover-bg); box-shadow: -4px 0 0 var(--hover-bg), 4px 0 0 var(--hover-bg); transition: background-color 1.6s ease-out, box-shadow 1.6s ease-out; }
+        @media (prefers-reduced-motion: reduce) { .tld-who li.is-new { background: none; box-shadow: none; transition: none; } }
+        .tld-fam-more { display: block; margin: 2px 0 0 100px; padding: 0; font-size: 12.5px; }
+        .tld-fam-empty { margin: 2px 0 8px; font-size: 12.5px; color: var(--text-light); }
+        .tld-fam-acts { display: flex; flex-wrap: wrap; gap: 4px 18px; margin-top: 8px; }
+        .tld-fam-acts .link-button { padding: 0; font-size: 13px; }
+        .tld-who-m .tld-with { white-space: nowrap; }
+        .tld-who li > span:last-child { min-width: 0; overflow-wrap: anywhere; }
+        /* The larger detail: the groups in two columns on a wide screen, one when it stacks (--one). */
+        .tld-big .tld-fam-cols { column-count: 2; column-gap: 28px; }
+        .tld-big .tld-fam-cols .tld-fam-grp { break-inside: avoid; }
+        .tld-big .tld-big-body--one .tld-fam-cols { column-count: 1; }
+        @media (max-width: 640px), (max-width: 1024px) and (max-height: 500px) and (orientation: landscape) {
+            .tld-big .tld-fam-cols { column-count: 1; }
+            .tld-who-m .tld-with { white-space: normal; }
+        }
+        /* A person's family as the selection on the axis bar (spec 164 §3): its circle − / + and ×, from 1024 px. */
+        .tl-ring { display: inline-flex; align-items: center; gap: 2px; flex: none; }
+        .tl-ring[hidden] { display: none; }
+        .tl-ring .depth-stepper-label { margin-right: 4px; }
+        @media print { .tl-ring { display: none !important; } }
+        /* The time shared with a person whose family is on the axis (spec 164 §4): their birth and end as lines
+           across the plot (tagged on the ruler), each relative's line pale but for the years shared, a note beside it
+           (a phone: under the name); a relative without a birth year at the end with no line (O3). */
+        .tl-refs, .tl-refs-tags { pointer-events: none; }
+        .tl-ref { stroke: var(--text-light); stroke-width: 1; stroke-dasharray: 2 3; }
+        .tl-ref-tag { font-size: 10.5px; fill: var(--text-light); font-variant-numeric: tabular-nums; paint-order: stroke; stroke: var(--bg); stroke-width: 3px; stroke-linejoin: round; }
+        .timeline-bar .tl-bar-rect.is-apart { opacity: 0.3; }
+        .tl-both { pointer-events: none; }
+        .tl-with { font-size: 11px; fill: var(--text-light); paint-order: stroke; stroke: var(--bg); stroke-width: 3px; stroke-linejoin: round; pointer-events: none; }
+        .tl-with .tl-with-r { fill: var(--text); }
+        .tl-nobirth { font-size: 11px; fill: var(--text-faint); pointer-events: none; }
+        .tl-name.has-sub { flex-wrap: wrap; align-content: center; row-gap: 0; line-height: 1.15; }
+        .tl-name.has-sub .tl-nm { flex: 1 1 0; min-width: 0; line-height: 1.15; }
+        .tl-name.has-sub .tl-with-sub { line-height: 1.2; }
+        /* The name column's layouts (DEV osa-jmena §1): one line with the years a column on the right,
+           or the name on two lines with its sign at the first. */
+        .tl-name.is-wide .tl-nm { flex: 0 1 auto; }
+        .tl-name.is-wide .tl-yr { margin-left: auto; padding-left: 8px; }
+        .tl-name.has-sub.is-2l .branch-sign-slot { align-self: flex-start; margin-top: 1px; }
+        /* The sign beside the name takes no more height than the name: the note's line fits the row. */
+        .tl-name.has-sub .branch-sign-slot { height: 13px; }
+        .tl-name .tl-with-sub { flex: 1 0 100%; min-width: 0; font-family: var(--font-sans); font-size: 10.5px; font-weight: 400; color: var(--text-light);
+            white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        @media (max-width: 640px) { .tl-ref { stroke-dasharray: 1 2; } }
         .bottom-sheet.tld-sheet { display: flex; flex-direction: column; max-height: 85vh; padding: 0; }
         .bottom-sheet.tld-sheet > .bottom-sheet-handle { flex: none; }
         .bottom-sheet.tld-sheet .tld { flex: 1 1 auto; min-height: 0; box-shadow: none; background: none; }
@@ -13227,7 +13639,7 @@
         }
         .tv-check {
             display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; box-sizing: border-box;
-            border: 1.5px solid var(--border-strong, var(--border)); border-radius: var(--r-sm); background: var(--surface);
+            border: 1.5px solid var(--border); border-radius: var(--r-sm); background: var(--surface);
             color: var(--on-primary); font-size: 12px; font-weight: 700; line-height: 1; cursor: pointer;
         }
         .tv-check.is-on { background: var(--primary); border-color: var(--primary); }
@@ -13915,6 +14327,9 @@
             cursor: pointer;
         }
         .map-marker-town .map-marker-check { top: -14px; }
+        /* A location nobody confirmed (the map picked it by itself, or its source is unknown): an outline dot (DEV mista-dohledani §6).
+           Only the dot's fill changes; the kinds' colours, the "⌂ N" tag and the "!" stay. */
+        .map-marker.is-unconfirmed .map-marker-dot { background: var(--surface); color: var(--primary-dark); border-color: var(--primary); }
         /* Fresh: something happened here within the last ten years of the slider.
            An accent ring outside the white border, driven purely by state. */
         .map-marker-fresh .map-marker-dot {
@@ -14665,9 +15080,11 @@
             box-shadow: var(--shadow-lg);
         }
         @media (min-width: 1280px) { .map-lines-legend { width: 320px; } }
-        .map-lines-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 10px 8px 6px 14px; }
-        .map-lines-title { flex: 1 1 auto; margin: 0; font-family: var(--font-serif); font-size: 16px; font-weight: 600; }
-        .map-lines-mode { display: flex; height: 28px; overflow: hidden; }
+        /* The title and ▴ in the first row, the switch (Quarters · Eighths · All) under them, so a long title never pushes ▴ down. */
+        .map-lines-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 6px 8px; padding: 10px 8px 6px 14px; }
+        .map-lines-title { grid-column: 1; grid-row: 1; min-width: 0; margin: 0; font-family: var(--font-serif); font-size: 16px; font-weight: 600; }
+        .map-lines-collapse { grid-column: 2; grid-row: 1; }
+        .map-lines-mode { grid-column: 1 / -1; grid-row: 2; justify-self: start; max-width: 100%; display: flex; height: 28px; overflow: hidden; }
         .map-lines-mode-btn {
             display: flex;
             align-items: center;
@@ -14913,6 +15330,18 @@
         .map-status button.map-status-research { background: var(--research); border-color: var(--research); color: var(--research-soft); }
         @media (hover: hover) { .map-status button.map-status-research:hover { filter: brightness(1.1); } }
         .map-status button.map-status-confirm { color: var(--warn-text); border-color: var(--warn-line); background: var(--warn-soft); }
+        /* Under the buttons, the whole width (§6): how the map and the research differ, or where the research looks places up;
+           the legend of the points only when both kinds of dots or a "!" are on the map (a phone: under the buttons too). */
+        .map-status-sub { flex: 1 0 100%; font-size: 12px; text-align: center; color: var(--text-light); }
+        .map-status-legend { flex: 1 0 100%; display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 14px; font-size: 12px; color: var(--text-light); }
+        .map-status-legend-item { display: inline-flex; align-items: center; gap: 6px; }
+        .map-status-legend .map-marker-dot { min-width: 12px; width: 12px; height: 12px; padding: 0; border-width: 2px; box-shadow: none; cursor: default; pointer-events: none; }
+        .map-status-legend .map-marker-dot.is-unconfirmed { background: var(--surface); border-color: var(--primary); }
+        .map-status-legend .map-status-legend-check { position: static; width: 14px; height: 14px; margin-left: -4px; font-size: 9px; border-width: 1.5px; cursor: default; pointer-events: none; }
+        @media (hover: hover) { .map-status-legend .map-marker-dot:hover { transform: none; } }
+        @media (max-width: 1024px) and (max-height: 500px) and (orientation: landscape) {
+            .map-status-sub, .map-status-legend { font-size: 11.5px; }
+        }
         /* The selection's people without a place (spec 098 §5): a second line under the counts, the whole line one quiet button. */
         .map-status button.map-status-unplaced { flex-basis: 100%; padding: 0; border: 0; border-radius: var(--r-sm); background: none; box-shadow: none; color: var(--primary); font-size: 13px; font-weight: 500; text-align: center; cursor: pointer; }
         .map-status button.map-status-unplaced:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
@@ -15862,6 +16291,10 @@
         .fan-menu .context-menu-item > span { min-width: 0; overflow-wrap: anywhere; }
         /* The item with the focus is marked after a click too (spec 158: Re-centre preselected, Enter runs it); the pointer moves the focus. */
         .fan-menu .context-menu-item:focus { background: var(--hover-bg); }
+        /* "Select ›" (spec 166 N7): the row tinted while its flyout is open; the flyout above the menu, scrolling when long. */
+        .fan-menu .context-menu-item.submenu-open { background: var(--surface-2); }
+        .fan-menu .context-menu-item .menu-item-chev { margin-left: 10px; }
+        .context-menu.fan-submenu { z-index: 301; overflow-y: auto; }
         /* Keys: one sector in the tab order; its outline instead of the browser's ring. */
         #fan-chart [data-fan-key]:focus { outline: none; }
         #fan-chart .fan-key-ring { stroke: var(--primary); stroke-width: 2.5px; }
@@ -16062,6 +16495,11 @@
             cursor: pointer; white-space: nowrap;
         }
         .map-follow-locate:focus-visible, .map-follow-research:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
+        /* Where the research looks up instead (another computer, a phone, an older research): one quiet line (§9). */
+        .map-follow-away {
+            margin: 0; padding: 4px 10px; border-radius: var(--r-lg); background: color-mix(in srgb, var(--surface) 92%, transparent);
+            color: var(--text-light); font-size: 12px; line-height: 1.4; overflow-wrap: anywhere; text-wrap: pretty; box-shadow: var(--shadow-sm);
+        }
         @media (hover: hover) { .map-follow-locate:hover, .map-follow-research:hover { background: var(--hover-bg); } }
         @media (pointer: coarse) { .map-follow-locate, .map-follow-research { min-height: 44px; } }
         @media (max-width: 640px) {
@@ -16076,7 +16514,7 @@
             body:has(> #live-panel.phone-strip:not([hidden])) .map-status { bottom: calc(var(--live-strip-h, 0px) + 12px); }
             /* Back / forward float at the bar's left end: its sentence and buttons keep clear of them. */
             body.focus-nav-shown[data-view-mode="map"] .map-status { padding-left: 64px; }
-            body.focus-nav-shown[data-view-mode="map"]:has(#focus-forward-btn:not([style*="none"])) .map-status { padding-left: 116px; }
+            body.focus-nav-forward[data-view-mode="map"] .map-status { padding-left: 116px; }
         }
         @media (max-width: 1024px) and (max-height: 500px) and (orientation: landscape) {
             .map-follow-notices { left: auto; right: 56px; top: 8px; bottom: auto; transform: none; width: auto; max-width: min(320px, calc(100% - 120px)); }
@@ -16468,6 +16906,15 @@
             font-variant-numeric: tabular-nums;
             color: var(--text);
         }
+        /* Circle of kinship (spec 164 §1, src/ui/ring-stepper.ts): the depth stepper
+           "Circle − n +" and what the circle adds; the same in the detail's Family
+           section, the axis bar and the Selection block. Touch: 44×44 targets. */
+        .ring { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; min-width: 0; }
+        .ring .depth-stepper-value { min-width: 22px; padding: 0 4px; }
+        .ring-say { min-width: 0; font-size: 12.5px; line-height: 1.35; color: var(--text-light); overflow-wrap: anywhere; }
+        .ring-say .ring-n { color: var(--text-light); white-space: nowrap; }
+        .ring-say.is-none .ring-add { color: var(--text-faint); }
+        @media (pointer: coarse) { .ring .depth-stepper .depth-stepper-btn { width: 44px; height: 44px; font-size: 18px; } }
         .focus-clear {
             flex-shrink: 0;
             width: 26px; height: 26px;
@@ -16837,6 +17284,8 @@
             display: grid; grid-template-columns: auto 1fr; gap: 8px; align-items: start; margin: 0;
         }
         .form-group .content-check input[type="checkbox"] { margin: 2px 0 0; }
+        /* "Fact reliability" (spec 167 §4): the HTML's alone, hidden for the other formats. */
+        .content-check[hidden], .form-group label.content-check[hidden] { display: none; }
         /* Mobile (≤640px): presets and checkboxes each stack full width. */
         @media (max-width: 640px) {
             .content-presets { flex-direction: column; }
@@ -17177,12 +17626,12 @@
             font-size: 11px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--text-faint); list-style: none;
         }
         .sp-selpick .sp-selpick-sh[hidden] { display: none; }
-        .sp-selpick button.sp-selpick-other, .sp-selpick button.sp-selpick-change {
+        .sp-selpick button.sp-selpick-other, .sp-selpick button.sp-selpick-change, .sp-selpick button.sp-selpick-edit {
             min-height: 24px; margin: 0; padding: 0 2px; border: 0; border-radius: var(--r-sm); background: none;
             color: var(--primary); font: inherit; font-size: 12.5px; font-weight: 500; letter-spacing: 0; text-transform: none; cursor: pointer;
         }
-        .sp-selpick button.sp-selpick-change { font-size: 13px; text-decoration: underline; text-underline-offset: 2px; }
-        .sp-selpick button.sp-selpick-other:focus-visible, .sp-selpick button.sp-selpick-change:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
+        .sp-selpick button.sp-selpick-change, .sp-selpick button.sp-selpick-edit { font-size: 13px; text-decoration: underline; text-underline-offset: 2px; }
+        .sp-selpick button.sp-selpick-other:focus-visible, .sp-selpick button.sp-selpick-change:focus-visible, .sp-selpick button.sp-selpick-edit:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
         .sp-selpick .sp-selpick-none { padding: 6px 8px 10px; font-size: 13px; color: var(--text-faint); list-style: none; }
         .sp-selpick .sp-selpick-none[hidden] { display: none; }
         .sp-selpick .sp-selpick-cur {
@@ -17194,12 +17643,22 @@
         .sp-selpick .sp-selpick-cur-o { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; font-size: 13px; color: var(--text-light); }
         .sp-selpick .sp-selpick-cur-o b { font-weight: 600; color: var(--text); }
         .sp-selpick .sp-selpick-gen { display: inline-flex; align-items: center; gap: 8px; }
+        /* A person's family (spec 164 §6): the circle control and "Edit…" under the person. */
+        .sp-selpick .sp-selpick-ring { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; flex: 1 1 100%; min-width: 0; }
+        .sp-selpick .sp-selpick-ring .ring { flex: 1 1 auto; }
+        /* The phone's Scope sheet (spec 164 §9): "Clear the selection" a link beside Edit…, as the designer's block. */
+        .sp-selpick button.sp-selpick-clear {
+            min-height: 24px; margin: 0; padding: 0 2px; border: 0; border-radius: var(--r-sm); background: none; color: var(--primary);
+            font: inherit; font-size: 13px; font-weight: 500; text-decoration: underline; text-underline-offset: 2px; cursor: pointer;
+        }
+        .sp-selpick button.sp-selpick-clear:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
+        @media (pointer: coarse) { .sp-selpick button.sp-selpick-clear { min-height: 44px; padding: 0 6px; } }
         .sp-selpick .sp-selpick-foot { display: flex; flex-direction: column; margin-top: 4px; padding-top: 4px; border-top: 1px solid var(--divider); }
         @media (hover: hover) {
-            .sp-selpick button.sp-selpick-other:hover, .sp-selpick button.sp-selpick-change:hover { text-decoration: underline; }
+            .sp-selpick button.sp-selpick-other:hover, .sp-selpick button.sp-selpick-change:hover, .sp-selpick button.sp-selpick-edit:hover { text-decoration: underline; }
         }
         @media (pointer: coarse) {
-            .sp-selpick button.sp-selpick-other, .sp-selpick button.sp-selpick-change { min-height: 44px; padding: 0 6px; }
+            .sp-selpick button.sp-selpick-other, .sp-selpick button.sp-selpick-change, .sp-selpick button.sp-selpick-edit { min-height: 44px; padding: 0 6px; }
             .sp-selpick .sp-selpick-gen .depth-stepper-btn { width: 44px; height: 44px; }
             .sp-selpick .sp-selpick-sh { padding-top: 6px; padding-bottom: 0; }
         }
@@ -17364,14 +17823,9 @@
             vertical-align: baseline;
         }
         .share-welcome-counts { color: var(--text-secondary, #777); font-size: 13.5px; margin-bottom: 8px; }
+        /* The sender's message as plain text (spec 093 §6 [52], spec 122): serif, no stripe, no background. */
         .share-message {
-            margin: 10px auto 4px; padding: 10px 14px; max-width: 420px;
-            background: var(--hover-bg, #f4f1ea); border-left: 3px solid var(--primary);
-            border-radius: 6px; font-style: italic; font-size: 14px; text-align: left; white-space: pre-wrap;
-        }
-        /* The sender's message as plain text (spec 093 §6 [52]): serif, no stripe, no background. */
-        .share-message.share-message--plain {
-            margin: 12px auto 4px; padding: 0; background: none; border: 0; border-radius: 0;
+            margin: 12px auto 4px; padding: 0; max-width: 420px; text-align: left; white-space: pre-wrap;
             font-family: var(--font-serif); font-style: normal; font-size: 16px; line-height: 1.55;
             color: var(--text); overflow-wrap: anywhere;
         }
@@ -18773,6 +19227,58 @@
             body[data-card-photo="medium"]:not([data-card-fields]) #tree-canvas .person-card.has-avatar { padding: 0 7px; }
             body[data-card-photo="large"]:not([data-card-fields]) #tree-canvas .person-card.has-avatar { padding: 0 9px; }
         }
+        /* ---- The photo above the name (spec 176 K2.2; Settings → Photo on the card → Place).
+           body[data-card-photo-place="above"] where the view's cards have an avatar (not on the
+           Compact card, renderer.ts photoAbove); the preview card carries data-place="above".
+           Normal card: 150px wide, the avatar centred on top, the name and the dates centred under
+           it: 15px on top (the marks on the avatar clear the tabs of the top edge), the avatar, 4px,
+           the 43px band of the text, 10px at the bottom (clear of the pills of the bottom edge).
+           MUST match NORMAL_PHOTO_ABOVE_BOX / NORMAL_PHOTO_ABOVE_PAD in layout-config.ts (a name of
+           more than two rows: its height inline, LayoutConfig.personHeights). The :not(compact)
+           makes the selector outrank the medium and large rules above. ---- */
+        body[data-card-photo-place="above"]:not([data-card-fields]):not([data-card-density="compact"]) #tree-canvas .person-card,
+        .card-signals-preview .person-card.preview-card.has-photo[data-density="normal"][data-place="above"] {
+            width: 150px; height: 106px; padding: 15px 9px 10px;
+            flex-direction: column; align-items: stretch; justify-content: flex-start; gap: 4px; text-align: center;
+        }
+        body[data-card-photo-place="above"][data-card-photo="medium"]:not([data-card-fields]):not([data-card-density="compact"]) #tree-canvas .person-card,
+        .card-signals-preview .person-card.preview-card.has-photo[data-density="normal"][data-place="above"][data-photo="medium"] { height: 120px; }
+        body[data-card-photo-place="above"][data-card-photo="large"]:not([data-card-fields]):not([data-card-density="compact"]) #tree-canvas .person-card,
+        .card-signals-preview .person-card.preview-card.has-photo[data-density="normal"][data-place="above"][data-photo="large"] { height: 152px; }
+        /* The 2px focus border inside the same box: 1px less padding a side, the text keeps its place. */
+        body[data-card-photo-place="above"]:not([data-card-fields]):not([data-card-density="compact"]) #tree-canvas .person-card.focused { padding: 14px 8px 9px; }
+        body[data-card-photo-place="above"]:not([data-card-fields]):not([data-card-density="compact"]) #tree-canvas .person-card > .card-avatar-wrap,
+        .card-signals-preview .person-card.preview-card.has-photo[data-density="normal"][data-place="above"] > .card-avatar-wrap { align-self: center; }
+        body[data-card-photo-place="above"]:not([data-card-fields]):not([data-card-density="compact"]) #tree-canvas .person-card > .card-body,
+        .card-signals-preview .person-card.preview-card.has-photo[data-density="normal"][data-place="above"] > .card-body {
+            flex: 1 1 auto; align-self: stretch; box-sizing: border-box; min-height: 0; padding: 0; justify-content: center;
+        }
+        /* The dates centred: clear of the status mark on both sides, so they stay in the middle. */
+        body[data-card-photo-place="above"]:not([data-card-fields]) #tree-canvas .person-card.has-status .card-body:not(.card-body--custom) > .birth-date:last-child { margin-left: 28px; }
+        @media print {
+            body[data-card-photo-place="above"]:not([data-card-fields]):not([data-card-density="compact"]) #tree-canvas .person-card { padding-left: 8px; padding-right: 8px; }
+        }
+        /* The cards of details: the avatar centred on its own row, 4px, the name (19px rows), the
+           birth surname and the years centred under it; the lines under the header as beside the
+           name. MUST match src/card-width.ts cardHeadBlock (above). */
+        body[data-card-fields][data-card-photo-place="above"] #tree-canvas .person-card.has-avatar .card-head,
+        .card-signals-preview .person-card[data-fields][data-place="above"].has-photo .card-head {
+            flex-direction: column; align-items: stretch; gap: 4px; min-height: 0;
+        }
+        body[data-card-fields][data-card-photo-place="above"] #tree-canvas .person-card.has-avatar .card-head > .card-avatar-wrap,
+        .card-signals-preview .person-card[data-fields][data-place="above"].has-photo .card-head > .card-avatar-wrap { align-self: center; margin-top: 0; }
+        body[data-card-fields][data-card-photo-place="above"] #tree-canvas .person-card.has-avatar .card-head > .card-head-text,
+        .card-signals-preview .person-card[data-fields][data-place="above"].has-photo .card-head > .card-head-text {
+            flex: 0 0 auto; align-self: stretch; min-height: 0; justify-content: flex-start;
+        }
+        body[data-card-fields][data-card-photo-place="above"] #tree-canvas .person-card.has-avatar .card-head-text .name-text,
+        .card-signals-preview .person-card[data-fields][data-place="above"].has-photo .card-head-text .name-text { line-height: 19px; }
+        body[data-card-fields][data-card-photo-place="above"] #tree-canvas .person-card.has-avatar .card-head-text,
+        .card-signals-preview .person-card[data-fields][data-place="above"].has-photo .card-head-text { text-align: center; }
+        /* No photo on the cards (spec 176 K2.1, body[data-card-no-photo]): no avatar on any card,
+           the marks as on the Compact card, a dot on the card's corner. */
+        body[data-card-no-photo] .card-signal-dot, body[data-card-no-photo] .card-agent-dot,
+        .card-signals-preview .person-card[data-no-photo] :is(.card-signal-dot, .card-agent-dot) { display: block; }
         /* The rounded square (§5): the radius of each avatar's size (30 → 4, 34 → 5, 44 → 6,
            48 → 7, 72 → 10, 80 → 12px); the initials of a card without a photo take the shape
            at the avatar's size (D8); the ring follows the corners. The radius is the wrap's --av-r
@@ -19177,6 +19683,9 @@
         .card-photo-settings.is-off .card-photo-grid { opacity: 0.55; }
         .card-photo-settings.is-off .card-photo-note { color: var(--text-light); }
         .card-photo-settings.is-off .segment-btn { cursor: default; }
+        /* No photo (spec 176 K2.1): the size, shape and place faded and off, the choice kept. */
+        .card-photo-settings.is-hidden .card-look-segment[aria-disabled="true"] { opacity: 0.55; }
+        .card-photo-settings.is-hidden .card-look-segment[aria-disabled="true"] .segment-btn { cursor: default; }
         @media (max-width: 1024px) and (max-height: 500px) and (orientation: landscape) {
             .card-photo-grid { grid-template-columns: minmax(0, 1fr); gap: 6px; }
             .card-photo-grid .card-look-label:not(:first-child) { margin-top: 6px; }
@@ -21392,27 +21901,23 @@
             border-radius: 6px;
             font-weight: 500;
         }
-        .person-merge-person.other {
-            background: var(--surface-2);
-            border-left: 3px solid var(--warning);
-        }
         .person-merge-preview {
             margin-top: 16px;
             padding-top: 16px;
             border-top: 1px solid var(--divider);
         }
+        /* Who goes: the warning mark and the sentence, no box (spec 122). */
         .person-merge-warning {
-            margin-top: 12px;
-            padding: 10px 12px;
-            background: var(--surface-2);
-            border-left: 3px solid var(--warning);
-            border-radius: 6px;
+            margin-top: 10px;
             font-size: 13px;
-            color: var(--text-light);
+            line-height: 1.45;
+            color: var(--text);
             display: flex;
-            align-items: center;
+            align-items: flex-start;
             gap: 8px;
+            overflow-wrap: anywhere;
         }
+        .person-merge-warning .warning-icon { padding-top: 1px; }
         .person-merge-conflicts {
             margin-top: 16px;
             padding-top: 16px;
@@ -21978,17 +22483,6 @@
             align-items: center;
             gap: 10px;
             padding: 10px 12px;
-            background: var(--danger-soft);
-            border-radius: 6px;
-            border-left: 3px solid var(--danger);
-        }
-        .validation-issue.warning {
-            background: var(--warning-soft);
-            border-left-color: var(--warning);
-        }
-        .validation-issue.info {
-            background: var(--info-soft);
-            border-left-color: var(--accent);
         }
         .validation-issue-icon {
             font-size: 16px;
@@ -23327,6 +23821,15 @@
         }
         .live-panel.collapsed .live-panel-body { display: none; }
         .live-panel-state { margin: 0 0 8px; color: var(--text-light); }
+        /* Paired with the research or not, and Pair / Unpair (spec 175 K4): a quiet line under the state. */
+        .live-panel-pair { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 8px; row-gap: 2px; margin: -4px 0 8px; font-size: 12px; color: var(--text-light); }
+        .live-panel-pair__text { min-width: 0; overflow-wrap: anywhere; }
+        .live-panel-pair__action { font-size: 12px; }
+        .live-panel-pair__action[aria-disabled="true"] { opacity: .55; pointer-events: none; }
+        @media (pointer: coarse) {
+            .live-panel-pair { align-items: center; }
+            .live-panel-pair__action { display: inline-flex; align-items: center; min-height: 44px; }
+        }
         /* Beside the overview's own window, nobody at work: a quiet line in place of "Working" (spec 079 U9, computer only). */
         .live-panel-nowork { margin: 0; color: var(--text-faint); overflow-wrap: anywhere; }
         /* An older tree shown at once (tree.ged?stale=1): a newer version comes by itself. */
@@ -27186,6 +27689,8 @@
             display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
         }
         .research-overview__waiting-meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; font-size: 12px; color: var(--text-light); }
+        /* A conflict's sides as the research says them (spec 175): a long value wraps, never widens the row. */
+        .research-overview__waiting-sides { min-width: 0; overflow-wrap: anywhere; }
         .research-overview__waiting-meta .live-time { color: var(--text-faint); font-size: 11px; }
         .research-overview__waiting-detail { display: flex; flex-direction: column; gap: 6px; padding: 2px 4px 10px; }
         .research-overview__waiting-text { font-size: 14px; overflow-wrap: anywhere; }
@@ -27553,6 +28058,13 @@
         .waiting-answer__error { margin: 0; padding: 6px 10px; border-radius: 6px; background: var(--error-soft); color: var(--error-text); font-size: 13px; }
         .waiting-answer__buttons { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
         .waiting-answer__draft { margin: 0; font-size: 12px; color: var(--text-faint); }
+        /* A check of a site (spec 175 K1.2): its three choices above the note, one per line. */
+        .waiting-answer__check { display: flex; flex-direction: column; gap: 2px; margin: 0 0 4px; padding: 0; border: 0; min-width: 0; }
+        .waiting-answer__check > legend { padding: 0; margin-bottom: 4px; }
+        .waiting-answer__choice { display: flex; align-items: flex-start; gap: 8px; min-height: 28px; padding: 3px 0; font-size: 13.5px; color: var(--text); cursor: pointer; }
+        .waiting-answer__radio { flex: none; margin: 2px 0 0; accent-color: var(--primary); }
+        .waiting-answer__choice-text { min-width: 0; overflow-wrap: anywhere; }
+        .waiting-answer.is-check .waiting-answer__text { min-height: 60px; }
         .waiting-answer-changed {
             padding: 8px 10px; border: 1px solid var(--warn-line); border-radius: 6px;
             background: var(--warn-soft); color: var(--warn-text); font-size: 13px;
@@ -27607,6 +28119,8 @@
             .waiting-more { width: 44px; height: 44px; }
             .waiting-more-menu .context-menu-item { min-height: 44px; }
             .waiting-answer__text { font-size: 16px; }
+            .waiting-answer__choice { min-height: 44px; align-items: center; }
+            .waiting-answer__radio { margin-top: 0; }
         }
         /* Tablet (the 400px overlay): actions keep wrapping, a little closer. */
         @media (min-width: 641px) and (max-width: 1024px) {
@@ -28009,6 +28523,13 @@
             flex: 1; min-height: 96px; resize: none; border: 2px solid var(--primary); font-size: 16px;
         }
         .waiting-answer-sheet .waiting-answer.is-fixed .waiting-answer__text { flex: none; }
+        /* A check on a phone: its choices first, the note's heading shown, the note short. */
+        .waiting-answer-sheet .waiting-answer.is-check { flex: none; }
+        .waiting-answer-sheet .waiting-answer.is-check .waiting-answer__label {
+            position: static; width: auto; height: auto; margin: 0; overflow: visible; clip: auto; white-space: normal; font-size: 14px;
+        }
+        .waiting-answer-sheet .waiting-answer.is-check .waiting-answer__text { flex: none; min-height: 72px; }
+        .waiting-answer-sheet .waiting-answer__choice { min-height: 44px; align-items: center; font-size: 16px; }
         .waiting-phone-note { margin: 4px 0 0; }
         @media (pointer: coarse) {
             .waiting-upload__remove { width: 44px; height: 44px; }
@@ -28144,7 +28665,7 @@
         .hwr-id { font-weight: 600; }
         .hwr-tags { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
         .hwr-proposal {
-            max-width: 100%; padding: 3px 8px; border-radius: 6px; background: var(--research-soft); color: var(--research);
+            max-width: 100%; padding: 3px 8px; border-radius: var(--r-md); background: var(--research-soft); color: var(--research);
             font-size: 12.5px; line-height: 1.45; overflow-wrap: anywhere;
         }
         .hwr-proposal strong { font-weight: 600; }
@@ -28153,7 +28674,7 @@
         .hwr-sentence { flex: 1 1 12em; min-width: 0; font-size: 12.5px; line-height: 1.45; color: var(--text-light); overflow-wrap: anywhere; }
         button.secondary.hwr-accept, button.secondary.hwr-leave, button.secondary.hwr-pick {
             display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 3px 12px; box-sizing: border-box;
-            border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--text);
+            border: 1px solid var(--border); border-radius: var(--r-lg); background: var(--surface); color: var(--text);
             font: inherit; font-size: 13px; font-weight: 500; line-height: 1.25; white-space: normal; text-align: left; cursor: pointer;
         }
         button.secondary.hwr-accept, button.secondary.hwr-pick { border-color: var(--primary); color: var(--primary-dark, var(--primary)); font-weight: 600; }
@@ -28162,7 +28683,7 @@
         }
         button.secondary.hwr-pick { min-height: 30px; padding: 3px 10px; flex: none; }
         .link-button.hwr-more { padding: 0; font-size: 13px; font-weight: 600; text-decoration: none; white-space: nowrap; }
-        .hwr-versions { border: 1px solid var(--divider); border-radius: 8px; }
+        .hwr-versions { border: 1px solid var(--divider); border-radius: var(--r-lg); }
         .hwr-version { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 6px 10px; }
         .hwr-version + .hwr-version { border-top: 1px solid var(--divider); }
         .hwr-version-id { width: 14px; flex: none; font-weight: 600; color: var(--text-light); }
@@ -28171,7 +28692,7 @@
         .hwr-version-note { flex-basis: 100%; padding-left: 24px; font-size: 12.5px; line-height: 1.45; color: var(--text-light); overflow-wrap: anywhere; }
         .hwr-keeps { margin: 0; font-size: 12.5px; line-height: 1.45; color: var(--text-light); overflow-wrap: anywhere; }
         .hwr-wait .prv-wait { margin-top: 0; }
-        .hwr-note { margin: 0; padding: 6px 8px; border-radius: 6px; background: var(--info-soft); font-size: 12.5px; line-height: 1.45; overflow-wrap: anywhere; }
+        .hwr-note { margin: 0; padding: 6px 8px; border-radius: var(--r-md); background: var(--info-soft); font-size: 12.5px; line-height: 1.45; overflow-wrap: anywhere; }
         .hwr-versions + .hwr-actions { justify-content: flex-end; }
         button.secondary.hwr-accept:focus-visible, button.secondary.hwr-leave:focus-visible, button.secondary.hwr-pick:focus-visible,
         .link-button.hwr-more:focus-visible, .hp2-box:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
@@ -28179,7 +28700,7 @@
         .hp2-box { flex: none; width: 18px; height: 18px; margin: 2px 0 0; accent-color: var(--primary); cursor: pointer; }
         .hp2-box:disabled { cursor: default; }
         .hp2-box--none { display: inline-block; }
-        .hp2-box--only { appearance: none; -webkit-appearance: none; box-sizing: border-box; border: 1.5px dashed var(--border); border-radius: 4px; background: var(--surface-2); }
+        .hp2-box--only { appearance: none; -webkit-appearance: none; box-sizing: border-box; border: 1.5px dashed var(--border); border-radius: var(--r-sm); background: var(--surface-2); }
         .hp2-note { font-size: 12px; line-height: 1.45; color: var(--text-light); }
         .hp2-head { display: flex; justify-content: flex-start; padding: 2px 0 6px; }
         /* The bulk head (spec 083 §2): its box (empty / – / ✓) over the rows' boxes, then what it does. */
@@ -28192,7 +28713,7 @@
         .hp2-sum { margin: 0; font-size: 12.5px; line-height: 1.45; color: var(--text-light); overflow-wrap: anywhere; }
         button.primary.hp2-accept {
             align-self: flex-end; display: inline-flex; align-items: center; gap: 7px; min-height: 36px; padding: 4px 16px; box-sizing: border-box;
-            border: 1px solid var(--primary); border-radius: 8px; background: var(--primary); color: var(--on-primary, #fff);
+            border: 1px solid var(--primary); border-radius: var(--r-lg); background: var(--primary); color: var(--on-primary, #fff);
             font: inherit; font-size: 13.5px; font-weight: 600; line-height: 1.25; white-space: normal; text-align: center; cursor: pointer;
         }
         button.primary.hp2-accept:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
@@ -28207,7 +28728,7 @@
             font-size: 11.5px; font-weight: 600; line-height: 1.5; overflow-wrap: anywhere;
         }
         .rok-tag--done { background: var(--primary-soft); color: var(--primary-dark, var(--primary)); }
-        .rok-tag--note { border-radius: 6px; background: var(--info-soft); color: var(--text); font-weight: 400; }
+        .rok-tag--note { border-radius: var(--r-md); background: var(--info-soft); color: var(--text); font-weight: 400; }
         @media (hover: hover) {
             button.secondary.hwr-accept:not(:disabled):hover, button.secondary.hwr-pick:not(:disabled):hover { background: var(--primary-soft); }
             button.secondary.hwr-leave:not(:disabled):hover { background: var(--hover-bg); }
@@ -28233,6 +28754,91 @@
         @media (max-width: 1024px) and (max-height: 500px) and (orientation: landscape) {
             .hwr-item { padding: 6px 4px; }
             button.secondary.hwr-accept, button.secondary.hwr-leave, button.secondary.hwr-pick, button.primary.hp2-accept { min-height: 40px; }
+        }
+        /* Several decided at once in "What waits" (spec 174 U4 §6): a box before each row, "Select all", the bar. */
+        .research-overview__waiting-rows.has-pick > li.dbk-item { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 10px; align-items: start; }
+        .research-overview__waiting-rows.has-pick > li.dbk-item > :not(.dbk-box) { grid-column: 2; min-width: 0; }
+        .research-overview__waiting-rows.has-pick > li.dbk-item > .dbk-box { grid-column: 1; grid-row: 1; margin-top: 9px; }
+        .research-overview__waiting-rows.has-pick > li.hwr-item.dbk-item > .dbk-box { margin-top: 2px; }
+        input.dbk-box, .dbk-head input.hp2-all-box {
+            appearance: none; -webkit-appearance: none; position: relative; box-sizing: border-box; width: 18px; height: 18px; margin: 0;
+            border: 1.5px solid var(--text-faint); border-radius: var(--r-sm); background: var(--surface); cursor: pointer;
+        }
+        input.dbk-box:checked, .dbk-head input.hp2-all-box:checked, .dbk-head input.hp2-all-box:indeterminate { border-color: var(--text); background: var(--text); }
+        input.dbk-box:checked::after, .dbk-head input.hp2-all-box:checked::after {
+            content: ""; position: absolute; left: 4.5px; top: 1px; width: 5px; height: 9px;
+            border: solid var(--surface); border-width: 0 2px 2px 0; transform: rotate(45deg);
+        }
+        .dbk-head input.hp2-all-box:indeterminate::after { content: ""; position: absolute; left: 3px; right: 3px; top: 6.5px; height: 2px; background: var(--surface); }
+        input.dbk-box:disabled, .dbk-head input.hp2-all-box:disabled { opacity: 0.45; cursor: default; }
+        input.dbk-box:focus-visible, .dbk-head input.hp2-all-box:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+        .dbk-head { padding: 4px 0 6px; }
+        .dbk-one, .dbk-result { margin: 0; font-size: 12.5px; line-height: 1.45; color: var(--text-light); overflow-wrap: anywhere; }
+        .dbk-result { margin: 4px 0 6px; padding: 6px 10px; border-radius: var(--r-md); background: var(--info-soft); color: var(--text); }
+        .dbk-line { margin: 2px 0 6px; font-size: 12.5px; line-height: 1.45; color: var(--text-light); overflow-wrap: anywhere; }
+        .dbk-line--done { color: var(--primary-dark, var(--primary)); font-weight: 600; }
+        .dbk-line--refused, .dbk-line--failed { color: var(--danger, var(--text)); }
+        .dbk-line .dbk-retry { padding: 0; font-size: 12.5px; font-weight: 600; }
+        /* What a run decided that left "What waits" (also when nothing waits any more): the summary, a row each. */
+        .dbk-gone { margin: 4px 0 8px; min-width: 0; }
+        .dbk-gone > .dbk-result { margin-top: 0; }
+        .dbk-gone-rows { list-style: none; margin: 0; padding: 0; }
+        .dbk-gone-row { padding: 6px 0; border-bottom: 1px solid var(--divider); min-width: 0; }
+        .dbk-gone-row:last-child { border-bottom: 0; }
+        .dbk-gone-what { display: block; font-size: 13.5px; line-height: 1.4; color: var(--text); overflow-wrap: anywhere; }
+        .dbk-gone-row > .dbk-line { margin: 2px 0 0; }
+        .dbk-bar {
+            position: sticky; bottom: 0; z-index: 2; display: flex; flex-direction: column; gap: 8px; margin: 8px 0 4px; padding: 10px 12px;
+            border: 1px solid var(--border); border-radius: var(--r-lg); background: var(--surface); container-type: inline-size;
+        }
+        .dbk-top { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
+        .dbk-count { margin: 0; display: flex; flex-wrap: wrap; gap: 2px 10px; font-size: 13.5px; line-height: 1.4; overflow-wrap: anywhere; }
+        .dbk-max { color: var(--text-light); font-size: 12.5px; }
+        .link-button.dbk-clear { margin-left: auto; padding: 0; font-size: 13px; font-weight: 600; }
+        .dbk-seg.sel-seg { display: flex; width: 100%; overflow: hidden; }
+        .dbk-seg > .dbk-choice {
+            flex: 1 1 0; min-width: 0; min-height: 36px; padding: 6px 10px; background: var(--surface); color: var(--text);
+            font: inherit; font-size: 13px; line-height: 1.25; text-align: center; white-space: normal; overflow-wrap: anywhere; cursor: pointer;
+        }
+        .dbk-seg > .dbk-choice:disabled { cursor: default; opacity: 0.6; }
+        .dbk-seg > .dbk-choice:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
+        .dbk-sum { margin: 0; font-size: 12.5px; line-height: 1.45; color: var(--text-light); overflow-wrap: anywhere; }
+        .dbk-reason .prc-reason { margin: 0; }
+        .dbk-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px 12px; }
+        .dbk-busy { flex: 1 1 12em; margin: 0; font-size: 12.5px; color: var(--text-light); overflow-wrap: anywhere; }
+        button.primary.dbk-run {
+            display: inline-flex; align-items: center; justify-content: center; min-height: 36px; padding: 4px 16px; box-sizing: border-box;
+            border: 1px solid var(--primary); border-radius: var(--r-lg); background: var(--primary); color: var(--on-primary, #fff);
+            font: inherit; font-size: 13.5px; font-weight: 600; line-height: 1.25; white-space: normal; text-align: center; cursor: pointer;
+        }
+        button.primary.dbk-run[aria-disabled="true"] { opacity: 0.6; cursor: progress; }
+        button.primary.dbk-run:focus-visible, .link-button.dbk-clear:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+        @container (min-width: 520px) {
+            .dbk-seg.sel-seg { width: auto; align-self: flex-start; }
+        }
+        @media (hover: hover) {
+            .dbk-seg > .dbk-choice:not(:disabled):not([aria-checked="true"]):hover { background: var(--hover-bg); }
+            button.primary.dbk-run:not([aria-disabled="true"]):hover { background: var(--primary-hover, var(--primary)); }
+            .link-button.dbk-clear:hover, .dbk-line .dbk-retry:hover { text-decoration: underline; }
+        }
+        @media (pointer: coarse) {
+            input.dbk-box, .dbk-head input.hp2-all-box { width: 22px; height: 22px; }
+            input.dbk-box:checked::after, .dbk-head input.hp2-all-box:checked::after { left: 6.5px; top: 2px; width: 6px; height: 11px; }
+            .dbk-head input.hp2-all-box:indeterminate::after { top: 8.5px; }
+            .dbk-seg > .dbk-choice, button.primary.dbk-run, .link-button.dbk-clear, .dbk-line .dbk-retry { min-height: 44px; }
+        }
+        @media (max-width: 640px) {
+            .dbk-bar { margin: 8px 0 0; box-shadow: var(--shadow-lg); padding-bottom: calc(10px + env(safe-area-inset-bottom, 0px)); }
+            .dbk-seg > .dbk-choice { min-height: 44px; font-size: 14px; }
+            button.primary.dbk-run { flex: 1 1 100%; min-height: 44px; }
+            .dbk-gone-what { font-size: 15px; }
+            .dbk-gone-row { padding: 8px 0; }
+        }
+        @media (max-width: 1024px) and (max-height: 500px) and (orientation: landscape) {
+            .dbk-bar { padding: 6px 12px; gap: 6px; }
+            .dbk-gone-row { padding: 4px 0; }
+            .dbk-seg > .dbk-choice, button.primary.dbk-run { min-height: 40px; }
+            .dbk-foot { flex-wrap: nowrap; }
         }
         .research-overview__foot {
             display: flex; align-items: center; gap: 12px; justify-content: space-between;
@@ -28279,8 +28885,13 @@
         /* A task of a house (spec 030 §14): "House page ›" after its text; a question of a house: "House čp. 16 ›" in its detail. */
         .live-queue-text .live-queue-house { margin-left: 2px; }
         .research-overview__waiting-meta .live-waiting-house { padding: 0; font-size: 13px; }
+        /* A task of history (spec 171 §3): "History: Moravia ›" back to its region, place or Places in History of places. */
+        .live-queue-text .live-queue-hist { margin-left: 2px; padding: 0; font-size: 12.5px; white-space: nowrap; text-align: left; }
+        @media (max-width: 640px) {
+            .live-queue-text .live-queue-hist { white-space: normal; overflow-wrap: anywhere; }
+        }
         @media (pointer: coarse) {
-            .live-queue-text .live-queue-house, .research-overview__waiting-meta .live-waiting-house { min-height: 32px; }
+            .live-queue-text .live-queue-house, .research-overview__waiting-meta .live-waiting-house, .live-queue-text .live-queue-hist { min-height: 32px; }
         }
         .live-queue-note { display: block; margin-top: 1px; font-size: 12px; color: var(--text-light); overflow-wrap: anywhere; }
         .live-queue-more {
@@ -29488,7 +30099,7 @@
         .prc-link-note { margin: -2px 0 0; font-size: 12px; line-height: 1.45; color: var(--text-faint); }
         .prc-notice {
             display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px;
-            padding: 9px 12px; border-radius: 8px; font-size: 13px; line-height: 1.4;
+            padding: 9px 12px; border-radius: var(--r-lg); font-size: 13px; line-height: 1.4;
         }
         .prc-notice-text { flex: 1 1 220px; min-width: 0; }
         .prc-notice--warn { background: var(--warning-soft); color: var(--warning-text); }
@@ -29513,8 +30124,151 @@
         /* The links into the research, quieter under a line (a conflict of the sources keeps them green). */
         .person-research-conflict-actions.prc-links { margin-top: 0; padding-top: 8px; border-top: 1px solid var(--divider); }
         .prc-links .link-button { font-size: 12.5px; color: var(--text-light); text-decoration: underline; text-underline-offset: 2px; }
+        /* Two steps (spec 174 U4 §1, §4): a choice as a tile (its radio over the whole tile, the ring on the tile),
+           the move previewed, then the optional reason (one line growing to three) and Send. */
+        /* .modal label's block, 12 px and margin would win over a lone class: the tile's words sat on its top (360/390). */
+        .prc-pick, .modal label.prc-pick {
+            position: relative; display: flex; align-items: center; min-height: 36px; padding: 6px 10px; margin: 0; box-sizing: border-box;
+            font-size: 13.5px; line-height: 1.3; cursor: pointer; overflow-wrap: anywhere;
+        }
+        .prc-pick > input[type="radio"] { position: absolute; inset: 0; width: 100%; height: 100%; min-height: 0; margin: 0; padding: 0; border: 0; opacity: 0; cursor: inherit; }
+        .prc-pick[aria-disabled="true"] { cursor: default; }
+        .prc-pick:has(> input:focus-visible) { outline: 2px solid var(--primary); outline-offset: 2px; }
+        .prc-value.prc-value--parents { font-weight: 400; }
+        .prc-name { font-family: var(--font-serif); font-weight: 600; }
+        .prc-new-pair { font-style: italic; }
+        .prc-move { display: flex; flex-direction: column; gap: 2px; font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
+        .prc-move-line { color: var(--text); }
+        .prc-foot { display: flex; flex-direction: column; gap: 8px; }
+        .prc-reason { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+        .prc-reason .prc-reason-label { margin: 0; font-size: 12.5px; font-weight: 600; color: var(--text-light); }
+        .prc-reason-input, .modal textarea.prc-reason-input {
+            width: 100%; min-height: 34px; box-sizing: border-box; padding: 6px 10px; margin: 0; resize: none;
+            border: 1px solid var(--border); border-radius: var(--r-md); background: var(--surface); color: var(--text);
+            font: 400 14px/1.4 var(--font-sans);
+        }
+        .prc-reason-input:focus, .modal textarea.prc-reason-input:focus { outline: none; border-color: var(--primary); box-shadow: var(--shadow-focus); }
+        .prc-reason-input:disabled { color: var(--text-ghost); }
+        .prc-count { align-self: flex-end; font-size: 12px; color: var(--text-faint); font-variant-numeric: tabular-nums; }
+        .prc-count.prc-count--full { color: var(--warning-text); font-weight: 700; }
+        .prc-send-row { display: flex; justify-content: flex-end; }
+        .prc-send, .modal button.prc-send {
+            min-height: 36px; padding: 6px 18px; margin: 0; display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+            border: 1px solid var(--primary); border-radius: var(--r-md); background: var(--primary); color: var(--on-primary);
+            font: 600 14px/1.2 var(--font-sans); cursor: pointer;
+        }
+        .prc-send:disabled, .modal button.prc-send:disabled { background: var(--surface); border-color: var(--border); color: var(--text-ghost); cursor: default; opacity: 1; }
+        .prc-send[aria-busy="true"], .modal button.prc-send[aria-busy="true"] { background: var(--primary-soft); border-color: var(--primary-soft); color: var(--primary-dark); }
+        .prc-send:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+        @media (hover: hover) {
+            .prc-send:not(:disabled):not([aria-busy="true"]):hover, .modal button.prc-send:not(:disabled):not([aria-busy="true"]):hover { background: var(--primary-dark); border-color: var(--primary-dark); }
+        }
+        /* How a decision stands under the reason (spec 174 U4 §7): a plain sentence, no box; the pairing's code beside it. */
+        .prc-notice.prc-notice--plain { padding: 0; background: none; border-radius: 0; color: var(--text-light); }
+        .prc-line { margin: 0; font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
+        .prc-line--info { color: var(--text-light); }
+        .prc-line--warn { color: var(--warning-text); }
+        .prc-line--error { color: var(--error-text); }
+        .prc-unsent { font-size: 12.5px; }
+        .modal .prc-unsent button.prc-copy { display: inline; min-height: 0; padding: 0; margin: 0; font: inherit; font-weight: 600; color: var(--primary-dark); text-decoration: underline; text-underline-offset: 2px; }
+        .prc-pair { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+        .prc-pair-label { margin: 0; font-size: 12.5px; font-weight: 600; color: var(--text-light); }
+        .prc-code, .modal .prc-pair input.prc-code {
+            align-self: flex-start; width: 9ch; min-width: 9ch; max-width: 100%; box-sizing: content-box; min-height: 0; height: auto; padding: 6px 10px; margin: 0;
+            border: 1px solid var(--border); border-radius: var(--r-md); background: var(--surface); color: var(--text);
+            font: 600 18px/1.3 var(--font-sans); font-variant-numeric: tabular-nums; letter-spacing: .12em;
+        }
+        .prc-code:focus, .modal .prc-pair input.prc-code:focus { outline: none; border-color: var(--primary); box-shadow: var(--shadow-focus); }
+        .prc-code[aria-invalid="true"] { border-color: var(--error-text); }
+        .prc-code:disabled { color: var(--text-ghost); }
+        .prc-send-row { flex-wrap: wrap; align-items: center; gap: 8px; }
+        .prc-send-row > button.secondary, .modal .prc-send-row > button.secondary { min-height: 36px; margin: 0; }
+        /* No window for the code: the way into the terminal as a quiet button beside the line (not the strong notice's). */
+        .modal .prc-send-row > button.prc-notice-action { min-height: 36px; padding: 6px 14px; margin: 0; font-size: 14px; background: var(--surface); color: var(--text); border-color: var(--border); }
+        @media (hover: hover) {
+            .modal .prc-send-row > button.prc-notice-action:hover { background: var(--surface-2); }
+        }
+        .prc-send.prc-send--retry, .modal button.prc-send.prc-send--retry { background: var(--surface); border-color: var(--border); color: var(--text); }
+        @media (hover: hover) {
+            .prc-send.prc-send--retry:not(:disabled):not([aria-busy="true"]):hover, .modal button.prc-send.prc-send--retry:not(:disabled):not([aria-busy="true"]):hover { background: var(--surface-2); border-color: var(--border); }
+        }
+        /* Wide enough (a computer, a tablet, a phone held sideways): the reason and Send in one row. */
+        @container (min-width: 520px) {
+            .prc-foot { flex-direction: row; align-items: flex-start; gap: 12px; }
+            .prc-foot .prc-reason { flex: 1 1 auto; }
+            .prc-foot .prc-send-row { flex: none; padding-top: 22px; }
+            /* With the pairing's code or a line, the reason keeps the row; the code, the line and the buttons below it. */
+            .prc-foot:has(.prc-line, .prc-pair) { flex-wrap: wrap; }
+            .prc-foot:has(.prc-line, .prc-pair) .prc-reason { flex-basis: 100%; }
+            .prc-foot:has(.prc-line, .prc-pair) .prc-line { flex: 1 1 200px; align-self: center; }
+            .prc-foot:has(.prc-line, .prc-pair) .prc-send-row { padding-top: 0; margin-left: auto; align-self: flex-end; }
+        }
+        .prc-panel-pick, .modal label.prc-panel-pick { white-space: nowrap; min-height: 34px; }
+        .prc-panel--sheet .prc-panel-pick, .modal .prc-panel--sheet label.prc-panel-pick { width: 100%; min-height: 44px; font-size: 15px; white-space: normal; }
+        @media (pointer: coarse) {
+            .prc-pick, .modal label.prc-pick, .prc-send, .modal button.prc-send, .modal .prc-send-row > button.secondary { min-height: 44px; }
+            .modal .prc-unsent button.prc-copy { position: relative; }
+            .modal .prc-unsent button.prc-copy::after { content: ''; position: absolute; inset: -12px -4px; }
+        }
+        @media (max-width: 640px) {
+            .prc-pick, .modal label.prc-pick { min-height: 44px; font-size: 15px; }
+            .prc-code, .modal .prc-pair input.prc-code { font-size: 18px; min-height: 30px; }
+            .prc-send-row > button.secondary, .modal .prc-send-row > button.secondary { flex: 1 1 auto; min-height: 44px; }
+            /* 16 px: no zoom of iOS; the reason and Send stay above the keyboard (sticky at the dialog's bottom). */
+            .prc-reason-input, .modal textarea.prc-reason-input { font-size: 16px; }
+            /* Its shadow covers the dialog's 14 px bottom padding: nothing scrolls by under the pinned foot. */
+            .prc .prc-foot { position: sticky; bottom: 0; z-index: 1; padding: 8px 0; background: var(--surface); box-shadow: 0 14px 0 var(--surface); border-top: 1px solid var(--divider); }
+            .prc-send, .modal button.prc-send { flex: 1 1 auto; min-height: 44px; font-size: 15px; }
+        }
+        @media (max-width: 1024px) and (max-height: 500px) and (orientation: landscape) {
+            .prc-pick, .modal label.prc-pick { min-height: 40px; }
+            .prc .prc-foot { position: static; border-top: 0; padding: 0; box-shadow: none; }
+        }
         @container (max-width: 519px) {
             .prc-sides { grid-template-columns: minmax(0, 1fr); }
+        }
+        /* A hypothesis decided here (spec 174 U4 §5): its rows are choices (a radio each), the reason and Send under the box. */
+        .person-research-hypo[data-pick="direct"] { container-type: inline-size; }
+        .prv-radio, .modal input.prv-radio {
+            flex: none; width: 18px; height: 18px; min-height: 0; margin: 2px 0 0; padding: 0;
+            accent-color: var(--sel-line, var(--primary)); cursor: pointer;
+        }
+        .prv-radio:disabled { cursor: default; }
+        .person-research-variant.prv-choosable { cursor: pointer; }
+        .person-research-variant.prv-choosable:has(> .prv-radio:disabled) { cursor: default; }
+        .person-research-variant.prv-choosable:has(> .prv-radio:focus-visible) { outline: 2px solid var(--primary); outline-offset: -2px; }
+        /* A choice that is no version is a label: `.modal label { display: block }` put its radio on a line above its words. */
+        .modal label.person-research-variant.prv-choice-row { display: flex; align-items: flex-start; margin: 0; font-size: inherit; font-weight: inherit; color: var(--text); }
+        /* The choice made looks as a conflict's side tile chosen (spec 174 U4 §1): the ring, no tint, no line under it. */
+        .person-research-hypo[data-pick="direct"] .person-research-variants > .person-research-variant.prv-choosable:is(.is-selected, :has(> .prv-radio:checked)) {
+            background: transparent; border-bottom: 1px solid var(--divider); border-radius: var(--sel-r); box-shadow: inset 0 0 0 2px var(--sel-border); outline: 0;
+        }
+        .person-research-hypo[data-pick="direct"] .person-research-variants > .person-research-variant.prv-choosable:is(.is-selected, :has(> .prv-radio:checked)):last-child { border-bottom: 0; }
+        .person-research-hypo[data-pick="direct"] .person-research-variants > .person-research-variant.prv-choosable:has(> .prv-radio:focus-visible) { outline: 2px solid var(--primary); outline-offset: -2px; }
+        .prv-choice-row[data-choice="proposed"] .prv-title { font-weight: 600; }
+        .prc-foot.prh-foot { margin-top: 10px; }
+        .prh-big-line, .prh-foot .prh-leave-line { margin: 0; font-size: 13px; line-height: 1.45; color: var(--text); overflow-wrap: anywhere; }
+        .prh-foot .prh-leave-line { color: var(--text-light); }
+        .prh-foot .link-button.prh-cancel-change { padding: 0; font-size: 13px; color: var(--text-light); text-decoration: underline; }
+        .prh-result, .prh-elsewhere { display: flex; flex-direction: column; gap: 4px; margin-top: 10px; }
+        .prh-result-line { margin: 0; font-size: 13px; line-height: 1.45; color: var(--text); overflow-wrap: anywhere; }
+        .prh-result-line.prh-result-line--warn { color: var(--warning-text); }
+        @container (min-width: 520px) {
+            .prc-foot.prh-foot { flex-wrap: wrap; }
+            .prc-foot.prh-foot > .prh-big-line, .prc-foot.prh-foot > .prh-stays-warn, .prc-foot.prh-foot > .prh-leave-line { flex: 1 1 100%; }
+            .prc-foot.prh-foot:has(.prh-leave-line) .prc-send-row { padding-top: 0; margin-left: auto; }
+        }
+        @media (pointer: coarse) {
+            .person-research-variant.prv-choosable { min-height: 44px; }
+            .prh-foot .link-button.prh-cancel-change { min-height: 44px; }
+        }
+        @media (max-width: 640px) {
+            .prv-radio, .modal input.prv-radio { width: 20px; height: 20px; }
+            /* The reason and Send stay in sight above the keyboard (as a conflict's card). */
+            .person-research-hypo[data-pick="direct"] .prc-foot { position: sticky; bottom: 0; z-index: 1; padding: 8px 0; background: var(--surface); box-shadow: 0 14px 0 var(--surface); border-top: 1px solid var(--divider); }
+        }
+        @media (max-width: 1024px) and (max-height: 500px) and (orientation: landscape) {
+            .person-research-hypo[data-pick="direct"] .prc-foot { position: static; border-top: 0; padding: 0; box-shadow: none; }
         }
         @media (pointer: coarse) {
             .modal button.prc-choice, .modal button.prc-notice-action { min-height: 44px; }
@@ -29544,6 +30298,69 @@
         .person-research-conflict.prc { transition: outline-color 0.4s ease; outline: 2px solid transparent; outline-offset: 2px; }
         .person-research-conflict.prc.prc--highlight { outline-color: var(--primary); transition: none; }
         @media (prefers-reduced-motion: reduce) { .person-research-conflict.prc { transition: none; } }
+
+        /* A conflict of the sources decided in the app (spec 177): the research's claims as choices (the one selection
+           indicator, .sel-opt), "Another conclusion" in own words, the reason needed. No left border, no tinted box. */
+        .person-research-conflict[data-claims-card] { transition: outline-color 0.4s ease; outline: 2px solid transparent; outline-offset: 2px; scroll-margin-bottom: 16px; }
+        .person-research-conflict[data-claims-card].prc--highlight { outline-color: var(--primary); transition: none; }
+        @media (prefers-reduced-motion: reduce) { .person-research-conflict[data-claims-card] { transition: none; } }
+        .prs-lead { margin: 0; font-size: 13px; line-height: 1.45; color: var(--text-light); overflow-wrap: anywhere; }
+        .prs-claims { display: flex; flex-direction: column; gap: 6px; min-width: 0; margin: 0; padding: 0; border: 0; }
+        .prs-claim { position: relative; display: flex; align-items: flex-start; gap: 10px; min-height: 36px; padding: 8px 10px; box-sizing: border-box; cursor: pointer; }
+        .prs-claim > .prv-radio { margin-top: 1px; }
+        .prs-claim-main { flex: 1 1 auto; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+        .prs-claim-text, .modal label.prs-claim-text {
+            display: block; margin: 0; font-size: 14px; font-weight: 500; line-height: 1.4; color: var(--text); cursor: pointer; overflow-wrap: anywhere;
+        }
+        /* A long claim: four lines, then "Full text" (no hover needed). */
+        .prs-claim-text.prs-clamp { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+        .prs-claim-src { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 6px; min-width: 0; font-size: 12.5px; line-height: 1.4; }
+        .prs-claim .link-button.prs-src, .modal .prs-claim button.link-button.prs-src {
+            padding: 0; margin: 0; border-radius: 0; min-height: 0; font-size: 12.5px; line-height: 1.4; text-align: left; color: var(--text-light);
+            font-weight: 400; text-decoration: underline; text-underline-offset: 2px; overflow-wrap: anywhere; position: relative; z-index: 1;
+        }
+        .prs-claim .link-button.prs-more, .modal .prs-claim button.link-button.prs-more {
+            padding: 0; margin: 0; border-radius: 0; min-height: 0; font-size: 12.5px; line-height: 1.4; color: var(--text-light); text-decoration: underline; text-underline-offset: 2px;
+        }
+        .prs-nosource, .prs-srcid { color: var(--text-light); }
+        .prs-srcid { font-variant-numeric: tabular-nums; }
+        .prs-claim-note { margin: 2px 0 0; font-size: 12px; line-height: 1.45; color: var(--text-light); overflow-wrap: anywhere; }
+        .prs-claim:has(> .prv-radio:focus-visible) { outline: 2px solid var(--primary); outline-offset: 2px; }
+        .prs-claim[aria-disabled="true"], .prs-claim[aria-disabled="true"] label { cursor: default; }
+        /* "Another conclusion": its field under it, only while it is the choice (the words typed are kept when it is not). */
+        .prs-claim--other .prs-other { display: none; }
+        .prs-claim--other:is(.is-selected, :has(> .prv-radio:checked)) .prs-other { display: flex; }
+        .prs-other { flex-direction: column; gap: 4px; margin-top: 6px; min-width: 0; }
+        .prs-other .prc-reason-input, .modal .prs-other textarea.prc-reason-input { cursor: text; }
+        /* On a phone the card's foot sticks at the bottom: a field focused stays clear of it. */
+        @media (max-width: 640px) { .prs .prs-other textarea.prc-reason-input { scroll-margin-bottom: 160px; } }
+        .prc-reason-input[aria-invalid="true"], .modal textarea.prc-reason-input[aria-invalid="true"] { border-color: var(--error-text); }
+        .prs-keep { margin: 0; font-size: 12px; line-height: 1.45; color: var(--text-light); overflow-wrap: anywhere; }
+        .prs-field-error { margin: 0; font-size: 12.5px; line-height: 1.45; color: var(--error-text); }
+        /* A folded conflict of the sources: today's table, "Decide" opens the card in place. */
+        .modal button.secondary.prs-open, button.secondary.prs-open {
+            min-height: 32px; padding: 4px 14px; margin: 0; border-radius: var(--r-md); font-size: 13.5px; font-weight: 600; line-height: 1.2;
+        }
+        .person-research-conflict-actions:has(.prs-open) { align-items: center; }
+        /* A decided conflict's row: its reason and who decided, quiet, two lines at most. */
+        .prs-why { flex: 1 1 100%; margin: 0; font-size: 12.5px; line-height: 1.45; color: var(--text-light);
+            display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+        /* "What waits": a conflict of the sources is decided one by one – no box, the same room kept. */
+        .research-overview__waiting-rows.has-pick > li.dbk-item > .prs-nobox { grid-column: 1; grid-row: 1; width: 18px; }
+        .prs-one { color: var(--text-light); }
+        /* Touch and tablets: the choices and "Decide" at the finger's size. */
+        @media (pointer: coarse), (max-width: 1024px) {
+            .prs-claim { min-height: 44px; padding: 10px 12px; }
+            .modal button.secondary.prs-open, button.secondary.prs-open { min-height: 44px; }
+        }
+        @media (max-width: 640px) {
+            .prs-claim-text, .modal label.prs-claim-text { font-size: 15px; }
+            .prs-claim .link-button.prs-src, .modal .prs-claim button.link-button.prs-src { font-size: 13px; padding: 2px 0; }
+            .modal .prs-other textarea.prc-reason-input { font-size: 16px; }
+        }
+        @media (max-width: 1024px) and (max-height: 500px) and (orientation: landscape) {
+            .prs-claim { min-height: 40px; padding: 6px 10px; }
+        }
 
         /* The panel by an edit form's field ("conflict ›"): the card's content in small. A popover
            under the field with its arrow at the tag; a phone (either way up) takes it as a bottom sheet. */
@@ -29628,7 +30445,7 @@
         .person-research-hypo { padding: 6px 0 12px; }
         .person-research-hypo + .person-research-hypo { border-top: 1px solid var(--divider); padding-top: 14px; }
         .person-research-hypo-head {
-            display: flex; flex-direction: column; gap: 2px; cursor: pointer; list-style: none; border-radius: 6px;
+            display: flex; flex-direction: column; gap: 2px; cursor: pointer; list-style: none; border-radius: var(--r-md);
         }
         .person-research-hypo-head::-webkit-details-marker { display: none; }
         .person-research-hypo-head:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
@@ -29742,12 +30559,12 @@
         .prv-kindnote { font-size: 12.5px; line-height: 1.45; color: var(--text-light); }
         .modal button.secondary.prv-pick {
             align-self: flex-start; display: inline-flex; align-items: center; gap: 6px; min-height: 34px; margin-top: 2px; padding: 4px 14px;
-            border: 1px solid var(--primary); border-radius: 8px; font-size: 14px; font-weight: 600; color: var(--primary-dark, var(--primary));
+            border: 1px solid var(--primary); border-radius: var(--r-md); font-size: 14px; font-weight: 600; color: var(--primary-dark, var(--primary));
         }
         .modal button.secondary.prv-pick:disabled,
         .modal .prh-choices button.secondary:disabled { border-color: var(--border); color: var(--text-ghost); cursor: default; opacity: 1; }
         .prv-wait {
-            display: flex; flex-direction: column; gap: 3px; margin-top: 4px; padding: 8px 10px; border-radius: 8px;
+            display: flex; flex-direction: column; gap: 3px; margin-top: 4px; padding: 8px 10px; border-radius: var(--r-lg);
             background: var(--info-soft); color: var(--text); font-size: 12.5px; line-height: 1.45; overflow-wrap: anywhere;
         }
         .prh-choices + .prv-wait, .person-research-variants ~ .prv-wait { margin-top: 10px; }
@@ -29760,14 +30577,14 @@
         .person-research-hypo[data-pick] > .prv-wait { margin-top: 10px; }
         .prh-choices { align-items: center; margin-top: 10px; }
         .modal .prh-choices button.secondary.prh-act {
-            display: inline-flex; align-items: center; gap: 6px; min-height: 34px; padding: 4px 14px; border-radius: 8px; font-size: 14px;
+            display: inline-flex; align-items: center; gap: 6px; min-height: 34px; padding: 4px 14px; border-radius: var(--r-md); font-size: 14px;
         }
         .prh-choices .link-button.prh-cancel-change { padding: 0; font-size: 13px; color: var(--text-light); text-decoration: underline; }
         .prh-note { margin: 6px 0 0; font-size: 12.5px; line-height: 1.45; color: var(--text-light); overflow-wrap: anywhere; }
         .prh-prev, .prh-holds { margin: 6px 0 0; font-size: 13px; line-height: 1.45; color: var(--text-light); overflow-wrap: anywhere; }
         .prh-holds { color: var(--text); }
         .prh-info {
-            margin: 10px 0 0; padding: 8px 10px; border-radius: 8px; background: var(--info-soft);
+            margin: 10px 0 0; padding: 8px 10px; border-radius: var(--r-lg); background: var(--info-soft);
             font-size: 13px; line-height: 1.45; color: var(--text); overflow-wrap: anywhere;
         }
         .prh-decided-note { margin: 8px 0 0; }
@@ -30518,6 +31335,16 @@
         #book-modal .book-part-r:empty { display: none; }
         #book-modal .book-part.is-off { cursor: default; }
         #book-modal .book-part.is-off .book-part-t { color: var(--text-faint); }
+        /* The ancestor fan (spec 169 §1): its options under its row, in line with the row's text (checkbox + gap). */
+        #book-modal .book-part-wrap { display: flex; flex-direction: column; min-width: 0; }
+        #book-modal .book-fan-opts { display: flex; flex-direction: column; gap: 6px; margin: 4px 0 2px; padding-left: var(--book-part-indent, 23px); min-width: 0; }
+        #book-modal .book-fan-opts[hidden], #book-modal .book-fan-line[hidden] { display: none; }
+        #book-modal .book-fan-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 0; min-width: 0; }
+        #book-modal .book-fan-line .book-person-btn { max-width: 100%; min-width: 0; }
+        #book-modal .book-fan-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        #book-modal .book-fan-gens { display: inline-flex; align-items: center; gap: 6px; }
+        #book-modal .book-fan-n { min-width: 22px; text-align: center; font-weight: 600; font-variant-numeric: tabular-nums; }
+        #book-modal .book-fan-opts .book-hint { margin: 0; }
         #book-modal .book-detail-line { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
         #book-modal .book-detail-line .book-hint { margin: 0; flex: 1; min-width: 200px; }
         /* Notes and researcher data: switches */
@@ -30560,6 +31387,8 @@
             button.osw, .modal button.osw { width: 44px; height: 44px; }
         }
         .gift-house-location, .gift-house-stories { margin-top: 12px; }
+        /* The package's "Fact reliability" (spec 167 §4): under the photos' note, for every part at once. */
+        #gift-modal .gift-reliability { margin-top: 14px; }
         /* The saved house page's dialog (spec 151 §7, spec 145 T10). */
         .house-save-modal .house-save-sub { margin: 0 0 14px; color: var(--text-light); font-size: 13.5px; overflow-wrap: anywhere; }
         .house-save-modal .house-save-opts { display: flex; flex-direction: column; gap: 4px; margin-top: 14px; }
@@ -30772,9 +31601,14 @@
         #book-modal .book-gift-line { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; margin-top: 10px; }
         #book-modal .book-gift-line select { min-height: 36px; max-width: 100%; padding: 4px 8px; border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--surface); color: var(--text); font: inherit; font-size: 14px; }
         @media (max-width: 640px), (max-width: 1024px) and (max-height: 500px) and (orientation: landscape) { #book-modal .book-gift-line select { min-height: 44px; flex: 1 1 100%; } }
+        /* A person's family (spec 166 O7): the circle's stepper (src/ui/ring-stepper.ts) under the person; a list of people (C29): its select in its own box. */
+        #book-modal .book-fam-line { margin-top: 10px; min-width: 0; }
+        #book-modal .book-fam-line[hidden], #book-modal .book-sel-list[hidden] { display: none; }
+        #book-modal .book-list-line { margin-top: 0; min-width: 0; }
+        #book-modal .book-list-line select { flex: 1 1 200px; min-width: 0; text-overflow: ellipsis; }
         #book-modal .book-anc-l { font-size: 13.5px; color: var(--text-light); }
         #book-modal .book-anc-seg [data-anc-gen="all"] { display: none; }
-        #book-modal .book-anc-n, #book-modal .book-gift-n { font-size: 13px; color: var(--text-light); font-variant-numeric: tabular-nums; }
+        #book-modal .book-anc-n, #book-modal .book-gift-n, #book-modal .book-list-n { font-size: 13px; color: var(--text-light); font-variant-numeric: tabular-nums; }
         #book-modal .book-sel-persons { display: flex; flex-direction: column; gap: 8px; }
         #book-modal .book-sel-persons .person-picker--multi { display: flex; flex-direction: column; gap: 8px; }
         #book-modal .book-sel-persons .ppm-list { max-height: calc(7 * 44px); }
@@ -31185,6 +32019,9 @@
         .kst-head-acts { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-left: auto; }
         .stv .kst-head-acts .stv-btn { height: 32px; padding: 0 12px; font-size: 13px; }
         .kst-sub { font-size: 13px; line-height: 1.45; color: var(--text-light); overflow-wrap: anywhere; }
+        /* What Print and Save HTML do with the living (spec 151, N12): the mode of Settings and the count. */
+        .kst-pv { margin: 2px 0 0; font-size: 13px; line-height: 1.45; color: var(--text-light); overflow-wrap: anywhere; }
+        .kst-pv b { font-weight: 600; color: var(--text); }
         .kst-main { min-width: 0; display: flex; flex-direction: column; }
         .kst-main .tov-sec:last-child { border-bottom: 0; }
         .kst-main .tov-sec-head { padding: 0 22px 0 20px; }
@@ -31440,22 +32277,9 @@
         }
         @media (max-width: 1024px) and (max-height: 500px) and (orientation: landscape) {
             #tree-health-modal .stv-head { flex-wrap: nowrap; }
-            #tree-health-modal .kst-sub { display: none; }
+            #tree-health-modal :is(.kst-sub, .kst-pv) { display: none; }
             #tree-health-modal .kst-print { display: none; }
             #tree-health-modal .stv-body { overflow: hidden; }
-        }
-        @media print {
-            /* !important: the global print rule hides every .modal-overlay with !important. */
-            body.printing-health > :not(#tree-health-modal) { display: none !important; }
-            body.printing-health #tree-health-modal { position: static; display: block !important; background: none; }
-            body.printing-health #tree-health-modal .modal.stv { position: static; width: auto; max-width: none; height: auto; max-height: none; overflow: visible; box-shadow: none; border-radius: 0; }
-            body.printing-health #tree-health-modal .stv-body { display: block; }
-            body.printing-health #tree-health-modal .kst-main { overflow: visible; }
-            body.printing-health #tree-health-modal :is(.stv-topics, .kst-head-acts, .kst-icon, .stv-close, .stv-foot, .tov-btn, .tov-chev, .tov-disabled-hint) { display: none !important; }
-            body.printing-health #tree-health-modal .tov-sec-body[hidden] { display: flex !important; }
-            body.printing-health #tree-health-modal :is(.kst-proof[hidden]) { display: flex !important; }
-            body.printing-health #tree-health-modal :is(.kst-fd-acts, .kst-more-btn, .kst-grp-acts, .kst-grp-more, .kst-ai-filter, .kst-proof-btn, .kst-run-stop) { display: none !important; }
-            body.printing-health #tree-health-modal .tov-sec { break-inside: avoid-page; }
         }
         /* Tree overview sections: touch, phone, phone sideways. */
         @media (pointer: coarse) {
@@ -31834,6 +32658,19 @@
             .stv .ds-house { min-height: 40px; padding: 0 6px; }
             .modal.stv .ds-sum2 .tov-link { padding: 10px 0; }
         }
+        /* How the facts are backed on a tablet (finding 3 of the check of 167 U2): shorter number columns and bar, the
+           key's words whole on up to two lines (a phone held sideways keeps its own grid). */
+        @media (min-width: 641px) and (max-width: 1024px) and (min-height: 501px) {
+            .stv-grid.stv-rel-grid { grid-template-columns: minmax(0, 1fr) 60px 56px 80px 28px; column-gap: 8px; }
+        }
+        /* Tablet and desktop: the key's words whole on up to two lines; a desktop font wider than the Mac's (Linux,
+           Windows) does not fit the German key on one line at 1440 (CI of 3.37.0-beta.2). */
+        @media (min-width: 641px) and (min-height: 501px) {
+            #tree-stats-modal .modal.stv.stv-rel { --stv-row-h: 44px; }
+            .stv-rel-grid .stv-rel-txt {
+                white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; line-height: 1.25;
+            }
+        }
         /* Tablet held upright: the window's width less 48px, the topics stay. */
         @media (min-width: 641px) and (max-width: 1024px) {
             :is(#tree-stats-modal, #tree-health-modal) .modal.stv { width: calc(100vw - 48px); }
@@ -31930,6 +32767,28 @@
             .stv-l-short { display: inline; }
             .stv-table { flex: none; height: max(180px, calc(100dvh - 140px)); }
             .stv-foot { display: none; }
+        }
+        /* How the facts are backed (spec 167 §6): a level's pill (the output's span) and the key's words, the summary under
+           the Fact choice. A phone shows the pill alone and the choice without its numbers; sideways the choice wraps
+           before it would overflow. */
+        .stv-val.stv-rel-val { display: flex; align-items: center; gap: 8px; }
+        .stv-rel-mark { display: inline-flex; flex: none; min-width: 0; }
+        .stv-rel-mark .fact-status, .modal .stv-rel-mark .fact-status { margin: 0; }
+        .stv-rel-txt { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .modal.stv .stv-rel-sum { flex: none; margin: 10px 0 12px; font-size: 13.5px; line-height: 1.5; color: var(--text); }
+        .modal.stv .stv-rel-sum[hidden] { display: none; }
+        .stv-rel-sum .num { font-weight: 600; }
+        .stv-rel-opt .stv-seg { flex-wrap: wrap; }
+        /* A long head of the value column ("Wer hinter der Angabe steht" on a phone) ends with an ellipsis before the count's. */
+        .stv-hrow > [role="columnheader"]:first-child { min-width: 0; }
+        .stv .stv-hrow .stv-hsort[data-hsort="value"] { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+        @media (max-width: 640px) {
+            .stv-rel-txt, .stv-rel-opt .stv-seg-n { display: none; }
+            .modal.stv .stv-rel-sum { margin: 10px 0 0; }
+        }
+        @media (max-width: 1024px) and (max-height: 500px) and (orientation: landscape) {
+            .modal.stv .stv-rel-sum { flex: 1 0 100%; margin: 10px 0 0; }
+            .stv-opts:has(.stv-rel-opt) { flex: 1 1 100%; min-width: 0; flex-wrap: wrap; }
         }
         /* The phone's sheets: Topic and Scope (bottom sheets over the window). */
         .stv-sheet { display: flex; flex-direction: column; padding: 0 0 env(safe-area-inset-bottom, 0px); overflow: hidden; }
@@ -32366,6 +33225,95 @@
         .toolbar .person-picker-scope > .sel-opt { background: var(--surface); color: var(--text-light); transition: none; }
         .toolbar .person-picker-scope > .sel-opt[aria-checked="true"], .person-picker-scope > .sel-opt[aria-checked="true"] { color: var(--sel-fg); font-weight: 600; }
         .toolbar .person-picker-dropdown .person-picker-whole { padding: 0; border-radius: 0; background: none; color: var(--primary); font-size: 13px; }
+        /* The search of the tree (spec 165 §1–§3): groups under the people, a snippet under a result, the type chips, the foot. */
+        .person-picker-snip { white-space: normal; max-width: 58ch; line-height: 1.4; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+        .person-picker-hit .person-picker-nm mark { background: var(--warning-soft); color: inherit; border-radius: 2px; padding: 0 1px; }
+        /* A result's complement (a story's own title, a source's repository…) gives way first, cut with "…":
+           the owner's name before it stays (a long title on a phone, 390). */
+        .person-picker-hit .person-picker-nm { flex: 0 0 auto; max-width: 100%; }
+        .person-picker-hit .person-picker-name > .birth-year { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .person-picker-more { display: block; margin: 0 12px 8px; font-size: 12.5px; }
+        .person-picker-note { padding: 6px 12px 8px; font-size: 12px; line-height: 1.4; color: var(--text-faint); white-space: normal; }
+        .person-picker-note + .person-picker-note { padding-top: 0; }
+        .person-picker-foot { border-top: 1px solid var(--border); padding: 8px 12px; }
+        .person-picker-foot[hidden] { display: none; }
+        .person-picker-types { padding: 0 8px 8px; max-width: 640px; flex-wrap: wrap; overflow: visible; }
+        .person-picker-types[hidden] { display: none; }
+        .person-picker-head .person-picker-types { padding: 6px 0 2px; }
+        .person-picker-scopenote { color: var(--text-faint); }
+        /* The research in the search of the tree (spec 165 §7): its subgroups, "· including the research", its actions, its state under the chips. */
+        .person-picker-group--sub { padding-left: 20px; font-weight: 500; }
+        .person-picker-group-note { font-weight: 400; color: var(--text-faint); }
+        .person-picker-resact { display: inline-flex; align-items: center; gap: 4px; margin-top: 2px; font-size: 12.5px; }
+        .person-picker-res .person-picker-resact { display: flex; width: fit-content; }
+        .person-picker-resnote { font-size: 12px; line-height: 1.4; color: var(--text-faint); white-space: normal; }
+        .person-picker-resnote[hidden] { display: none; }
+        .person-picker-head .person-picker-resnote { padding: 2px 0 4px; }
+        .ft-results .person-picker-resnote { padding: 0 0 8px; }
+        .person-picker-resnote .person-picker-retry { margin-top: 0; }
+        .toolbar .person-picker-dropdown .person-picker-resact { display: inline-flex; text-decoration: underline; }
+        .toolbar .person-picker-dropdown .person-picker-res .person-picker-resact { display: flex; }
+        @media (pointer: coarse) { .person-picker-resact, .person-picker-resnote .person-picker-retry { min-height: 44px; } }
+        .person-picker-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+        .search-types-badge { margin: 0 4px 0 0; flex: none; }
+        /* The funnel while the chosen types leave out People: the filters apply to people only (spec 165 §1). */
+        .toolbar .search-row .search-filter-toggle[aria-disabled="true"] { color: var(--text-faint); cursor: default; opacity: .55; }
+        .search-open-btn { position: relative; }
+        .search-open-badge { position: absolute; top: 2px; right: 0; margin: 0; }
+        .ft-results .modal-content { padding-top: 0; }
+        .ft-results .source-picker-search { margin: 12px 0 8px; }
+        .ft-results .person-picker-types { padding: 0 0 8px; max-width: none; }
+        .ft-results .person-picker-list { max-height: none; overflow: visible; }
+        .ft-results .person-picker-group { position: sticky; top: 0; z-index: 1; background: var(--surface); }
+        .ft-results .person-picker-item { cursor: pointer; }
+        .person-picker-types > .research-overview__filter { height: 28px; min-height: 28px; padding: 0 10px; border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--surface); color: var(--text-light); font-size: 12px; font-weight: 400; line-height: normal; text-decoration: none; box-shadow: none; }
+        .person-picker-types > .research-overview__filter[aria-checked="true"] { border-color: var(--sel-border); color: var(--text); font-weight: 600; box-shadow: inset 0 0 0 1px var(--sel-border); }
+        .person-picker-types > .research-overview__filter.research-overview__filter--empty { border-style: dashed; color: var(--text-faint); }
+        /* A chosen chip under the pointer stays light with its frame (the toolbar's ".toolbar button:hover" fill would paint it dark green). */
+        @media (hover: hover) {
+            .person-picker-types > .research-overview__filter[aria-checked="true"]:hover { background: var(--surface); }
+        }
+        /* The list's links read as links: in the toolbar ".toolbar button" would fill them (also "House ›"). */
+        .toolbar .person-picker-dropdown .link-button, .ft-results .person-picker-list .link-button { background: none; border: 0; border-radius: 0; padding: 0; height: auto; min-height: 0; color: var(--primary); font-size: 12.5px; font-weight: 400; text-decoration: underline; text-underline-offset: 2px; box-shadow: none; }
+        .toolbar .person-picker-dropdown .person-picker-houseact, .ft-results .person-picker-houseact { margin-top: 4px; }
+        .toolbar .person-picker-dropdown.has-groups .person-picker-list { max-height: min(60vh, 480px); }
+        .toolbar .person-picker-dropdown .person-picker-whole { font-size: 13px; font-weight: 600; text-decoration: none; min-height: 28px; }
+        /* A result opened where it was found (spec 165 §5): the match marked in a text, a form field tinted for 2.5 s. */
+        .ft-hit { background: var(--warning-soft); color: inherit; border-radius: 2px; padding: 0 1px; }
+        .ft-found { background: var(--warning-soft) !important; }
+        @media (prefers-reduced-motion: no-preference) { .ft-found { transition: background-color .3s; } }
+        /* §6 a phone upright: the list over the screen between the toolbar and the bottom bar (or the keyboard), sticky headings, rows of 48 px, the chips scroll sideways. */
+        @media (max-width: 640px) {
+            .person-picker-dropdown.ft-full { position: fixed; left: 0 !important; right: 0; top: var(--ft-top, 56px) !important; bottom: max(var(--ft-bottom, 0px), var(--bottom-bar-h, 0px)) !important; height: auto !important; width: auto !important; min-width: 0 !important; max-width: none !important; max-height: none; border-radius: 0; border-left: 0; border-right: 0; flex-direction: column; }
+            .person-picker-dropdown.ft-full.active { display: flex; }
+            /* The map's zoom block floats over the canvas (z 100): the list over the whole screen hides it. */
+            body:has(.person-picker-dropdown.ft-full.active) .control-block { visibility: hidden; }
+            .person-picker-dropdown.ft-full .person-picker-list, .toolbar .person-picker-dropdown.ft-full.has-groups .person-picker-list { flex: 1 1 auto; min-height: 0; max-height: none !important; overflow-y: auto; }
+            .ft-full .person-picker-head, .ft-full .person-picker-foot { flex: none; }
+            .ft-full .person-picker-group { position: sticky; top: 0; z-index: 1; background: var(--surface); }
+            .ft-full .person-picker-item, .ft-full .person-picker-house { min-height: 48px; }
+            .ft-full .person-picker-types { flex-wrap: nowrap; overflow-x: auto; max-width: none; scrollbar-width: none; }
+            .ft-full .person-picker-types > .research-overview__filter { flex: none; }
+            /* The panel of all results: the whole screen, its list scrolls under the sticky headings. */
+            #ft-results-modal.ft-full { align-items: stretch; padding: 0; }
+            #ft-results-modal.ft-full .modal.modal--lg { width: 100%; max-width: 100vw; height: 100vh; height: 100dvh; max-height: none; border-radius: 0; display: flex; flex-direction: column; }
+            #ft-results-modal.ft-full .modal-content { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+            #ft-results-modal .person-picker-item, #ft-results-modal .person-picker-house { min-height: 48px; }
+            #ft-results-modal .person-picker-types { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+            #ft-results-modal .person-picker-types > .research-overview__filter { flex: none; }
+            #ft-results-modal .ft-results-query { min-height: 44px; font-size: 16px; }
+        }
+        /* §6 a phone sideways: the list under the field, as tall as the window leaves it, scrolling. */
+        @media (max-width: 1024px) and (max-height: 500px) and (orientation: landscape) {
+            .person-picker-dropdown.ft-land { max-height: var(--ft-max, 300px); flex-direction: column; }
+            .person-picker-dropdown.ft-land.active { display: flex; }
+            .person-picker-dropdown.ft-land .person-picker-list, .toolbar .person-picker-dropdown.ft-land.has-groups .person-picker-list { flex: 1 1 auto; min-height: 0; max-height: none; overflow-y: auto; }
+            .ft-land .person-picker-head, .ft-land .person-picker-foot { flex: none; }
+            .ft-land .person-picker-types { flex-wrap: nowrap; overflow-x: auto; max-width: none; scrollbar-width: none; }
+            .ft-land .person-picker-types > .research-overview__filter { flex: none; }
+            .ft-land .person-picker-group { position: sticky; top: 0; z-index: 1; background: var(--surface); }
+            #ft-results-modal .person-picker-item, #ft-results-modal .person-picker-house { min-height: 44px; }
+        }
         /* The multi-person picker: the head above its list, inside the dialog. */
         .person-picker--multi .ppm-head { border: 1px solid var(--divider); border-bottom: 0; border-radius: var(--r-sm) var(--r-sm) 0 0; margin-top: 6px; }
         @media (max-width: 640px), (max-width: 1024px) and (max-height: 500px) and (orientation: landscape) {
@@ -32378,6 +33326,9 @@
             .person-picker-head-row .person-picker-count { display: none; }
             .person-picker-ref { margin: 7px 4px 0; }
             .person-picker-whole, .toolbar .person-picker-dropdown .person-picker-whole { min-height: 44px; font-size: 15px; }
+            /* The search of the tree (spec 165): the type chips and the list's links are 44 px targets on a phone. */
+            .person-picker-types > .research-overview__filter { height: 44px; min-height: 44px; min-width: 44px; font-size: 14px; }
+            .toolbar .person-picker-dropdown :is(.person-picker-more, .person-picker-all, .person-picker-edit) { display: inline-flex; align-items: center; min-height: 44px; min-width: 44px; font-size: 14px; }
         }
 
         /* Tablet toolbar regime (500–1024px, toolbar-regime exception — see the
@@ -33199,6 +34150,12 @@
             border: 1px solid currentColor; background: transparent;
         }
         .fact-status .fs-dots i.on { background: currentColor; }
+        /* In an output (a span, not a button; spec 167 §1): no fill, only the shape, legible in black and white. */
+        .fact-status--out { background: transparent; }
+        @media print {
+            .fact-status { background: transparent !important; color: var(--text) !important; border-color: var(--text-light) !important; }
+            .fact-status-none { border-color: var(--text-faint) !important; color: var(--text-light) !important; }
+        }
         button.fact-status:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
         /* A pill opens its tip (the step, the sources, Verify): a ring under the mouse says it is a control. */
         @media (hover: hover) { button.fact-status:hover, .modal button.fact-status:hover { color: var(--text); box-shadow: 0 0 0 1px var(--primary); } }
@@ -34138,6 +35095,8 @@
            it opens (person editor, Materials, source viewer), like Sources. */
         #person-page-modal, #house-page-modal { z-index: 190; }
         .toast[data-kind="person-page"] { z-index: 250; }
+        /* A sentence from the house's page (Answer: dealt with meanwhile, the research not running) over it. */
+        body:has(#house-page-modal) .toast:not([data-kind="materials"]) { z-index: 250; }
         /* "‹ Back to the person page" after the ancestors' path opened from it: above the
            time bar on a computer and a tablet; on a phone at the top, under the map's chips and
            left of its controls (--map-path-toast-top/-right, map-path-ui.ts). */
@@ -34244,6 +35203,11 @@
             background: transparent; border: 0; text-align: left; font: inherit; font-size: 14.5px; color: var(--text); cursor: pointer;
         }
         .pp-menu-item--narrow { display: none !important; }
+        /* "Family" on top of ⋯ (spec 164 §8): the note under the name, the count on the right, a line under it. */
+        .modal .pp-menu-item.pp-menu-fam { gap: 14px; max-width: 300px; padding-top: 6px; padding-bottom: 6px; margin-bottom: 4px; box-shadow: 0 1px 0 var(--divider); border-radius: 6px 6px 0 0; }
+        .pp-menu-fam-t { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; }
+        .pp-menu-fam .pp-menu-note { font-size: 12px; line-height: 1.35; color: var(--text-light); overflow-wrap: anywhere; }
+        .pp-menu-fam .pp-menu-n { flex: none; font-size: 12.5px; color: var(--text-light); font-variant-numeric: tabular-nums; }
         /* The protection of the living as the phone's first item of ⋯ (spec 151 §5): its short mode on the right. */
         .pp-menu-pv-v { white-space: pre; color: var(--text-light); font-weight: 400; }
         /* The house page's ⋯ groups (spec 030 §3). */
@@ -34433,6 +35397,7 @@
         .gift-lv-note { padding: 6px 0 6px 26px; border-bottom: 1px solid var(--divider); }
         .gift-nomatch { margin: 6px 0; }
         .gift-mode-desc { margin: -4px 0 0; line-height: 1.45; }
+        .gift-pv-count { margin-top: -6px; }
         /* The dialog's own labels (".modal label" is a block caption over a field). */
         .gift-modal label.gift-field { display: flex; margin: 0; font-size: inherit; font-weight: inherit; color: inherit; }
         .gift-modal label.gift-lv-label { display: grid; margin: 0; font-size: inherit; font-weight: inherit; color: inherit; }
@@ -34509,6 +35474,9 @@
         .gift-mc-t { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; }
         .gift-mc-n { font: 12.5px/1.2 var(--font-serif); color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
         .gift-mc-y { font-size: 10.5px; line-height: 1.2; color: var(--text-light); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        /* A family outside the tree (spec 163 K1.3): dashed, its mark in place of the years. */
+        .gift-mc.is-off-tree { border-style: dashed; border-color: var(--text-faint); background: var(--bg); box-shadow: none; }
+        .gift-mc-o { font-style: italic; color: var(--text-faint); }
         .gift-modal button.gift-stub {
             position: absolute; height: 26px; box-sizing: border-box; min-width: 0; padding: 0 8px; margin: 0;
             border: 1px dashed var(--line-color); border-radius: var(--r-md); background: var(--bg); color: var(--text-light);
@@ -34527,10 +35495,23 @@
         .gift-br-c b { font-weight: 600; color: var(--text); }
         .gift-br-r.is-off .gift-br-c { color: var(--text-faint); }
         .gift-br-none { margin: 10px 0 0; }
+        /* The extended cut (spec 163): the choice under the depth and the families outside the tree. */
+        .gift-modal label.gift-ext {
+            display: grid; grid-template-columns: 16px minmax(0, 1fr); align-items: start; gap: 10px; margin: 12px 0 0; padding: 10px 12px;
+            border: 1px dashed var(--border); border-radius: var(--r-lg); box-sizing: border-box; font-size: inherit; font-weight: inherit; color: inherit; cursor: pointer;
+        }
+        .gift-modal .gift-ext input[type="checkbox"] { margin: 2px 0 0; }
+        .gift-ext-t { min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; }
+        .gift-ext-n { font-weight: 600; color: var(--text); overflow-wrap: anywhere; }
+        .gift-ext-c { color: var(--accent-text); font-size: 13px; font-variant-numeric: tabular-nums; }
+        .gift-ext-d { flex-basis: 100%; font-size: 12.5px; line-height: 1.4; color: var(--text-faint); overflow-wrap: anywhere; }
+        .gift-isl { margin-top: 18px; }
+        .gift-isl .gift-br-list { border-top: 1px solid var(--divider); }
         .gift-modal button.gift-br-open { display: none; }
         @media (hover: hover) {
             .gift-lv-r:has(input:not(:disabled)):hover { background: var(--hover-bg); }
             .gift-modal label.gift-br-r:hover { background: var(--hover-bg); }
+            .gift-modal label.gift-ext:hover { background: var(--hover-bg); }
             .gift-prev:not(.is-still) .gift-mc:hover { border-color: var(--text-faint); }
             .gift-prev:not(.is-still) .gift-mc.is-me:hover { border-color: var(--sel-border); }
             .gift-modal button:is(.gift-stub, .gift-prev-zb):hover { background: var(--hover-bg); color: var(--text); }
@@ -34558,6 +35539,7 @@
             .gift-modal button.gift-prev-zb { width: 44px; height: 44px; }
             .gift-modal button.gift-stub { height: 32px; }
             .gift-br-r { min-height: 52px; }
+            .gift-modal label.gift-ext { min-height: 52px; }
             .gift-modal button.gift-rcp-x, .gift-modal button.gift-switch-b { width: 44px; height: 44px; }
             .gift-rcp-h, .gift-rcp-r { grid-template-columns: minmax(0, 1.2fr) 130px 52px 56px 104px 44px; }
             .gift-modal .gift-rcp-sal { min-height: 44px; }
@@ -34598,6 +35580,7 @@
             .gift-cols.is-s3 .gift-stats { order: 1; gap: 16px; }
             .gift-cols.is-s3 .gift-others { order: 2; }
             .gift-cols.is-s3 .gift-mode-desc { order: 3; margin: -10px 0 0; }
+            .gift-cols.is-s3 .gift-pv-count { order: 3; }
             .gift-cols.is-s3 .gift-living-head { order: 4; }
             .gift-cols.is-s3 .gift-search { order: 5; }
             .gift-cols.is-s3 .gift-living-list { order: 6; }
@@ -34640,6 +35623,9 @@
             .gift-depth { min-height: 52px; }
             .gift-br-r { grid-template-columns: 20px minmax(0, 1fr) auto; min-height: 52px; }
             .gift-modal .gift-br-r input[type="checkbox"] { width: 20px; height: 20px; }
+            .gift-modal label.gift-ext { grid-template-columns: 20px minmax(0, 1fr); padding: 10px; }
+            .gift-modal .gift-ext input[type="checkbox"] { width: 20px; height: 20px; margin: 0; }
+            .gift-isl { margin-top: 12px; }
             .gift-br-c { white-space: normal; max-width: 40vw; }
         }
         @media (max-width: 1024px) and (max-height: 500px) and (orientation: landscape) {
@@ -35842,6 +36828,10 @@
         .pe-card-box.card-signals-preview .person-card.preview-card[data-density="normal"] { height: auto; min-height: 64px; }
         .pe-card-box.card-signals-preview .person-card.preview-card[data-density="normal"][data-photo="large"] { min-height: 96px; }
         .pe-card-box.card-signals-preview .person-card.preview-card[data-density="normal"]:not([data-photo="large"]) { padding-top: 6px; padding-bottom: 6px; }
+        /* The photo above the name (spec 176 K2.2): the card's box of that place, its text band growing with a name on rows. */
+        .pe-card-box.card-signals-preview .person-card.preview-card[data-density="normal"][data-place="above"] { min-height: 106px; padding: 15px 9px 10px; }
+        .pe-card-box.card-signals-preview .person-card.preview-card[data-density="normal"][data-place="above"][data-photo="medium"] { min-height: 120px; }
+        .pe-card-box.card-signals-preview .person-card.preview-card[data-density="normal"][data-place="above"][data-photo="large"] { min-height: 152px; }
         .pe-card-box .person-card .name .name-text { white-space: normal; overflow-wrap: anywhere; hyphens: auto; text-overflow: clip; }
         .pe-card-box .person-card .name.pe-name-rows .name-text { font-size: 12.5px; line-height: 1.15; }
         .pe-cap { font-size: 11.5px; color: var(--text-faint); text-align: center; }
@@ -37240,6 +38230,61 @@
         .mdlg-sort-note { padding: 8px 12px; background: var(--surface-2); border-radius: var(--r-md); color: var(--text-light); }
         .mdlg-sort-note.is-warn { background: var(--warning-soft); color: var(--warning-text); }
         .mdlg-warn-text { margin: 0; }
+        /* A task for the agent (spec 173 U4): its dialog, its overview of changes and undo, its rows in the queue, its tags. */
+        .mdlg--task { width: 600px; }
+        .mdlg--changes { width: 640px; }
+        .mdlg-task-text { min-height: 96px; resize: none; overflow-y: auto; max-height: 40vh; }
+        .mdlg-task-hintrow { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+        .mdlg-task-count { flex: none; padding-top: 1px; font-size: 12.5px; line-height: 1.4; color: var(--text-faint); font-variant-numeric: tabular-nums; }
+        .mdlg-task-count.is-full { color: var(--danger); }
+        .mdlg-task-files { display: flex; flex-direction: column; gap: 8px; }
+        .mdlg-task-files-head { margin: 0; font-size: 13.5px; font-weight: 600; color: var(--text); }
+        .mdlg-task-strip { list-style: none; margin: 0; padding: 6px 6px 0 0; display: flex; flex-wrap: wrap; gap: 10px 8px; }
+        .mdlg-task-strip.is-scroll { max-height: 212px; overflow-y: auto; }
+        .mdlg-task-file { position: relative; width: 72px; display: flex; flex-direction: column; gap: 3px; }
+        .mdlg-task-file .mdlg-sort-preview { width: 72px; height: 72px; }
+        .mdlg-task-file.is-gone .mdlg-sort-preview { opacity: .45; }
+        .mdlg-task-name { font-size: 11.5px; line-height: 1.3; color: var(--text-light); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .mdlg-task-x { position: absolute; top: -6px; right: -6px; display: flex; align-items: center; justify-content: center; width: 22px; height: 22px; padding: 0;
+          border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--surface); color: var(--text-light); font: inherit; font-size: 14px; line-height: 1;
+          cursor: pointer; box-shadow: var(--shadow-sm); }
+        .mdlg-task-x::after { content: ''; position: absolute; inset: -11px; }
+        .mdlg-task-x:focus-visible { outline: none; box-shadow: var(--shadow-focus); }
+        @media (hover: hover) { .mdlg-task-x:hover { color: var(--text); background: var(--hover-bg); } }
+        .mdlg-task-instr { margin: 0; font-size: 14px; line-height: 1.5; color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; }
+        .mdlg-task-instr.is-cut { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+        .mdlg-changes-meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
+        .mdlg-changes .research-overview__row { padding: 6px 0; }
+        .mdlg--changes .dv-who .live-person-link, .mdlg--changes .dv-who > .live-person-unknown { font-family: var(--font-serif); font-size: 15px; }
+        .dv-find .dv-tag { display: inline-block; margin-left: 6px; padding: 0 5px; border: 1px solid var(--border); border-radius: var(--r-tag); font-size: 11px; line-height: 16px; color: var(--text-light); vertical-align: 1px; }
+        .live-person-link.is-pending, .link-button.is-pending { color: var(--text-faint); text-decoration: none; cursor: default; }
+        .mdlg-undo-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; font-size: 13.5px; line-height: 1.45; color: var(--text); }
+        .mdlg-undo-list > li { display: flex; justify-content: space-between; gap: 12px; }
+        .mdlg-undo-list .n { color: var(--text-light); font-variant-numeric: tabular-nums; }
+        .live-queue-instr { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
+        .live-queue-instr-text { margin: 0; font-size: 13.5px; line-height: 1.5; color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; }
+        .live-queue-instr .mdlg-task-strip { padding: 0; gap: 6px; }
+        .live-queue-instr .mdlg-task-file { width: 48px; }
+        .live-queue-instr .mdlg-task-file .mdlg-sort-preview { width: 48px; height: 48px; }
+        .live-queue-instr-toggle { margin-left: 6px; font-size: 12.5px; }
+        .live-panel-list li.live-queue-row:has(.live-queue-instr) { align-items: flex-start; }
+        .live-queue-row:has(.live-queue-instr) > .live-queue-num { padding-top: 3px; }
+        .research-queue__done { margin-top: 10px; }
+        .live-queue-state { color: var(--text-light); }
+        .mv-tasks { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+        .mv-task-text { display: block; overflow-wrap: anywhere; }
+        .mv-task-text.is-cut { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+        .mv-task-acts { display: flex; flex-wrap: wrap; gap: 2px 12px; font-size: 13px; }
+        .mw-thumb .mw-task-tag { position: absolute; left: 6px; bottom: 6px; max-width: calc(100% - 12px); box-sizing: border-box; padding: 0 5px; border: 1px solid var(--border);
+          border-radius: var(--r-tag); background: var(--surface); box-shadow: var(--shadow-sm); font-size: 10.5px; line-height: 16px; color: var(--text);
+          overflow: hidden; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+        /* The tag's words and its state each whole: a narrow tile wraps between them, the state stays readable (3.37.0 N2). */
+        .mw-task-tag-w { white-space: nowrap; }
+        @media (max-width: 640px) {
+          .mw-thumb .mw-task-tag { left: 3px; bottom: 3px; max-width: calc(100% - 6px); font-size: 10px; line-height: 13px; padding: 1px 3px; }
+          .mdlg-overlay:has(.mdlg--task, .mdlg--changes) { align-items: flex-end; padding: 0; }
+          .mdlg--task, .mdlg--changes { width: 100%; max-height: calc(100vh - 24px); border-bottom: 0; border-radius: var(--r-lg) var(--r-lg) 0 0; }
+        }
         /* The dialog's scope (spec 102 §2): tiles of the Line over hidden radios (src/ui/sel-css.ts), arrows as a radio group. */
         .mdlg-radios.mdlg-scopes { gap: 6px; }
         .mdlg-scope { position: relative; display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 8px 12px; box-sizing: border-box; font-size: 14px; cursor: pointer; }
@@ -38107,13 +39152,13 @@
         .live-section__tail > .live-lines-all { margin: 0; }
         /* "Work on the queue…" (spec 052 §5): an outline button in the overview's Queue heading (28 px, touch 44 px),
            or "● At work ›" while the research works; the dialog 460 px wide, 10 % of the height from the top. */
-        .live-section__tail > .queue-work-btn {
+        :is(.live-section__tail, .queue-head-acts) > .queue-work-btn {
             display: inline-flex; align-items: center; gap: 0; height: 28px; padding: 0 10px; margin: 0;
             border: 1px solid var(--border); border-radius: 8px; background: var(--card-bg); color: var(--text);
             font: inherit; font-size: 12.5px; font-weight: 500; line-height: 1; white-space: nowrap; cursor: pointer; align-self: center;
         }
-        .live-section__tail > .queue-work-btn:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
-        .live-section__tail > .queue-work-busy {
+        :is(.live-section__tail, .queue-head-acts) > .queue-work-btn:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+        :is(.live-section__tail, .queue-head-acts) > .queue-work-busy {
             display: inline-flex; align-items: center; gap: 6px; min-height: 28px; margin: 0; padding: 0;
             font-size: 12.5px; color: var(--primary); white-space: nowrap; align-self: center;
         }
@@ -38125,17 +39170,17 @@
         }
         .queue-work-busy:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; border-radius: 2px; }
         @media (hover: hover) {
-            .live-section__tail > .queue-work-btn:hover { border-color: var(--primary); color: var(--primary); }
+            :is(.live-section__tail, .queue-head-acts) > .queue-work-btn:hover { border-color: var(--primary); color: var(--primary); }
             .queue-work-busy:hover .queue-work-busy__text { text-decoration-thickness: 2px; }
         }
         @media (pointer: coarse) {
-            .live-section__tail > .queue-work-btn, .live-section__tail > .queue-work-busy { min-height: 44px; height: auto; }
+            :is(.live-section__tail, .queue-head-acts) > .queue-work-btn, :is(.live-section__tail, .queue-head-acts) > .queue-work-busy { min-height: 44px; height: auto; }
         }
         /* "Work on the queue…" held at the most agents at once (spec 126 U10 §5, 5d): faded, not clickable, and the
            reason under the Queue heading (or Now's offer) with "Settings ›". */
-        .live-section__tail > .queue-work-btn.is-held, .research-overview__work.is-held { opacity: .45; cursor: not-allowed; }
+        :is(.live-section__tail, .queue-head-acts) > .queue-work-btn.is-held, .research-overview__work.is-held { opacity: .45; cursor: not-allowed; }
         @media (hover: hover) {
-            .live-section__tail > .queue-work-btn.is-held:hover { border-color: var(--border); color: var(--text); }
+            :is(.live-section__tail, .queue-head-acts) > .queue-work-btn.is-held:hover { border-color: var(--border); color: var(--text); }
         }
         .queue-work-limit { margin: 2px 0 8px; font-size: 12.5px; line-height: 1.45; color: var(--text-light); overflow-wrap: anywhere; text-wrap: pretty; }
         .queue-work-limit .link-button.queue-work-limit__settings { padding: 0; margin: 0; min-height: 0; font-size: 12.5px; }
@@ -39195,8 +40240,16 @@
         .plr-pk, .plr-pc { color: var(--text-light); font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
         .plr-places--un .plr-pk { color: var(--text-faint); }
         .plr-plh { margin-top: 6px; font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--text-light); }
-        .plr-quick { display: flex; flex-wrap: wrap; gap: 6px; flex: 1 1 100%; min-width: 0; }
-        .modal .plr-quick > .sel-opt { height: 26px; padding: 0 10px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface); color: var(--text); font: inherit; font-size: 12.5px; cursor: pointer; }
+        .plr-quick, .plr-ring { display: flex; flex-wrap: wrap; gap: 6px; flex: 1 1 100%; min-width: 0; }
+        /* The circles of kinship above the quick choices (spec 164 §5); on a circle the up and down steppers are muted. */
+        .plr-ring-l { flex: 1 1 100%; font-size: 12px; color: var(--text-light); }
+        .plr-step.is-muted { background: var(--surface-2); }
+        .plr-step.is-muted .plr-sv { color: var(--text-light); }
+        /* Edit the family (spec 164 §5): the one row of the family's editor, without handle, count and ⋯. */
+        .modal.fam-dlg .plr-row.fam-dlg-row { display: block; padding: 0 0 4px; border-bottom: 0; }
+        .modal.fam-dlg .fam-dlg-row .plr-n { display: block; flex: 1 1 100%; }
+        .modal.fam-dlg .plr-ring { margin-top: 4px; }
+        .modal :is(.plr-quick, .plr-ring) > .sel-opt { height: 26px; padding: 0 10px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface); color: var(--text); font: inherit; font-size: 12.5px; cursor: pointer; }
         .plr-axes { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 12px; flex: 1 1 100%; min-width: 0; margin-top: 2px; }
         .plr-ax { display: contents; }
         .plr-al { font-size: 12.5px; line-height: 30px; color: var(--text-light); white-space: nowrap; }
@@ -39240,10 +40293,10 @@
             .plr-seg > .sel-opt { height: 44px; }
             .modal.pln-modal input.pln-ctl.plr-yr { font-size: 16px; }
             .modal.pln-modal input.pln-ctl:is(.plr-num, .plr-txt, .plr-date) { font-size: 16px; }
-            .modal .plr-quick > .sel-opt { height: 36px; position: relative; }
+            .modal :is(.plr-quick, .plr-ring) > .sel-opt { height: 36px; position: relative; }
             /* The 36 px chips take taps 4 px above and below: 44 px, the rows 8 px apart so no two overlap. */
-            .plr-quick { row-gap: 8px; }
-            .modal .plr-quick > .sel-opt::after { content: ''; position: absolute; inset: -4px 0; }
+            .plr-quick, .plr-ring { row-gap: 8px; }
+            .modal :is(.plr-quick, .plr-ring) > .sel-opt::after { content: ''; position: absolute; inset: -4px 0; }
             .modal label.plr-chk { min-height: 44px; }
             .plr-chk > input, .modal.pln-modal .plr-chk > input[type="checkbox"].pln-ctl { width: 20px; height: 20px; }
             .plr-step { height: 44px; }
@@ -39414,10 +40467,11 @@
             <div class="search-row">
                 <svg class="search-magnifier" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>
                 <div id="toolbar-search-picker"></div>
-                <kbd class="search-shortcut" aria-hidden="true" data-i18n-title="search.shortcutAria">/</kbd>
+                <kbd class="search-shortcut" aria-hidden="true" data-i18n-title="search.shortcutAriaTree">/</kbd>
                 <!-- Phone, the query stays with the keyboard closed: its count and × (clears the text only) -->
                 <span id="search-query-count" class="search-query-count"></span>
                 <button type="button" id="search-clear-btn" class="search-clear-btn" onclick="window.Strom.UI.clearSearchText()" data-i18n-aria-label="search.clear" data-i18n-title="search.clear">&times;</button>
+                <span id="search-types-badge" class="search-filter-badge search-types-badge" hidden></span>
                 <button type="button" id="search-filter-toggle" class="search-filter-toggle sel-opt" data-sel-form="chip" onclick="window.Strom.UI.toggleSearchFilters()" data-i18n-title="searchFilters.toggle" data-i18n-aria-label="searchFilters.toggle"><span id="search-filter-badge" class="search-filter-badge" hidden></span><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5h18l-7 8.5V19l-4 2.5v-8L3 5z"/></svg></button>
             </div>
             <div id="search-filters" class="search-filters" style="display:none;">
@@ -39461,7 +40515,7 @@
         <button type="button" id="search-cancel-btn" class="search-cancel-btn" onclick="window.Strom.UI.cancelSearch()" data-i18n="search.cancel"></button>
         <!-- A phone's Research screen (spec 094 §1 point 1): the Connection sheet in the magnifier's place. -->
         <button type="button" id="phone-conn-btn" class="phone-conn-btn" onclick="window.Strom.UI.showDeviceConnection()" data-i18n-title="device.connTitle" data-i18n-aria-label="device.connTitle"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="11" height="8" rx="1.5"/><path d="M6.5 15h4"/><rect x="15.5" y="9" width="5.5" height="11" rx="1.2"/><path d="M18.2 17.5h.01"/></svg></button>
-        <button type="button" id="search-open-btn" class="search-open-btn" onclick="window.Strom.UI.openSearch()" data-i18n-title="search.open" data-i18n-aria-label="search.open"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg></button>
+        <button type="button" id="search-open-btn" class="search-open-btn" onclick="window.Strom.UI.openSearch()" data-i18n-title="search.open" data-i18n-aria-label="search.open"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg><span id="search-open-badge" class="search-filter-badge search-open-badge" hidden aria-hidden="true"></span></button>
 
         <!-- Toolbar Focus Info (tablet landscape) -->
         <div class="toolbar-focus tablet-only">
@@ -41070,7 +42124,7 @@
                 <h3 class="settings-group-title" id="settings-group-card" data-i18n="settings.groupCard"></h3>
                 <div class="settings-group-body">
                     <div class="settings-row card-type-settings" id="card-type-settings"></div>
-                    <!-- Photo on the card: its size and shape (spec 096 §1; src/ui/card-fields-ui.ts renderCardPhotoSettings). -->
+                    <!-- Photo on the card: shown or not, its size, shape and place (spec 096 §1, spec 176 K2; src/ui/card-fields-ui.ts renderCardPhotoSettings). -->
                     <div class="settings-row card-photo-settings" id="card-photo-settings"></div>
                     <div class="settings-row card-preview-settings" id="card-preview-settings"></div>
                     <div class="settings-row card-fields-settings" id="card-fields-settings" hidden></div>
@@ -41281,6 +42335,14 @@
                         </div>
                         <span class="settings-desc" id="output-house-location-desc" data-i18n="outputHouseLocation.settingHint"></span>
                     </div>
+                    <!-- Fact reliability in outputs (spec 167 §4): the outputs' switch "Fact reliability" starts from it (on by default). -->
+                    <label class="settings-checkbox settings-row" id="output-reliability-setting">
+                        <input type="checkbox" id="output-reliability-toggle" onchange="window.Strom.UI.setOutputReliability(this.checked)">
+                        <span class="settings-text">
+                            <span class="settings-name" data-i18n="outputReliability.setting"></span>
+                            <span class="settings-desc" data-i18n="outputReliability.settingHint"></span>
+                        </span>
+                    </label>
                     <!-- The import guide's rules saved per program (spec 134 K10.4, renderMergeRulesSetting); hidden while none is saved. -->
                     <div class="settings-row settings-row-stacked" id="merge-rules-row" hidden>
                         <span class="settings-text">
@@ -41564,6 +42626,10 @@
                         <label class="export-person-l" for="export-person-depth" data-i18n="giftTree.cut.depthH"></label>
                         <select id="export-person-depth" onchange="window.Strom.UI.setExportPersonDepth(this.value)"></select>
                     </div>
+                    <label class="export-person-ext" id="export-person-ext" hidden>
+                        <input type="checkbox" id="export-person-extended" onchange="window.Strom.UI.setExportPersonExtended(this.checked)">
+                        <span class="export-person-ext-t"><span class="export-person-ext-l" data-i18n="exportMenu.personExtended"></span> <span class="export-person-n" id="export-person-ext-n"></span><span class="export-person-ext-d" data-i18n="exportMenu.personExtendedDesc"></span></span>
+                    </label>
                     <p class="export-person-note"><span id="export-person-from"></span> <button type="button" class="link-button" id="export-person-full" onclick="window.Strom.UI.openGiftFromExport()" data-i18n="exportMenu.personFull"></button></p>
                 </div>
             </div>
@@ -41572,7 +42638,7 @@
             <div class="menu-options menu-options-grouped">
                 <div class="menu-group active-tree-only" role="group" aria-labelledby="export-group-share">
                     <div class="menu-group-title" id="export-group-share" data-i18n="exportMenu.groupShare"></div>
-                    <button class="menu-option active-tree-only" data-view-ok data-person-ok onclick="window.Strom.UI.shareFromExportDialog()">
+                    <button class="menu-option active-tree-only" data-view-ok data-list-ok data-person-ok onclick="window.Strom.UI.shareFromExportDialog()">
                         <span class="option-text">
                             <span class="option-title" data-i18n="exportMenu.share"></span>
                             <span class="option-desc option-desc-tree" data-i18n="share.menuDesc"></span>
@@ -41593,7 +42659,7 @@
                             <span class="option-title" data-i18n="fileAccess.unlink"></span>
                         </span>
                     </button>
-                    <button class="menu-option" data-view-ok data-person-ok onclick="window.Strom.UI.exportTargetTreeApp()">
+                    <button class="menu-option" data-view-ok data-list-ok data-person-ok onclick="window.Strom.UI.exportTargetTreeApp()">
                         <span class="option-text">
                             <span class="option-title" data-i18n="exportMenu.app"></span>
                             <span class="option-desc option-desc-tree" data-i18n="exportMenu.appDesc"></span>
@@ -41612,21 +42678,21 @@
                 </div>
                 <div class="menu-group active-tree-only" role="group" aria-labelledby="export-group-print">
                     <div class="menu-group-title" id="export-group-print" data-i18n="exportMenu.groupPrint"></div>
-                    <button class="menu-option active-tree-only" data-view-ok data-person-ok onclick="window.Strom.UI.posterFromExportDialog()">
+                    <button class="menu-option active-tree-only" data-view-ok data-list-ok data-person-ok onclick="window.Strom.UI.posterFromExportDialog()">
                         <span class="option-text">
                             <span class="option-title" data-i18n="exportMenu.poster"></span>
                             <span class="option-desc option-desc-tree" data-i18n="exportMenu.posterDesc"></span>
                             <span class="option-desc option-desc-person" data-i18n="exportMenu.posterPersonDesc"></span>
                         </span>
                     </button>
-                    <button class="menu-option active-tree-only" data-view-ok data-person-ok onclick="window.Strom.UI.bookFromExportDialog('book')">
+                    <button class="menu-option active-tree-only" data-view-ok data-list-ok data-person-ok onclick="window.Strom.UI.bookFromExportDialog('book')">
                         <span class="option-text">
                             <span class="option-title" data-i18n="exportMenu.book"></span>
                             <span class="option-desc option-desc-tree" data-i18n="book.menuDesc"></span>
                             <span class="option-desc option-desc-person" data-i18n="exportMenu.bookPersonDesc"></span>
                         </span>
                     </button>
-                    <button class="menu-option active-tree-only" id="export-pages-btn" data-view-ok data-person-ok onclick="window.Strom.UI.bookFromExportDialog('pages')">
+                    <button class="menu-option active-tree-only" id="export-pages-btn" data-view-ok data-list-ok data-person-ok onclick="window.Strom.UI.bookFromExportDialog('pages')">
                         <span class="option-text">
                             <span class="option-title" data-i18n="familyPages.exportPages"></span>
                             <span class="option-desc option-desc-tree" data-i18n="familyPages.menuDesc"></span>
@@ -41644,7 +42710,7 @@
                             <span class="option-desc option-desc-person" data-i18n="exportMenu.gedcomPersonDesc"></span>
                         </span>
                     </button>
-                    <button class="menu-option" data-view-ok data-person-ok onclick="window.Strom.UI.exportTargetTreeCsv()">
+                    <button class="menu-option" data-view-ok data-list-ok data-person-ok onclick="window.Strom.UI.exportTargetTreeCsv()">
                         <span class="option-text">
                             <span class="option-title" data-i18n="exportMenu.csv"></span>
                             <span class="option-desc option-desc-tree" data-i18n="exportMenu.csvDesc"></span>
@@ -42721,6 +43787,11 @@
                         <input type="checkbox" id="export-content-sources" onchange="window.Strom.UI.onExportContentChange()">
                         <span data-i18n="privacy.contentSources">Sources &amp; citations</span>
                     </label>
+                    <!-- The HTML: each fact's reliability goes with the file (spec 167 §4), from Settings → Outputs. -->
+                    <label class="content-check" id="export-content-reliability-row" hidden>
+                        <input type="checkbox" id="export-content-reliability" onchange="window.Strom.UI.onExportContentChange()">
+                        <span data-i18n="outputReliability.label">Fact reliability</span>
+                    </label>
                 </div>
                 <fieldset class="content-source-images" id="export-source-images" hidden></fieldset>
             </div>
@@ -42883,7 +43954,7 @@
             <div class="share-welcome-icon">Strom</div>
             <h2 id="share-welcome-title"></h2>
             <div id="share-welcome-counts" class="share-welcome-counts"></div>
-            <blockquote id="share-welcome-message" class="share-message share-message--plain"></blockquote>
+            <blockquote id="share-welcome-message" class="share-message"></blockquote>
             <div class="buttons share-welcome-buttons">
                 <button type="button" class="secondary" id="share-welcome-close" data-dismiss onclick="window.Strom.UI.closeShareWelcome()" data-i18n="share.welcomeView"></button>
                 <button type="button" class="primary" id="share-welcome-edit" onclick="window.Strom.UI.shareWelcomeEdit()" data-i18n="share.welcomeEdit"></button>
@@ -42899,7 +43970,7 @@
             <div class="share-welcome-icon">Strom</div>
             <h2 id="share-reply-title"></h2>
             <p id="share-reply-intro" class="modal-description"></p>
-            <blockquote id="share-reply-message" class="share-message share-message--plain"></blockquote>
+            <blockquote id="share-reply-message" class="share-message"></blockquote>
             <div class="buttons share-welcome-buttons">
                 <button type="button" class="secondary" data-dismiss onclick="window.Strom.UI.closeShareReplyDialog()" data-i18n="share.replyView"></button>
                 <button type="button" class="secondary" onclick="window.Strom.UI.shareReplyImport()" data-i18n="share.replyImport"></button>
@@ -42914,7 +43985,7 @@
             <div class="share-welcome-icon">Strom</div>
             <h2 id="share-packet-title"></h2>
             <p id="share-packet-intro" class="modal-description"></p>
-            <blockquote id="share-packet-message" class="share-message share-message--plain"></blockquote>
+            <blockquote id="share-packet-message" class="share-message"></blockquote>
             <div id="share-packet-body" class="share-packet-body"></div>
             <div class="buttons share-welcome-buttons">
                 <button type="button" class="secondary" data-dismiss onclick="window.Strom.UI.closeChangePacketPreview()" data-i18n="buttons.cancel"></button>
