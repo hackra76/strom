@@ -287,6 +287,12 @@ const EXACT_EN: Record<string, string> = {
     'Matka pravdepodobného krstu P0598 Adama Rodanicsa (dec. 1851, Vaniškovce, S0124 pag. 116 sn. 123); v zápise Maria Pajka / Papka / Paska [?], de plebe.': 'Mother in probable baptism of P0598 Adam Rodanics (Dec 1851, Vaniškovce, S0124 p. 116 img. 123); recorded as Maria Pajka / Papka / Paska [?], de plebe.',
     'Pravdepodobní rodičia P0598 Adama Rodanicsa (* dec. 1851, Vaniškovce).': 'Probable parents of P0598 Adam Rodanics (* Dec 1851, Vaniškovce).',
     'Name Mária Buzáková — Record: „Maria Buzak“': 'Name Mária Buzáková — Record: "Maria Buzak"',
+    'Otec Václava Maňáska (#258 / P0408) podľa sobáša 22. 11. 1717 v Boršiciach (sign. 11372, pag. 89, sn. 46); 10. generácia (#516).': 'Father of Václav Maňásek (#258 / P0408) per the 22 Nov 1717 marriage in Boršice (ref. 11372, pag. 89, img. 46); 10th generation (#516).',
+    'Otec Anny (#259 / P0474) podľa sobáša 22. 11. 1717 v Boršiciach (sign. 11372, pag. 89, sn. 46; v zápise Jacobi Hastak / Hostak?); 10. generácia (#518).': 'Father of Anna (#259 / P0474) per the 22 Nov 1717 marriage in Boršice (ref. 11372, pag. 89, img. 46; recorded as Jacobi Hastak / Hostak?); 10th generation (#518).',
+    'Matka Václava Maňáska (#258 / P0408) a manželka Jána Maňáska (#516 / P0605) podľa krstu 26. 10. 1689 v Boršiciach (sign. 11357, pag. 24, sn. 14) a krstu syna Jakuba 5. 7. 1688 (pag. 18, sn. 11); 10. generácia (#517).': 'Mother of Václav Maňásek (#258 / P0408) and wife of Ján Maňásek (#516 / P0605) per the 26 Oct 1689 baptism in Boršice (ref. 11357, pag. 24, img. 14) and baptism of son Jakub on 5 Jul 1688 (pag. 18, img. 11); 10th generation (#517).',
+    'Pravdepodobný krst ženícha zo sobáša 22. 11. 1717; starší brat Jakub * 5. 7. 1688 (pag. 18, sn. 11).': 'Probable baptism of the groom from the 22 Nov 1717 marriage; older brother Jakub * 5 Jul 1688 (pag. 18, img. 11).',
+    'Jediný sobáš Jan Manasek × Barbora v Boršiciach/Zlechove v r. 1682–1692; zápis bez rodičov a priezviska nevesty.': 'Sole marriage of Jan Manasek × Barbora in Boršice/Zlechov in 1682–1692; entry without parents or bride\'s surname.',
+    'Boršice O 11372, pag. 89, sn. 46 — sobáš Wenceslaus Maniasek × Anna Hastak (22. 11. 1717)': 'Boršice O 11372, pag. 89, img. 46 — marriage of Wenceslaus Maniasek × Anna Hastak (22 Nov 1717)',
 };
 
 function translateLineEn(line: string): string {
